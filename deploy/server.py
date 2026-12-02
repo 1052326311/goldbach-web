@@ -48,6 +48,9 @@ def catalogue_openings():
     """Recover first public appearance from activated catalogue snapshots."""
     if not RELEASE_SHA:
         return {}
+    saved = CATALOGUE_ROOT / "openings.json"
+    if saved.is_file():
+        return json.loads(saved.read_bytes())
     history_file = CATALOGUE_ROOT / "history.json"
     history = json.loads(history_file.read_bytes())
     snapshots = [(entry["sha"], int(datetime.fromisoformat(entry["at"]).timestamp()))
@@ -1829,11 +1832,18 @@ class Handler(BaseHTTPRequestHandler):
                     return f"{repo}/runs/{run}"
                 return f"{repo}/actions/runs/{run}"
 
-            rows = "".join(
-                f'<li><time>{escape(row["at"])}</time> · <a href="{repo}/pull/{int(row["pr"])}">'
-                f'{escape(row["title"])}</a> · {escape(row["actor"])} · '
-                f'<a href="{run_url(row)}">CI</a></li>'
-                for row in reversed(entries[start:end]))
+            def history_row(row):
+                stamp = escape(row["at"])
+                if not row.get("pr") or not row.get("run"):
+                    sha = row["sha"]
+                    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                        return ""
+                    return f'<li><time>{stamp}</time> · <a href="{repo}/commit/{sha}">{sha[:12]}</a></li>'
+                return (f'<li><time>{stamp}</time> · <a href="{repo}/pull/{int(row["pr"])}">'
+                        f'{escape(row["title"])}</a> · {escape(row["actor"])} · '
+                        f'<a href="{run_url(row)}">CI</a></li>')
+
+            rows = "".join(history_row(row) for row in reversed(entries[start:end]))
             empty = "尚无自动发布记录。" if zh else "No automated releases yet."
             page = (f'<!doctype html><html lang="{"zh" if zh else "en"}"><head><meta charset="utf-8">'
                     f'<meta name="viewport" content="width=device-width,initial-scale=1">'

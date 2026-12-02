@@ -111,7 +111,14 @@ def activate(root, db, sha, evidence, keep=4):
             current=root/"current"
             history=json.loads((current/"history.json").read_bytes()) if (current/"history.json").exists() else []
             import datetime
-            history.append(dict(sha=sha,at=datetime.datetime.now(datetime.timezone.utc).isoformat()))
+            now=datetime.datetime.now(datetime.timezone.utc)
+            previous=current/"openings.json"
+            openings=json.loads(previous.read_bytes()) if previous.is_file() else {}
+            for catalogue in [json.loads((stage/"gaps.json").read_bytes()),*json.loads((stage/"problems.json").read_bytes()).values()]:
+                for gap in catalogue.get("gaps",[]):
+                    openings.setdefault(gap["id"],int(now.timestamp()))
+            (stage/"openings.json").write_text(json.dumps(openings))
+            history.append(dict(sha=sha,at=now.isoformat()))
             (stage/"history.json").write_text(json.dumps(history[-keep:]))
             (stage/"revision").write_text(sha)
             stage.rename(target)
