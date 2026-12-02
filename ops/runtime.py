@@ -66,6 +66,7 @@ def request_handler():
             def do_GET(self):
                 url=urlsplit(self.path)
                 if url.path=="/downloads/goldbach-cli/goldbach.py": return self.reply(200,(WEB.parent/"tools/goldbach.py").read_bytes(),"text/plain")
+                if STAGING and url.path=="/health": return self.reply(503,b'{"status":"drill"}')
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
                 if url.path=="/verified-imports.json": return self.reply(200,(snapshot/"verified-imports.json").read_bytes())
                 if url.path=="/release-status":
