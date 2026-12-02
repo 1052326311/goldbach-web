@@ -1,0 +1,146 @@
+"""Independent, read-only proof data mirror. Only the timer writes this store."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+SHA = re.compile(r"[a-f0-9]{40}")
+BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}")
+DOCS = {"research/gaps.json", "research/problems.json", "research/ROADMAP.md"}
+UPSTREAM = "https://github.com/CGandGameEngineLearner/goldbach-proofs.git"
+INDEX_URL = "https://www.goldbach.tech/verified-imports.json"
+
+
+def git(db, *args, timeout=30):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(db), *args],
+                                   stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def resolve(db, ref):
+    if SHA.fullmatch(ref):
+        target = ref
+    elif BRANCH.fullmatch(ref) and ".." not in ref and "//" not in ref:
+        target = "refs/remotes/origin/" + ref
+    else:
+        raise ValueError("Invalid revision")
+    return git(db, "rev-parse", "--verify", target + "^{commit}").decode().strip()
+
+
+def source(db, rev, path):
+    if path not in DOCS and not (path.startswith("lean/") and path.endswith(".lean")):
+        raise ValueError("Unsupported source path")
+    if any(p in ("", ".", "..") for p in path.split("/")) or any(ord(c) < 32 for c in path):
+        raise ValueError("Invalid path")
+    obj = resolve(db, rev) + ":" + path
+    if int(git(db, "cat-file", "-s", obj)) > 8 * 1024**2:
+        raise ValueError("Source exceeds 8 MiB")
+    return git(db, "cat-file", "blob", obj)
+
+
+def compare(db, left, right, path=None, offset=0):
+    a, b = resolve(db, left), resolve(db, right)
+    if path is not None:
+        if not path.startswith("lean/") or not path.endswith(".lean") or any(x in ("", ".", "..") for x in path.split("/")):
+            raise ValueError("Select a Lean file")
+        if any(c in path for c in "*?[]") or len(path)>4096:
+            raise ValueError("Invalid Lean file")
+        diff = git(db, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", a, b, "--", path)
+        if len(diff) > 8*1024**2:
+            raise ValueError("Diff exceeds 8 MiB")
+        return dict(base=a, head=b, path=path, patch=diff.decode("utf-8", "replace"))
+    rows = []
+    for item in git(db, "diff", "--no-renames", "--numstat", "-z", a, b, "--").split(b"\0"):
+        if item:
+            add, delete, name = item.split(b"\t", 2)
+            rows.append(dict(path=os.fsdecode(name), added=None if add==b"-" else int(add),
+                             deleted=None if delete==b"-" else int(delete)))
+    if offset < 0:
+        raise ValueError("Invalid offset")
+    return dict(base=a, head=b, files=rows[offset:offset+500], total=len(rows), offset=offset,
+                added=sum(x["added"] or 0 for x in rows), deleted=sum(x["deleted"] or 0 for x in rows))
+
+
+def verified_manifest(db, sha, evidence):
+    tree = {}
+    for entry in git(db, "ls-tree", "-r", "-z", sha, "--", "lean/Conjectures").split(b"\0"):
+        if entry:
+            header, name = entry.split(b"\t", 1)
+            if header.startswith(b"100") and name.endswith(b".lean"):
+                tree[os.fsdecode(name)[5:-5].replace("/", ".")] = header.split()[2]
+    modules = sorted(set(tree) & set(evidence))
+    verified = {}
+    with subprocess.Popen(["git", "-C", str(db), "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            for name in modules:
+                proc.stdin.write(tree[name]+b"\n"); proc.stdin.flush()
+                _, kind, size = proc.stdout.readline().split()
+                if kind!=b"blob": raise ValueError("Unexpected Git object")
+                value=proc.stdout.read(int(size))
+                if proc.stdout.read(1)!=b"\n": raise ValueError("Incomplete Git object")
+                if hashlib.sha256(value).hexdigest()==evidence[name]:
+                    verified[name]=evidence[name]
+        finally:
+            proc.stdin.close()
+    return verified
+
+
+def activate(root, db, sha, evidence, keep=4):
+    if not 3 <= keep <= 5: raise ValueError("Retention must be 3 to 5")
+    snaps=root/"snapshots"; snaps.mkdir(exist_ok=True)
+    target=snaps/sha
+    if not target.is_dir():
+        with tempfile.TemporaryDirectory(dir=snaps) as temp:
+            stage=Path(temp)/"data"; stage.mkdir()
+            for name in sorted(DOCS):
+                value=git(db, "show", sha+":"+name)
+                if name.endswith(".json"): json.loads(value)
+                (stage/Path(name).name).write_bytes(value)
+            (stage/"verified-imports.json").write_text(json.dumps(verified_manifest(db,sha,evidence),sort_keys=True))
+            current=root/"current"
+            history=json.loads((current/"history.json").read_bytes()) if (current/"history.json").exists() else []
+            import datetime
+            history.append(dict(sha=sha,at=datetime.datetime.now(datetime.timezone.utc).isoformat()))
+            (stage/"history.json").write_text(json.dumps(history[-keep:]))
+            (stage/"revision").write_text(sha)
+            stage.rename(target)
+    pending=root/".current.next"
+    pending.unlink(missing_ok=True); pending.symlink_to(target.relative_to(root))
+    os.replace(pending,root/"current")
+    target.touch()
+    others=sorted((p for p in snaps.iterdir() if SHA.fullmatch(p.name) and p!=target),
+                  key=lambda p:p.stat().st_mtime_ns,reverse=True)
+    for expired in others[keep-1:]: shutil.rmtree(expired)
+
+
+def sync(root, url, branch, index_url, keep):
+    root.mkdir(parents=True,exist_ok=True)
+    with (root/"sync.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        db=root/"objects.git"
+        if not db.exists():
+            subprocess.run(["git","init","--bare","-q",db],check=True)
+        git(db,"fetch","--quiet","--no-tags","--prune",url,"+refs/heads/*:refs/remotes/origin/*",timeout=1800)
+        sha=resolve(db,branch)
+        if (root/"current/revision").is_file() and (root/"current/revision").read_text()==sha:
+            return sha
+        with urllib.request.urlopen(index_url,timeout=120) as response:
+            raw=response.read(16*1024**2+1)
+        if len(raw)>16*1024**2: raise ValueError("Verified index too large")
+        evidence=json.loads(raw)
+        if not isinstance(evidence,dict) or any(not isinstance(v,str) or not re.fullmatch("[a-f0-9]{64}",v) for v in evidence.values()):
+            raise ValueError("Invalid verified module index")
+        activate(root,db,sha,evidence,keep)
+        return sha
+
+
+if __name__=="__main__":
+    print(sync(Path(os.environ["DATA_ROOT"]),os.getenv("DATA_REMOTE",UPSTREAM),os.getenv("DATA_BRANCH","main"),
+               os.getenv("VERIFIED_INDEX_URL",INDEX_URL),int(os.getenv("DATA_KEEP","4"))))
