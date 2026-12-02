@@ -31,7 +31,11 @@ def resolve(db, ref):
         target = "refs/remotes/origin/" + ref
     else:
         raise ValueError("Invalid revision")
-    return git(db, "rev-parse", "--verify", target + "^{commit}").decode().strip()
+    sha=git(db, "rev-parse", "--verify", target + "^{commit}").decode().strip()
+    if SHA.fullmatch(ref) and not git(db,"for-each-ref","--count=1","--contains="+sha,
+                                     "--format=%(refname)","refs/remotes/origin/").strip():
+        raise ValueError("Revision is outside the proof data branches")
+    return sha
 
 
 def source(db, rev, path):
@@ -127,18 +131,28 @@ def sync(root, url, branch, index_url, keep):
         db=root/"objects.git"
         if not db.exists():
             subprocess.run(["git","init","--bare","-q",db],check=True)
-        git(db,"fetch","--quiet","--no-tags","--prune",url,"+refs/heads/*:refs/remotes/origin/*",timeout=1800)
+        remotes=git(db,"remote").decode().splitlines()
+        if "origin" not in remotes: git(db,"remote","add","origin",url)
+        if git(db,"remote","get-url","origin").decode().strip()!=url: raise ValueError("Unexpected data remote")
+        # Update the serving branch first, independently of other branches' object volume.
+        if not BRANCH.fullmatch(branch) or ".." in branch: raise ValueError("Invalid branch")
+        git(db,"fetch","--quiet","--no-tags","origin","+refs/heads/"+branch+":refs/remotes/origin/"+branch,timeout=1200)
         sha=resolve(db,branch)
-        if (root/"current/revision").is_file() and (root/"current/revision").read_text()==sha:
-            return sha
-        with urllib.request.urlopen(index_url,timeout=120) as response:
-            raw=response.read(16*1024**2+1)
-        if len(raw)>16*1024**2: raise ValueError("Verified index too large")
-        evidence=json.loads(raw)
-        if not isinstance(evidence,dict) or any(not isinstance(v,str) or not re.fullmatch("[a-f0-9]{64}",v) for v in evidence.values()):
-            raise ValueError("Invalid verified module index")
-        activate(root,db,sha,evidence,keep)
+        current=root/"current/revision"
+        if not current.exists() or current.read_text()!=sha:
+            refresh_snapshot(root,db,sha,index_url,keep)
+        git(db,"fetch","--quiet","--no-tags","--prune","origin","+refs/heads/*:refs/remotes/origin/*",timeout=1800)
         return sha
+
+
+def refresh_snapshot(root,db,sha,index_url,keep):
+    with urllib.request.urlopen(index_url,timeout=120) as response:
+        raw=response.read(16*1024**2+1)
+    if len(raw)>16*1024**2: raise ValueError("Verified index too large")
+    evidence=json.loads(raw)
+    if not isinstance(evidence,dict) or any(not isinstance(v,str) or not re.fullmatch("[a-f0-9]{64}",v) for v in evidence.values()):
+        raise ValueError("Invalid verified module index")
+    activate(root,db,sha,evidence,keep)
 
 
 if __name__=="__main__":
