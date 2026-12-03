@@ -37,6 +37,9 @@ def request_handler():
         app=importlib.util.module_from_spec(spec)
         app.DATA_SNAPSHOT=snapshot
         spec.loader.exec_module(app)
+        verified_imports_path=snapshot/"verified-imports.json"
+        verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
+        verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
         class Site(app.Handler):
             def end_headers(self):
                 if STAGING: self.send_header("X-Robots-Tag","noindex, nofollow")
@@ -55,15 +58,19 @@ def request_handler():
 
             def reply(self,status,body,content_type="application/json",*args,**kwargs):
                 textual=content_type.startswith("text/") or content_type in ("application/javascript","application/json")
+                rewrite_origin=textual and (content_type not in ("text/plain","application/json") or self.path.split("?")[0].endswith(("/join.txt","/join-zh.txt")))
+                inject_html=content_type=="text/html"
                 encoding=args[1] if len(args)>1 else kwargs.get("encoding")
-                if textual and status==200 and encoding in (None,"gzip"):
+                if (rewrite_origin or inject_html) and status==200 and encoding in (None,"gzip"):
                     if encoding=="gzip": body=gzip.decompress(body)
                     origin=os.environ["PUBLIC_ORIGIN"].rstrip("/").encode()
-                    if content_type not in ("text/plain","application/json") or self.path.split("?")[0].endswith(("/join.txt","/join-zh.txt")):
+                    if rewrite_origin:
                         body=body.replace(b"https://www.movan.tech/goldbach/",origin+b"/").replace(b"https://www.goldbach.tech/",origin+b"/")
-                    if content_type=="text/html":
+                    if inject_html:
                         footer=b'<footer><a href="/versions">Git versions / '+ '版本对比'.encode()+b'</a></footer>'
                         if STAGING:
+                            if os.getenv("PUBLIC_SNAPSHOT_DB"):
+                                body=body.replace(b"</head>", b'<meta name="goldbach-public-snapshot" content="independent"></head>',1)
                             banner=staging_banner(os.getenv("PUBLIC_SNAPSHOT_DB"))
                             body=re.sub(rb"<body(?:\s[^>]*)?>",lambda m:m.group()+banner,body,count=1,flags=re.I)
                         body=body.replace(b"</body>",footer+b"</body>") if b"</body>" in body else body+footer
@@ -74,7 +81,11 @@ def request_handler():
                 url=urlsplit(self.path)
                 if url.path=="/downloads/goldbach-cli/goldbach.py": return self.reply(200,(WEB.parent/"tools/goldbach.py").read_bytes(),"text/plain")
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
-                if url.path=="/verified-imports.json": return self.reply(200,(snapshot/"verified-imports.json").read_bytes())
+                if url.path=="/verified-imports.json":
+                    raw=verified_imports_raw if verified_imports_raw is not None else (snapshot/"verified-imports.json").read_bytes()
+                    compress=app.accepts_gzip(self.headers.get("Accept-Encoding",""))
+                    body=(verified_imports_gz if verified_imports_gz is not None else gzip.compress(raw,compresslevel=6,mtime=0)) if compress else raw
+                    return self.public_conditional(body,encoding="gzip" if compress else None,cache="public, max-age=60",vary=True)
                 if url.path=="/release-status":
                     statusfile=STATE/"status.json"
                     current=json.loads(statusfile.read_bytes()) if statusfile.exists() else {}

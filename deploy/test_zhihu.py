@@ -3,6 +3,7 @@
 import re
 import io
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -114,6 +115,28 @@ class ZhihuLinkTests(unittest.TestCase):
         self.assertNotIn(self.config["app_key"], headers["Location"])
         self.assertGreaterEqual(len(query["state"][0]), 22)
         return headers.get("Set-Cookie", cookie).split(";", 1)[0], query["state"][0]
+
+    def test_session_lifetimes_renewal_and_logout(self):
+        _, headers, _ = self.request("GET", self.home)
+        self.assertIn("Max-Age=1200", headers["Set-Cookie"])
+        pending = headers["Set-Cookie"].split(";", 1)[0]
+        canonical = {"Host": "www.goldbach.tech", "Cookie": pending}
+        self.assertIsNone(self.app.renew_cookie(canonical))
+        signed_in, csrf = self.login()
+        canonical["Cookie"] = signed_in
+        self.assertIsNone(self.app.renew_cookie(canonical))
+        sid = oauth.digest(signed_in.split("=", 1)[1])
+        now = int(oauth.time.time())
+        with sqlite3.connect(self.app.db) as db:
+            expires, = db.execute("SELECT expires FROM sessions WHERE sid=?", (sid,)).fetchone()
+            self.assertLessEqual(abs(expires - now - oauth.LOGIN_LIFETIME), 2)
+            db.execute("UPDATE sessions SET expires=? WHERE sid=?", (now+300, sid))
+        self.assertIn("Max-Age=1209600", self.app.renew_cookie(canonical))
+        self.assertIsNone(self.app.renew_cookie(canonical))
+        status, headers, _ = self.request("POST", self.home + "/logout", {"csrf": csrf}, signed_in)
+        self.assertEqual(status, 303)
+        self.assertIn("Max-Age=0", headers["Set-Cookie"])
+        self.assertFalse(self.app.can_upload_sponsor(canonical))
 
     def login(self):
         cookie, state = self.start()

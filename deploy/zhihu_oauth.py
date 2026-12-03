@@ -27,8 +27,11 @@ if _site.port is None:
     CANONICAL_HOSTS.add(_site.hostname.lower()+(":443" if _site.scheme=="https" else ":80"))
 BASE = "/auth/zhihu"
 CALLBACK = ORIGIN + BASE + "/callback"
-COOKIE = "__Host-goldbach-zhihu"
-LIFETIME = 1200
+SECURE_COOKIE = _site.scheme == "https"
+COOKIE = "__Host-goldbach-zhihu" if SECURE_COOKIE else "goldbach-zhihu"
+OAUTH_LIFETIME = 20 * 60
+LOGIN_LIFETIME = 14 * 24 * 60 * 60
+RENEW_INTERVAL = 24 * 60 * 60
 
 # Sign-in round trips may end on a page other than the management page.
 NEXT_STEPS = {"card": "/?lang={lang}#share-card"}
@@ -95,10 +98,15 @@ def page(status, title, content, lang="zh"):
     return status, {"Content-Type": "text/html; charset=utf-8"}, html.encode()
 
 
-def redirect(url, cookie=None):
+def session_cookie(token, max_age):
+    secure = "; Secure" if SECURE_COOKIE else ""
+    return f"{COOKIE}={token}; Path=/{secure}; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+
+
+def redirect(url, cookie=None, *, max_age=OAUTH_LIFETIME):
     headers = {"Location": url}
-    if cookie:
-        headers["Set-Cookie"] = f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={LIFETIME}"
+    if cookie is not None:
+        headers["Set-Cookie"] = session_cookie(cookie, max_age)
     return 303, headers, b""
 
 
@@ -145,19 +153,43 @@ class ZhihuOAuth:
         token = secrets.token_urlsafe(32)
         db.execute("DELETE FROM sessions WHERE expires <= ?", (int(time.time()),))
         db.execute("INSERT INTO sessions(sid,csrf,lang,expires,subject,profile) VALUES(?,?,?,?,?,?)",
-                   (digest(token), secrets.token_urlsafe(32), lang, int(time.time()) + LIFETIME,
+                   (digest(token), secrets.token_urlsafe(32), lang, int(time.time()) + (LOGIN_LIFETIME if profile else OAUTH_LIFETIME),
                     profile["subject"] if profile else None, json.dumps(profile) if profile else None))
         return token
 
     @staticmethod
-    def session_id(headers):
+    def session_token(headers):
         cookies = SimpleCookie()
         try:
             cookies.load(headers.get("Cookie", ""))
         except CookieError:
             return ""
         cookie = cookies.get(COOKIE)
-        return digest(cookie.value) if cookie else ""
+        return cookie.value if cookie and re.fullmatch(r"[\w-]{1,128}", cookie.value, re.ASCII) else ""
+
+    @classmethod
+    def session_id(cls, headers):
+        token = cls.session_token(headers)
+        return digest(token) if token else ""
+
+    def renew_cookie(self, headers):
+        if not self.config or headers.get("Host", "").lower() not in CANONICAL_HOSTS:
+            return None
+        token = self.session_token(headers)
+        if not token:
+            return None
+        now = int(time.time())
+        sid = digest(token)
+        with closing(sqlite3.connect(self.db, timeout=1)) as db:
+            cutoff = now + LOGIN_LIFETIME - RENEW_INTERVAL
+            query = "WHERE sid=? AND subject IS NOT NULL AND expires>? AND expires<=?"
+            if db.execute("SELECT 1 FROM sessions " + query, (sid, now, cutoff)).fetchone():
+                with db:
+                    renewed = db.execute("UPDATE sessions SET expires=? " + query,
+                                         (now + LOGIN_LIFETIME, sid, now, cutoff)).rowcount
+                if renewed:
+                    return session_cookie(token, LOGIN_LIFETIME)
+        return None
 
     def account_link(self, headers, lang):
         zh = lang == "zh"
@@ -283,28 +315,34 @@ class ZhihuOAuth:
                 dest = {**{code: url.format(lang=lang) for code, url in sponsors.SIGNIN_STEPS.values()},
                         "h": "/?lang="+lang,
                         "c": self.destination("card", lang)}.get(row["state"].split(":")[0], BASE)
-                return redirect(dest, self.session(db, lang, profile))
-            if method != "POST" or path not in (BASE+"/start", BASE+"/challenge", BASE+"/bind", BASE+"/unlink",
+                return redirect(dest, self.session(db, lang, profile), max_age=LOGIN_LIFETIME)
+            if method != "POST" or path not in (BASE+"/start", BASE+"/challenge", BASE+"/bind", BASE+"/unlink", BASE+"/logout",
                                                BASE+"/github-start", BASE+"/github-bind"):
                 return err(404, "此页面不存在", "Page not found")
             if (not row or headers.get("Origin") != ORIGIN or
                     not hmac.compare_digest(digest(params.get("csrf", "")), digest(row["csrf"]))):
                 return err(403, "请重新打开绑定页面", "Reopen the account linking page")
-            if path.endswith("/start"):
+            if path == BASE + "/start":
+                if row["subject"]:
+                    return redirect(BASE)
                 token = secrets.token_urlsafe(32)
                 prefix = {**{step: code + ":" for step, (code, _) in sponsors.SIGNIN_STEPS.items()},
                           "home": "h:", "card": "c:"}.get(params.get("next"), "")
-                db.execute("UPDATE sessions SET state=? WHERE sid=?", (prefix + digest(token), sid))
+                db.execute("UPDATE sessions SET state=?,expires=? WHERE sid=?",
+                           (prefix + digest(token), int(time.time()) + OAUTH_LIFETIME, sid))
                 query = urlencode({"app_id": self.config["app_id"], "redirect_uri": CALLBACK,
                                    "response_type": "code", "state": token})
-                return redirect("https://openapi.zhihu.com/authorize?" + query)
+                return redirect("https://openapi.zhihu.com/authorize?" + query, self.session_token(headers))
             if not row["subject"]:
                 return err(403, "请先授权知乎", "Authorize Zhihu first")
             next_step = params.get("next") if params.get("next") in NEXT_STEPS else None
+            if path == BASE + "/logout":
+                db.execute("DELETE FROM sessions WHERE sid=?", (sid,))
+                return redirect(self.destination(next_step, lang), "", max_age=0)
             if path.endswith("/unlink"):
                 db.execute("DELETE FROM links WHERE subject=?", (row["subject"],))
                 db.execute("DELETE FROM sessions WHERE subject=?", (row["subject"],))
-                return redirect(self.destination(next_step, lang))
+                return redirect(self.destination(next_step, lang), "", max_age=0)
             if path in (BASE+"/github-start", BASE+"/github-bind"):
                 if self.github_device is None:
                     return err(503, "GitHub 授权暂不可用", "GitHub authorization unavailable")
@@ -429,6 +467,7 @@ class ZhihuOAuth:
         else:
             name = escape(json.loads(row["profile"])["name"])
             body += '<p>' + tr("当前知乎账号", "Zhihu account") + f' · <strong>{name}</strong></p>'
+            body += form("logout", "", tr("退出登录", "Sign out"))
             linked = db.execute("SELECT handle FROM links WHERE subject=?", (row["subject"],)).fetchone()
             if linked:
                 body += f'<p>GitHub · @{escape(linked["handle"])}</p>'
