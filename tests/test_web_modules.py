@@ -7,8 +7,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "deploy"))
 
+from web.board import BoardCache, accepts_gzip, verdict_summary
 from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
+from web.handler_auth import AuthAndSponsorMixin
+from web.handler_get import GetRoutesMixin
+from web.handler_post import PostRoutesMixin
+from web.pages import problem_formula
 from web.registry import build_registry_payload, summarize_lean_toolkits
+from web.share import RANKINGS_PAGE_SIZE, SHARE_SITES
 
 
 class WebModulesTests(unittest.TestCase):
@@ -123,3 +129,40 @@ class WebModulesTests(unittest.TestCase):
             )
             self.assertEqual(overridden["skills"], [{"id": "custom-skill", "name": "Custom"}])
             self.assertEqual(len(overridden["lean_toolkits"]["external"]), 1)
+
+    def test_board_cache_isolation_and_server_line_budget(self):
+        cache_a = BoardCache()
+        cache_b = BoardCache()
+        sentinel = object()
+        cache_a.snapshots[sentinel] = (999999.0, {"gaps": []}, {})
+        cache_a.claim_counts[sentinel] = (999999.0, {"L-1": (1, 0)})
+        cache_a.rankings_snapshots[sentinel] = (999999.0, ({}, {}))
+        cache_a.verdict_cache[sentinel] = (("k",), ([], {}, 0))
+
+        self.assertNotIn(sentinel, cache_b.snapshots)
+        lock1 = cache_a.desk_lock(sentinel)
+        self.assertIs(lock1, cache_a.desk_lock(sentinel))
+
+        cache_a.invalidate_claim_counts(sentinel)
+        self.assertNotIn(sentinel, cache_a.claim_counts)
+        self.assertIn(sentinel, cache_a.snapshots)
+
+        cache_a.invalidate(sentinel, verdicts=True)
+        self.assertNotIn(sentinel, cache_a.snapshots)
+        self.assertNotIn(sentinel, cache_a.rankings_snapshots)
+        self.assertNotIn(sentinel, cache_a.verdict_cache)
+        self.assertEqual(cache_a.gen[sentinel], 1)
+        self.assertEqual(cache_a.verdict_gen[sentinel], 1)
+
+        self.assertTrue(accepts_gzip("br, gzip;q=0.8"))
+        self.assertFalse(accepts_gzip("gzip;q=0"))
+        self.assertIn("has_manifest", verdict_summary(manifest=True))
+        self.assertIn("<math>", problem_formula({"formula": "c < K_ε rad(abc)^(1+ε)"}))
+        self.assertEqual(RANKINGS_PAGE_SIZE, 12)
+        self.assertGreaterEqual(len(SHARE_SITES), 2)
+        self.assertTrue(hasattr(AuthAndSponsorMixin, "zhihu_request"))
+        self.assertTrue(hasattr(GetRoutesMixin, "do_GET"))
+        self.assertTrue(hasattr(PostRoutesMixin, "do_POST"))
+
+        server_lines = (ROOT / "deploy/server.py").read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(server_lines), 500, f"deploy/server.py grew to {len(server_lines)} lines")

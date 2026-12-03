@@ -1,0 +1,152 @@
+"""Catalogue opening-time recovery, SQLite telemetry counters, and static asset versioning."""
+
+from contextlib import closing
+from datetime import datetime
+from functools import lru_cache
+import gzip
+import hashlib
+import json
+import os
+import re
+import sqlite3
+
+try:
+    import sponsors
+except ImportError:
+    from .. import sponsors
+
+from .community import QR_CODES, qr_asset
+
+TRACK_KEYS = ("zhihu-question",)
+TRACK_BODY_LIMIT = 1024
+
+ASSETS = {
+    "/stage-results.html": "text/html",
+    "/stage-results.png": "image/png",
+    "/agent-icons.svg": "image/svg+xml",
+    sponsors.STYLE: "text/css",
+    sponsors.SCRIPT: "text/javascript",
+    "/wechat.svg": "image/svg+xml",
+    "/discussion-qr.svg": "image/svg+xml",
+    "/discussion-wechat-qr.svg": "image/svg+xml",
+    "/core-team-signup.svg": "image/svg+xml",
+    "/discussion.js": "text/javascript",
+    "/presence.js": "text/javascript",
+    "/goldbach-icon.svg": "image/svg+xml",
+    "/site.css": "text/css",
+    "/site.js": "text/javascript",
+    "/theme.js": "text/javascript",
+    "/share-card.css": "text/css",
+    "/share-card.js": "text/javascript",
+    "/join.txt": "text/plain",
+    "/join-zh.txt": "text/plain",
+}
+
+VERSIONED_ASSETS = (
+    "site.css", "site.js", "theme.js", "agent-icons.svg", "presence.js",
+    "discussion.js", "goldbach-icon.svg", "wechat.svg", "share-card.css", "share-card.js",
+)
+
+
+def catalogue_openings(catalogue_root, release_sha):
+    """Recover first public appearance from activated catalogue snapshots."""
+    if not release_sha:
+        return {}
+    saved = catalogue_root / "openings.json"
+    if saved.is_file():
+        return json.loads(saved.read_bytes())
+    history = json.loads((catalogue_root / "history.json").read_bytes())
+    snapshots = [(entry["sha"], int(datetime.fromisoformat(entry["at"]).timestamp())) for entry in history]
+    # The initial snapshot predates the history log. Its history file was written at bootstrap.
+    for snapshot in catalogue_root.parent.iterdir():
+        log = snapshot / "history.json"
+        if re.fullmatch(r"[a-f0-9]{40}", snapshot.name) and log.is_file() and json.loads(log.read_bytes()) == []:
+            snapshots.append((snapshot.name, int(log.stat().st_mtime)))
+    openings = {}
+    for sha, opened_at in sorted(snapshots, key=lambda item: item[1]):
+        snapshot = catalogue_root.parent / sha
+        if not snapshot.is_dir():
+            continue
+        goldbach = json.loads((snapshot / "gaps.json").read_bytes())
+        problem_file = snapshot / "problems.json"
+        problems = json.loads(problem_file.read_bytes()) if problem_file.is_file() else {}
+        for problem in (goldbach, *problems.values()):
+            for gap in problem["gaps"]:
+                openings.setdefault(gap["id"], opened_at)
+    return openings
+
+
+def init_telemetry_stores(db_path):
+    """Initialize page-view, unique-visitor HMAC key, and link-click SQLite stores."""
+    page_views_db = db_path.with_name("page-views.sqlite3")
+    ip_key_path = db_path.with_name("ip-count.key")
+    if not ip_key_path.exists():
+        with os.fdopen(os.open(ip_key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as key_file:
+            key_file.write(os.urandom(32))
+    ip_key = ip_key_path.read_bytes()
+    if len(ip_key) != 32:
+        raise ValueError("Invalid IP statistics key")
+    with closing(sqlite3.connect(page_views_db, timeout=10)) as conn, conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS visitor_ips (digest BLOB PRIMARY KEY) WITHOUT ROWID")
+        conn.execute("CREATE TABLE IF NOT EXISTS page_views (source TEXT PRIMARY KEY, total INTEGER NOT NULL)")
+        conn.execute("INSERT OR IGNORE INTO page_views VALUES ('live', 0)")
+
+    link_clicks_db = db_path.with_name("link-clicks.sqlite3")
+    with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn, conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS link_clicks (key TEXT PRIMARY KEY, total INTEGER NOT NULL DEFAULT 0)")
+    return page_views_db, ip_key_path, ip_key, link_clicks_db
+
+
+def record_link_click(link_clicks_db, key):
+    with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn, conn:
+        conn.execute(
+            "INSERT INTO link_clicks (key, total) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET total = total + 1",
+            (key,),
+        )
+
+
+def read_link_clicks(link_clicks_db, track_keys=TRACK_KEYS):
+    clicks = dict.fromkeys(track_keys, 0)
+    with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn:
+        for key, total in conn.execute("SELECT key, total FROM link_clicks"):
+            if key in clicks:
+                clicks[key] = total
+    return clicks
+
+
+def read_presence_counts(presence, page_views_db, visitor=None):
+    counts = presence.snapshot(visitor)
+    try:
+        with closing(sqlite3.connect(page_views_db, timeout=10)) as conn:
+            counts["page_views"] = conn.execute("SELECT sum(total) FROM page_views").fetchone()[0]
+            counts["unique_ips"] = conn.execute("SELECT count(*) FROM visitor_ips").fetchone()[0]
+    except sqlite3.Error:
+        counts["page_views"] = counts["unique_ips"] = None
+    return counts
+
+
+def asset_version(root, name):
+    path = root / name
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:8] if path.exists() else ""
+
+
+def build_asset_versions(root):
+    return {name: asset_version(root, name) for name in VERSIONED_ASSETS} | {
+        path[1:]: hashlib.sha256(qr_asset(path)).hexdigest()[:8] for path in QR_CODES
+    }
+
+
+def version_assets(asset_versions, page, prefix=""):
+    for name, version in asset_versions.items():
+        if version:
+            page = page.replace(f'"{prefix}{name}"', f'"{prefix}{name}?v={version}"')
+    return page
+
+
+@lru_cache(maxsize=16)
+def compressed_asset(content):
+    return gzip.compress(content, compresslevel=6, mtime=0)
