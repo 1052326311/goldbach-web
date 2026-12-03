@@ -696,6 +696,14 @@ class RetiredStatusTest(DeskServerTestCase):
         self.assertFalse(detail["takes_cuts"])
         self.assertIn("active_claims", detail)
         self.assertIn("pending_verifications", detail)
+        self.assertEqual(detail["active_claimers"], 0)
+        self.assertIsNone(detail["points"])
+        self.assertIsInstance(detail["settled_points"], int)
+        self.assertGreaterEqual(detail["settled_points"], 1)
+        self.assertEqual(detail["claim_history"]["accepted"], 1)
+        self.assertGreaterEqual(detail["claim_history"]["total_claims"], 1)
+        self.assertGreaterEqual(detail["claim_history"]["unique_claimers"], 1)
+        self.assertNotIn("cachecheck", json.dumps(detail["claim_history"]))
         self.assertIsInstance(detail["dependents"], list)
         after_listing = self.request("/api/tasks?limit=100")
         self.assertNotIn(gap["id"], {task["id"] for task in after_listing["tasks"]})
@@ -703,6 +711,7 @@ class RetiredStatusTest(DeskServerTestCase):
         with closing(sqlite3.connect(self.folder / "verdicts.sqlite3")) as conn:
             indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             self.assertTrue({
+                "goldbach_leases_gap",
                 "goldbach_leases_active",
                 "goldbach_leases_refutations",
                 "goldbach_leases_accepted",

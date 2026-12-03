@@ -1723,6 +1723,43 @@ def release_checkout_lease(path, state, reason):
             print(f"Note: {stub} was left in place (tracked or edited); remove it before claiming again.")
 
 
+def workbench_request(state, action, instance):
+    return desk("workbench-" + action, {"instance_id": instance}, state["token"],
+                problem=state.get("problem", "goldbach"))
+
+
+def run_workbench(state, argv, instance):
+    """Report only while the foreground worker is running. Keep research alive on desk outages."""
+    worker = subprocess.Popen(argv)
+    try:
+        while worker.poll() is None:
+            try:
+                workbench_request(state, "poll", instance)
+            except DeskRefusal as error:
+                print(error, file=sys.stderr)
+                if error.status in {400, 401, 403, 410}:
+                    return worker.wait()
+            except (SystemExit, OSError, ValueError) as error:
+                print(error, file=sys.stderr)
+            try:
+                return worker.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                continue
+        return worker.returncode
+    finally:
+        if worker.poll() is None:
+            worker.terminate()
+            try:
+                worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+        try:
+            workbench_request(state, "close", instance)
+        except (SystemExit, OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
@@ -1740,6 +1777,14 @@ def main():
     catalogue.add_argument("--problem", default="goldbach")
     modes.add_parser("open-pr", help="open a legacy route-labelled proof PR after pushing the branch")
     modes.add_parser("beat", help="renew the current lease")
+    workbench = modes.add_parser("workbench", help="report a live research worker for this checkout")
+    operations = workbench.add_subparsers(dest="operation", required=True)
+    run = operations.add_parser("run", help="report while the given foreground worker runs")
+    run.add_argument("--instance", help="reuse a worker ID (32 lowercase hex digits)")
+    run.add_argument("worker", nargs=argparse.REMAINDER)
+    for action in ("poll", "close"):
+        hook = operations.add_parser(action, help="report from a worker lifecycle hook")
+        hook.add_argument("--instance", required=True)
     status_cmd = modes.add_parser("status", help="inspect confidential verification status and diagnostics for the current lease")
     status_cmd.add_argument("--json", action="store_true", help="print machine-readable JSON")
     status_cmd.add_argument("--wait", action="store_true", help="poll until verification reaches a terminal state")
@@ -1889,6 +1934,17 @@ def main():
                 return
         parser.error("no lease in this checkout; run claim first (or `release --recover` to reclaim a lost checkout)")
     state = load_lease(path)
+    if args.action == "workbench":
+        instance = args.instance if args.instance is not None else secrets.token_hex(16)
+        if not re.fullmatch(r"[0-9a-f]{32}", instance):
+            parser.error("worker instance must be 32 lowercase hex digits")
+        if args.operation == "run":
+            argv = args.worker[1:] if args.worker[:1] == ["--"] else args.worker
+            if not argv:
+                parser.error("workbench run requires a foreground worker command")
+            raise SystemExit(run_workbench(state, argv, instance))
+        print(json.dumps(workbench_request(state, args.operation, instance)))
+        return
     if args.action == "open-pr":
         open_pr(state)
     elif args.action == "status":

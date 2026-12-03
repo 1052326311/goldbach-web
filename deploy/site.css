@@ -971,6 +971,76 @@ main > .sponsor-wall + .sponsor-wall { margin-top: .5rem; padding-top: 1rem; bor
 .detail-additional-proofs li + li { padding-top:.55rem; border-top:1px dashed var(--line); }
 .detail-additional-head, .detail-additional-meta, .detail-additional-links { margin:.18rem 0; font-size:.82rem; overflow-wrap:anywhere; }
 .detail-additional-meta { color:var(--muted); }
+.detail-metrics {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:.55rem;
+  margin-block:.85rem;
+  padding:0;
+}
+.detail-metric {
+  margin:0;
+  padding:.65rem .8rem;
+  border:1px solid var(--line-metric);
+  border-radius:var(--r-xs);
+  background:var(--surface-subtle);
+  min-width:0;
+}
+.research-map-v4 .detail-inline .detail-metric { background:var(--sheet); }
+.detail-metric-wide { grid-column:1 / -1; }
+.detail-metric dt {
+  margin:0 0 .22rem;
+  font-size:.75rem;
+  font-weight:500;
+  color:var(--muted);
+}
+.detail-metric dd { margin:0; }
+.detail-metric-value {
+  font-size:.95rem;
+  font-weight:600;
+  color:var(--ink);
+  font-variant-numeric:tabular-nums;
+  line-height:1.35;
+}
+.detail-metric dd.detail-metric-sub {
+  margin-top:.22rem;
+  font-size:.8rem;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+  line-height:1.45;
+}
+.detail-metric dd.detail-history-breakdown {
+  display:flex;
+  flex-wrap:wrap;
+  gap:.35rem;
+  margin-top:.4rem;
+}
+.history-chip {
+  display:inline-flex;
+  align-items:center;
+  padding:.12rem .48rem;
+  border:1px solid var(--line);
+  border-radius:var(--r-pill);
+  background:var(--sheet);
+  color:var(--body);
+  font-size:.76rem;
+  line-height:1.4;
+  white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.history-chip.is-active {
+  border-color:var(--map-chip-p-border);
+  background:var(--map-chip-p-bg);
+  color:var(--map-chip-p-ink);
+}
+.history-chip.is-accepted {
+  border-color:var(--map-chip-v-border);
+  background:var(--map-chip-v-bg);
+  color:var(--map-chip-v-ink);
+}
+@media (max-width:520px) {
+  .detail-metrics { grid-template-columns:1fr; }
+}
 .worked-example { max-width:34rem; margin:3rem auto 1rem; }
 .brand { color:var(--muted); font-size:.85rem; font-weight:500; }
 .wordmark { color:var(--ink); font:italic 1.52rem var(--serif); }

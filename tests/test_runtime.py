@@ -123,6 +123,46 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     resp_bad = conn.getresponse()
                     resp_bad.read()
                     self.assertEqual(resp_bad.status, 400)
+
+                    # Verify 3-tuple /health, /release-status, and /api/metrics.
+                    conn.request("GET", "/health", headers={"Authorization": auth})
+                    resp_health = conn.getresponse()
+                    health = json.loads(resp_health.read())
+                    self.assertEqual(resp_health.status, 200)
+                    self.assertEqual(health["status"], "ok")
+                    self.assertEqual(health["environment"], "staging")
+                    self.assertEqual(health["site_revision"], "b" * 40)
+                    self.assertEqual(health["catalogue_revision"], "a" * 40)
+                    self.assertEqual(health["proof_base_revision"], hashlib.sha256(payload).hexdigest()[:16])
+
+                    conn.request("GET", "/api/metrics", headers={"Authorization": auth})
+                    resp_metrics = conn.getresponse()
+                    metrics = json.loads(resp_metrics.read())
+                    self.assertEqual(resp_metrics.status, 200)
+                    self.assertGreaterEqual(metrics["requests"]["total"], 6)
+                    self.assertGreaterEqual(metrics["errors"]["client"], 1)
+
+                    conn.request("GET", "/release-status", headers={"Authorization": auth})
+                    resp_rel = conn.getresponse()
+                    rel = json.loads(resp_rel.read())
+                    self.assertEqual(resp_rel.status, 200)
+                    self.assertEqual(rel["proof_base_revision"], hashlib.sha256(payload).hexdigest()[:16])
+                    self.assertEqual(rel["catalogue_revision"], "a" * 40)
+
+                    # Verify structured hourly JSONL access log is emitted under STATE_DIRECTORY/logs.
+                    log_file = state / "logs" / "access.jsonl"
+                    self.assertTrue(log_file.is_file())
+                    records = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                    self.assertGreaterEqual(len(records), 6)
+                    paths = {r["path"] for r in records}
+                    self.assertIn("/health", paths)
+                    self.assertIn("/verified-imports.json", paths)
+                    sample = next(r for r in records if r["path"] == "/health")
+                    self.assertEqual(sample["status"], 200)
+                    self.assertEqual(sample["env"], "staging")
+                    self.assertEqual(sample["site_revision"], "b" * 40)
+                    self.assertIsInstance(sample["latency_ms"], (int, float))
+                    self.assertTrue(sample["request_id"])
                 finally:
                     conn.close()
             finally:

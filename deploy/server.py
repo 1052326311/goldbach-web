@@ -20,7 +20,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
-from desk import Desk, QUEUE_BATCH, canonical_handle, model_catalog_payload
+from desk import Desk, QUEUE_BATCH, WORKBENCH_WINDOW, canonical_handle, model_catalog_payload
 from github_identity import GithubDeviceAuth, GithubProofError
 import reductions
 from landau import BASELINE, exponent_record
@@ -831,11 +831,18 @@ def task_detail(desk, gap_id):
         gap = next(desk.research_gaps(conn, gap_id), None)
         if gap is None:
             return None
-        if desk.gap_is_resolved(conn, gap_id):
+        now = int(time.time())
+        resolved = desk.gap_is_resolved(conn, gap_id) or bool(gap.get("assembly"))
+        if resolved:
             gap.update(takes_cuts=False, cut_reason="settled")
-        active, pending = desk.claim_counts(conn, int(time.time()), gap_id).get(gap_id, (0, 0))
-        detail = {**{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
-                  "active_claims": active, "pending_verifications": pending}
+        points = None if resolved or gap.get("refutation") else desk.points(gap_id, now, conn)
+        summary = desk.claim_summary_for(conn, gap_id, now)
+        detail = {
+            **{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
+            "points": points,
+            "resolved": resolved,
+            **summary,
+        }
         extra_proofs = desk.additional_proofs_for(conn, gap_id)
         if extra_proofs:
             detail["additional_proofs"] = extra_proofs
@@ -986,12 +993,16 @@ def task_detail_cached(desk, gap_id):
     gap = meta["by_id"].get(gap_id)
     if gap is None:
         return None
-    active, pending = desk_claim_counts(desk).get(gap_id, (0, 0))
+    with desk.transaction() as conn:
+        now = int(time.time())
+        summary = desk.claim_summary_for(conn, gap_id, now)
+        points = None if gap["resolved"] or gap.get("refutation") else desk.points(gap_id, now, conn)
+        extra_proofs = desk.additional_proofs_for(conn, gap_id)
     detail = {
         **board_task(desk, data, gap),
         **{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
-        "active_claims": active,
-        "pending_verifications": pending,
+        "points": points,
+        **summary,
         "dependents": meta["dependents"].get(gap_id, []),
     }
     live_children = {
@@ -1007,8 +1018,6 @@ def task_detail_cached(desk, gap_id):
             }
             for child in sorted(live_children & by_id.keys())
         }
-    with desk.transaction() as conn:
-        extra_proofs = desk.additional_proofs_for(conn, gap_id)
     if extra_proofs:
         detail["additional_proofs"] = extra_proofs
     return detail
@@ -1572,8 +1581,79 @@ def is_china_ip(addr):
     idx = bisect.bisect_right(starts, value) - 1
     return idx >= 0 and value <= ends[idx]
 
+class Metrics:
+    """In-memory request counters exposed by GET /api/metrics. No I/O on the hot path."""
+
+    SELF_PATH = "/api/metrics"
+    METHODS = ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+    ENDPOINTS = ("/api/presence", "/api/track", "/health")
+    CLASSES = ("1xx", "2xx", "3xx", "4xx", "5xx", "other")
+
+    def __init__(self):
+        self._lock = Lock()
+        self._started_wall = time.time()
+        self._started_mono = time.monotonic()
+        self._total = 0
+        self._self = 0
+        self._failed = 0
+        self._by_status = Counter()
+        self._by_class = Counter(dict.fromkeys(self.CLASSES, 0))
+        self._by_method = Counter(dict.fromkeys(self.METHODS + ("OTHER",), 0))
+        self._by_endpoint = Counter(dict.fromkeys(self.ENDPOINTS + ("other",), 0))
+
+    def record(self, method, path, code):
+        try:
+            route = path.partition("?")[0] if isinstance(path, str) else ""
+            # Only reads of the endpoint are excluded; a rejected method still counts as an error.
+            if route == self.SELF_PATH and method in ("GET", "HEAD"):
+                with self._lock:
+                    self._self += 1
+                return
+            if isinstance(code, str) and code.isascii() and code.isdigit():
+                code = int(code)
+            if isinstance(code, int) and 100 <= code <= 599:
+                # int() first: str(HTTPStatus.NOT_IMPLEMENTED) is the enum name before 3.11.
+                status, klass = str(int(code)), f"{code // 100}xx"
+            else:
+                status, klass = "unknown", "other"
+            name = method if method in self.METHODS else "OTHER"
+            endpoint = route if route in self.ENDPOINTS else "other"
+            with self._lock:
+                self._total += 1
+                self._by_status[status] += 1
+                self._by_class[klass] += 1
+                self._by_method[name] += 1
+                self._by_endpoint[endpoint] += 1
+        except Exception:
+            # Never let metrics break a response, but surface the loss instead of hiding it.
+            try:
+                with self._lock:
+                    self._failed += 1
+            except Exception:
+                pass
+
+    def snapshot(self):
+        with self._lock:
+            total, self_requests, failed = self._total, self._self, self._failed
+            by_status, by_class = dict(self._by_status), dict(self._by_class)
+            by_method, by_endpoint = dict(self._by_method), dict(self._by_endpoint)
+        return {
+            "started_at": self._started_wall,
+            "uptime_seconds": time.monotonic() - self._started_mono,
+            "requests": {"total": total, "by_status": by_status, "by_class": by_class,
+                         "by_method": by_method, "by_endpoint": by_endpoint},
+            "errors": {"total": by_class["4xx"] + by_class["5xx"],
+                       "client": by_class["4xx"], "server": by_class["5xx"]},
+            "excluded": {"self": self_requests, "failed": failed},
+        }
+
+
+METRICS = Metrics()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
+        METRICS.record(getattr(self, "command", ""), getattr(self, "path", ""), code)
         if getattr(self, "path", "").partition("?")[0].startswith(ZHIHU_PATH):
             self.log_message("Zhihu authorization request %s", code)
         else:
@@ -1816,6 +1896,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == "/internal/workbench/online":
+            try:
+                if not ZHIHU.is_site_admin(self.headers):
+                    return self.reply(403, b'{"error":"admin_required"}')
+                now = int(time.time())
+                workers = {(handle, instance) for desk in DESKS.values()
+                           for handle, instance in desk.online_workers(now)}
+            except sqlite3.Error:
+                return self.reply(503, b'{"error":"workbench_unavailable"}')
+            return self.reply(200, json.dumps({
+                "observed_at": now, "window_seconds": WORKBENCH_WINDOW,
+                "online_instances": len(workers), "online_handles": len({h for h, _ in workers}),
+            }).encode())
+        if url.path == "/api/metrics":
+            return self.reply(200, json.dumps(METRICS.snapshot()).encode())
         if url.path == "/api/presence":
             return self.reply_presence()
         if url.path == "/api/track":
