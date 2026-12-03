@@ -9,10 +9,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
+
+DEPLOY_DIR = Path(__file__).resolve().parents[1] / "deploy"
+if str(DEPLOY_DIR) not in sys.path:
+    sys.path.insert(0, str(DEPLOY_DIR))
+from web.graph import build_fact_graph_db
 
 SHA = re.compile(r"[a-f0-9]{40}")
 BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}")
@@ -147,9 +153,11 @@ def activate(root, db, sha, evidence, keep=4):
                     parsed[Path(name).name] = json.loads(value)
                 (stage/Path(name).name).write_bytes(value)
             validate_catalogue_files(parsed["gaps.json"], parsed["problems.json"])
-            verified_bytes = json.dumps(verified_manifest(db,sha,evidence),sort_keys=True).encode("utf-8")
+            verified_map = verified_manifest(db, sha, evidence)
+            verified_bytes = json.dumps(verified_map, sort_keys=True).encode("utf-8")
             (stage/"verified-imports.json").write_bytes(verified_bytes)
             (stage/"proof-base-revision").write_text(hashlib.sha256(verified_bytes).hexdigest()[:16], encoding="ascii")
+            build_fact_graph_db(stage/"fact-graph.sqlite", parsed["gaps.json"], parsed["problems.json"], verified_map)
             current=root/"current"
             history=json.loads((current/"history.json").read_bytes()) if (current/"history.json").exists() else []
             import datetime

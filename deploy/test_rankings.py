@@ -212,6 +212,7 @@ class RankingTests(unittest.TestCase):
                 srv_dir.mkdir()
                 for py_file in deploy_dir.glob("*.py"):
                     shutil.copy2(py_file, srv_dir / py_file.name)
+                shutil.copytree(deploy_dir / "web", srv_dir / "web")
                 for txt_file in ("china-apnic.txt",):
                     if (deploy_dir / txt_file).is_file():
                         shutil.copy2(deploy_dir / txt_file, srv_dir / txt_file)

@@ -47,6 +47,7 @@ class DeskServerTestCase(unittest.TestCase):
                        "deploy/zhihu_oauth.py", "deploy/sponsors.py", "deploy/github_identity.py", "deploy/zh.html", "deploy/en.html",
                        "research/gaps.json", "research/problems.json"):
             shutil.copy(CATALOGUE / Path(source).name if source.startswith("research/") else ROOT / source, folder)
+        shutil.copytree(ROOT / "deploy" / "web", folder / "web")
         self.configure_catalogue(folder)
         openssl = os.environ.get("OPENSSL") or shutil.which("openssl")
         if not openssl and shutil.which("git"):
