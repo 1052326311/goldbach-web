@@ -1,6 +1,8 @@
 """Independent, read-only proof data mirror. Only the timer writes this store."""
 import argparse
 import fcntl
+import gzip
+import urllib.error
 import hashlib
 import json
 import os
@@ -152,13 +154,47 @@ def sync(root, url, branch, index_url, keep):
         return sha
 
 
-def refresh_snapshot(root,db,sha,index_url,keep):
-    with urllib.request.urlopen(index_url,timeout=120) as response:
-        raw=response.read(16*1024**2+1)
-    if len(raw)>16*1024**2: raise ValueError("Verified index too large")
-    evidence=json.loads(raw)
-    if not isinstance(evidence,dict) or any(not isinstance(v,str) or not re.fullmatch("[a-f0-9]{64}",v) for v in evidence.values()):
+def fetch_verified_index(root, index_url):
+    cache = root / "verified-index-http.json"
+    try:
+        cached = json.loads(cache.read_bytes())
+    except (FileNotFoundError, ValueError):
+        cached = {}
+    headers = {"Accept-Encoding": "gzip", "User-Agent": "Goldbach-Web-DataSync/1"}
+    if cached.get("url") == index_url and cached.get("etag") and isinstance(cached.get("index"), dict):
+        headers["If-None-Match"] = cached["etag"]
+    request = urllib.request.Request(index_url, headers=headers)
+    try:
+        response = urllib.request.urlopen(request, timeout=120)
+    except urllib.error.HTTPError as error:
+        if error.code == 304 and "If-None-Match" in headers:
+            error.close()
+            return cached["index"]
+        raise
+    limit = 16 * 1024**2
+    with response:
+        etag = response.headers.get("ETag")
+        if response.headers.get("Content-Encoding", "").lower() == "gzip":
+            with gzip.GzipFile(fileobj=response) as stream:
+                raw = stream.read(limit+1)
+        else:
+            raw = response.read(limit+1)
+    if len(raw)>limit:
+        raise ValueError("Verified index too large")
+    evidence = json.loads(raw)
+    if not isinstance(evidence, dict) or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in evidence.values()):
         raise ValueError("Invalid verified module index")
+    if etag:
+        with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as out:
+            json.dump({"url":index_url,"etag":etag,"index":evidence}, out, separators=(",",":"))
+        os.replace(out.name, cache)
+    elif cache.exists():
+        cache.unlink()
+    return evidence
+
+
+def refresh_snapshot(root,db,sha,index_url,keep):
+    evidence = fetch_verified_index(root, index_url)
     activate(root,db,sha,evidence,keep)
 
 

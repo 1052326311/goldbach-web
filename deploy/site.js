@@ -1759,7 +1759,7 @@ async function loadStatus() {
       return;
     }
     renderExponent(lpf_record);
-    setLive(document.getElementById('hero-available'), String(data.available));
+    setLive(document.getElementById('hero-available'), data.available.toLocaleString(locale));
     const latest = results[0];
     document.getElementById('news-verdict').textContent = latest
       ? latest.lemma_id + (latest.kind && latest.kind !== 'prove' ? ' · ' + latest.kind : '') + ' · ' + (latest.verdict === 'ACCEPTED' ? strings.accepted : strings.rejected)

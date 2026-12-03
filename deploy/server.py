@@ -1737,6 +1737,25 @@ class Handler(BaseHTTPRequestHandler):
         lang = parse_qs(url.query).get("lang", [""])[0]
         if lang in {"zh", "en"}:
             return lang
+
+        preferred = None
+        best_quality = 0
+        for choice in self.headers.get("Accept-Language", "").split(","):
+            tag, _, weight = choice.partition(";")
+            language = tag.strip().lower().split("-", 1)[0]
+            if language not in {"zh", "en"}:
+                continue
+            name, _, value = weight.strip().partition("=")
+            if weight and name.strip().lower() != "q":
+                continue
+            try:
+                quality = float(value) if weight else 1.0
+            except ValueError:
+                continue
+            if best_quality < quality <= 1:
+                preferred, best_quality = language, quality
+        if preferred:
+            return preferred
         return "zh" if is_china_ip(self.client_ip()) else "en"
 
     @staticmethod
