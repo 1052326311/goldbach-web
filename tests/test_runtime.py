@@ -86,6 +86,43 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     self.assertIsNone(resp_plain.getheader("Content-Encoding"))
                     self.assertEqual(resp_plain.getheader("Cache-Control"), "public, max-age=60")
                     self.assertEqual(plain, payload)
+
+                    conn.request("GET", "/theme.js", headers={"Authorization": auth, "Accept-Encoding": "gzip"})
+                    resp_theme = conn.getresponse()
+                    theme_body = resp_theme.read()
+                    self.assertEqual(resp_theme.status, 200)
+                    self.assertEqual(resp_theme.getheader("Content-Encoding"), "gzip")
+                    self.assertIn(b"goldbach-theme", gzip.decompress(theme_body))
+
+                    conn.request("GET", "/api/track", headers={"Authorization": auth})
+                    resp_track = conn.getresponse()
+                    self.assertEqual(resp_track.status, 200)
+                    self.assertEqual(resp_track.getheader("Cache-Control"), "no-store")
+                    self.assertEqual(json.loads(resp_track.read()), {"clicks": {"zhihu-question": 0}})
+
+                    conn.request(
+                        "POST",
+                        "/api/track",
+                        body=json.dumps({"key": "zhihu-question"}).encode(),
+                        headers={"Authorization": auth, "Content-Type": "application/json"},
+                    )
+                    resp_post = conn.getresponse()
+                    self.assertEqual(resp_post.status, 200)
+                    self.assertEqual(json.loads(resp_post.read()), {"ok": True})
+
+                    conn.request("GET", "/api/track", headers={"Authorization": auth})
+                    resp_track2 = conn.getresponse()
+                    self.assertEqual(json.loads(resp_track2.read()), {"clicks": {"zhihu-question": 1}})
+
+                    conn.request(
+                        "POST",
+                        "/api/track",
+                        body=json.dumps({"key": "unknown"}).encode(),
+                        headers={"Authorization": auth, "Content-Type": "application/json"},
+                    )
+                    resp_bad = conn.getresponse()
+                    resp_bad.read()
+                    self.assertEqual(resp_bad.status, 400)
                 finally:
                     conn.close()
             finally:

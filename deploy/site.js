@@ -2327,57 +2327,19 @@ document.addEventListener('visibilitychange', () => {
   }
 })();
 
-(function initThemeToggle() {
-  const STORAGE_KEY = 'goldbach-theme';
-  const root = document.documentElement;
-  const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  const isZh = (root.lang || '').toLowerCase().startsWith('zh');
-
-  function readStored() {
-    try {
-      const value = localStorage.getItem(STORAGE_KEY);
-      return value === 'dark' || value === 'light' ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function resolveTheme() {
-    return readStored() || (media && media.matches ? 'dark' : 'light');
-  }
-
-  function applyTheme(theme) {
-    root.dataset.theme = theme;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#121b16' : '#f6f4ef');
-    const isDark = theme === 'dark';
-    const label = isZh
-      ? (isDark ? '切换到日间模式' : '切换到夜间模式')
-      : (isDark ? 'Switch to light mode' : 'Switch to dark mode');
-    for (const button of document.querySelectorAll('[data-theme-toggle]')) {
-      button.setAttribute('aria-pressed', String(isDark));
-      button.setAttribute('aria-label', label);
-      button.setAttribute('title', label);
-    }
-  }
-
-  applyTheme(resolveTheme());
-
-  for (const button of document.querySelectorAll('[data-theme-toggle]')) {
-    button.addEventListener('click', () => {
-      const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
-      try { localStorage.setItem(STORAGE_KEY, next); } catch {}
-      applyTheme(next);
-    });
-  }
-
-  if (media && typeof media.addEventListener === 'function') {
-    media.addEventListener('change', () => {
-      if (!readStored()) applyTheme(media.matches ? 'dark' : 'light');
-    });
-  }
-
-  window.addEventListener('storage', (event) => {
-    if (event.key === STORAGE_KEY) applyTheme(resolveTheme());
-  });
+(() => {
+  const scriptSrc = document.currentScript?.src;
+  if (!scriptSrc) return;
+  const endpoint = new URL('api/track', scriptSrc);
+  document.addEventListener('click', event => {
+    const link = event.target.closest?.('a[data-click-track]');
+    if (!link) return;
+    const key = link.dataset.clickTrack;
+    if (!key) return;
+    fetch(endpoint, {
+      method: 'POST', keepalive: true, cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key })
+    }).catch(() => {});
+  }, true);
 })();
