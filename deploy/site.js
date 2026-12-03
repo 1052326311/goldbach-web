@@ -1469,17 +1469,17 @@ document.addEventListener('keydown', event => {
 
 const stageNews = document.getElementById('stage-news-dialog');
 if (!topic && stageNews && typeof stageNews.showModal === 'function') {
-  const seenKey = 'goldbach.stage-news.all-even-one-plus-three';
+  const seenKey = 'goldbach.stage-news.zhihu-hot-2026-12-03';
   let seen = false;
   try { seen = localStorage.getItem(seenKey) === '1'; } catch {}
   stageNews.addEventListener('close', () => {
     try { localStorage.setItem(seenKey, '1'); } catch {}
   });
-  stageNews.querySelector('a[href="#stage-results-news"]').addEventListener('click', () => {
+  stageNews.querySelector('a[href="#stage-results-news"]')?.addEventListener('click', () => {
     stageNews.close();
-    document.getElementById('stage-results-news').focus({preventScroll: true});
+    document.getElementById('stage-results-news')?.focus({preventScroll: true});
   });
-  stageNews.querySelector('[data-news-video]').addEventListener('click', () => stageNews.close());
+  stageNews.querySelector('[data-news-video], [data-news-link]')?.addEventListener('click', () => stageNews.close());
   const hasDeepLink = location.hash || new URLSearchParams(location.search).has('lemma');
   if (!seen && !hasDeepLink) stageNews.showModal();
 }
