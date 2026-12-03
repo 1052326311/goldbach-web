@@ -19,6 +19,8 @@ BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}")
 DOCS = {"research/gaps.json", "research/problems.json", "research/ROADMAP.md"}
 UPSTREAM = "https://github.com/CGandGameEngineLearner/goldbach-proofs.git"
 INDEX_URL = "https://www.goldbach.tech/verified-imports.json"
+MAX_SOURCE_BYTES = int(os.getenv("GOLDBACH_MAX_SOURCE_BYTES", str(32 * 1024**2)))
+MAX_INDEX_BYTES = int(os.getenv("GOLDBACH_MAX_INDEX_BYTES", str(32 * 1024**2)))
 
 
 def git(db, *args, timeout=30):
@@ -46,8 +48,8 @@ def source(db, rev, path):
     if any(p in ("", ".", "..") for p in path.split("/")) or any(ord(c) < 32 for c in path):
         raise ValueError("Invalid path")
     obj = resolve(db, rev) + ":" + path
-    if int(git(db, "cat-file", "-s", obj)) > 8 * 1024**2:
-        raise ValueError("Source exceeds 8 MiB")
+    if int(git(db, "cat-file", "-s", obj)) > MAX_SOURCE_BYTES:
+        raise ValueError(f"Source exceeds {MAX_SOURCE_BYTES} bytes")
     return git(db, "cat-file", "blob", obj)
 
 
@@ -59,8 +61,8 @@ def compare(db, left, right, path=None, offset=0):
         if any(c in path for c in "*?[]") or len(path)>4096:
             raise ValueError("Invalid Lean file")
         diff = git(db, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", a, b, "--", path)
-        if len(diff) > 8*1024**2:
-            raise ValueError("Diff exceeds 8 MiB")
+        if len(diff) > MAX_SOURCE_BYTES:
+            raise ValueError(f"Diff exceeds {MAX_SOURCE_BYTES} bytes")
         return dict(base=a, head=b, path=path, patch=diff.decode("utf-8", "replace"))
     rows = []
     for item in git(db, "diff", "--no-renames", "--numstat", "-z", a, b, "--").split(b"\0"):
@@ -98,6 +100,39 @@ def verified_manifest(db, sha, evidence):
     return verified
 
 
+def _validate_gap_list(gaps, label):
+    if not isinstance(gaps, list):
+        raise ValueError(f"{label}: gaps must be a list")
+    seen = set()
+    for idx, gap in enumerate(gaps):
+        if not isinstance(gap, dict):
+            raise ValueError(f"{label}: gap[{idx}] must be an object")
+        gid = gap.get("id")
+        if not isinstance(gid, str) or not gid.strip():
+            raise ValueError(f"{label}: gap[{idx}] missing valid string id")
+        if gid in seen:
+            raise ValueError(f"{label}: duplicate task id {gid!r}")
+        seen.add(gid)
+        deps = gap.get("depends_on")
+        if deps is not None:
+            if not isinstance(deps, list) or any(not isinstance(d, str) or not d.strip() for d in deps):
+                raise ValueError(f"{label}: gap {gid!r} has invalid depends_on")
+
+
+def validate_catalogue_files(gaps_doc, problems_doc):
+    if not isinstance(gaps_doc, dict):
+        raise ValueError("gaps.json must be a JSON object")
+    if "gaps" in gaps_doc:
+        _validate_gap_list(gaps_doc["gaps"], "gaps.json")
+    if not isinstance(problems_doc, dict):
+        raise ValueError("problems.json must be a JSON object")
+    for slug, desk in problems_doc.items():
+        if not isinstance(slug, str) or not slug.strip() or not isinstance(desk, dict):
+            raise ValueError(f"problems.json: invalid desk entry {slug!r}")
+        if "gaps" in desk:
+            _validate_gap_list(desk["gaps"], f"problems.json[{slug}]")
+
+
 def activate(root, db, sha, evidence, keep=4):
     if not 3 <= keep <= 5: raise ValueError("Retention must be 3 to 5")
     snaps=root/"snapshots"; snaps.mkdir(exist_ok=True)
@@ -105,18 +140,23 @@ def activate(root, db, sha, evidence, keep=4):
     if not target.is_dir():
         with tempfile.TemporaryDirectory(dir=snaps) as temp:
             stage=Path(temp)/"data"; stage.mkdir()
+            parsed = {}
             for name in sorted(DOCS):
                 value=git(db, "show", sha+":"+name)
-                if name.endswith(".json"): json.loads(value)
+                if name.endswith(".json"):
+                    parsed[Path(name).name] = json.loads(value)
                 (stage/Path(name).name).write_bytes(value)
-            (stage/"verified-imports.json").write_text(json.dumps(verified_manifest(db,sha,evidence),sort_keys=True))
+            validate_catalogue_files(parsed["gaps.json"], parsed["problems.json"])
+            verified_bytes = json.dumps(verified_manifest(db,sha,evidence),sort_keys=True).encode("utf-8")
+            (stage/"verified-imports.json").write_bytes(verified_bytes)
+            (stage/"proof-base-revision").write_text(hashlib.sha256(verified_bytes).hexdigest()[:16], encoding="ascii")
             current=root/"current"
             history=json.loads((current/"history.json").read_bytes()) if (current/"history.json").exists() else []
             import datetime
             now=datetime.datetime.now(datetime.timezone.utc)
             previous=current/"openings.json"
             openings=json.loads(previous.read_bytes()) if previous.is_file() else {}
-            for catalogue in [json.loads((stage/"gaps.json").read_bytes()),*json.loads((stage/"problems.json").read_bytes()).values()]:
+            for catalogue in [parsed["gaps.json"], *parsed["problems.json"].values()]:
                 for gap in catalogue.get("gaps",[]):
                     openings.setdefault(gap["id"],int(now.timestamp()))
             (stage/"openings.json").write_text(json.dumps(openings))
@@ -171,7 +211,7 @@ def fetch_verified_index(root, index_url):
             error.close()
             return cached["index"]
         raise
-    limit = 16 * 1024**2
+    limit = MAX_INDEX_BYTES
     with response:
         etag = response.headers.get("ETag")
         if response.headers.get("Content-Encoding", "").lower() == "gzip":

@@ -213,6 +213,18 @@ class ZhihuOAuth:
             return db.execute("SELECT 1 FROM sessions WHERE sid=? AND expires>? AND subject IS NOT NULL",
                               (sid, int(time.time()))).fetchone() is not None
 
+    def is_site_admin(self, headers):
+        if not self.config or headers.get("Host", "").lower() not in CANONICAL_HOSTS:
+            return False
+        sid = self.session_id(headers)
+        if not sid:
+            return False
+        with closing(sqlite3.connect(self.db, timeout=5)) as db:
+            return db.execute("""
+                SELECT 1 FROM sessions s JOIN site_admins a ON s.subject=a.subject
+                WHERE s.sid=? AND s.expires>?
+            """, (sid, int(time.time()))).fetchone() is not None
+
     def share_identity(self, headers):
         """Return (state, identity) for the share card.
 

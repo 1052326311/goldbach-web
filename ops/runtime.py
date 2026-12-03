@@ -1,15 +1,20 @@
 """Run one release on a private loopback port, with immutable data per request."""
 import base64
+import datetime
 import gzip
+import hashlib
 import hmac
 import importlib.util
 import json
+import logging
+from logging.handlers import TimedRotatingFileHandler
 import os
 import socket
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -28,6 +33,46 @@ generation = None
 handler = None
 
 
+def _build_access_logger():
+    log_dir_env = os.getenv("LOG_DIR")
+    if log_dir_env:
+        log_dir = Path(log_dir_env)
+    elif os.getenv("STATE_DIRECTORY"):
+        log_dir = Path(os.environ["STATE_DIRECTORY"]) / "logs"
+    else:
+        return None
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logger = logging.getLogger("goldbach.web.access")
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        if not logger.handlers:
+            rotator = TimedRotatingFileHandler(
+                str(log_dir / "access.jsonl"),
+                when="H",
+                interval=1,
+                backupCount=int(os.getenv("LOG_BACKUP_HOURS", "168")),
+                utc=True,
+                encoding="utf-8",
+            )
+            rotator.setFormatter(logging.Formatter("%(message)s"))
+            logger.addHandler(rotator)
+        return logger
+    except OSError:
+        return None
+
+
+ACCESS_LOGGER = _build_access_logger()
+
+
+def _active_slot():
+    statusfile = STATE / "status.json"
+    try:
+        return json.loads(statusfile.read_bytes()).get("active_slot")
+    except (OSError, ValueError):
+        return None
+
+
 def request_handler():
     global generation, handler
     with guard:
@@ -40,7 +85,46 @@ def request_handler():
         verified_imports_path=snapshot/"verified-imports.json"
         verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
         verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
+        proof_base_rev_path=snapshot/"proof-base-revision"
+        if proof_base_rev_path.exists():
+            proof_base_rev=proof_base_rev_path.read_text(encoding="ascii").strip()
+        elif verified_imports_raw is not None:
+            proof_base_rev=hashlib.sha256(verified_imports_raw).hexdigest()[:16]
+        else:
+            proof_base_rev=None
+        catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
         class Site(app.Handler):
+            def handle_one_request(self):
+                self._req_started = time.monotonic()
+                self._req_id = uuid.uuid4().hex[:12]
+                super().handle_one_request()
+
+            def log_request(self, code="-", size="-"):
+                super().log_request(code, size)
+                if ACCESS_LOGGER is not None:
+                    try:
+                        raw_path = getattr(self, "path", "") or ""
+                        route = raw_path.partition("?")[0]
+                        if route.startswith(app.ZHIHU_PATH):
+                            route = app.ZHIHU_PATH + "/*"
+                        started = getattr(self, "_req_started", None)
+                        latency_ms = round((time.monotonic() - started) * 1000.0, 2) if started is not None else None
+                        status_code = int(code) if isinstance(code, int) or (isinstance(code, str) and code.isdigit()) else str(code)
+                        record = {
+                            "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "request_id": getattr(self, "_req_id", ""),
+                            "method": getattr(self, "command", ""),
+                            "path": route,
+                            "status": status_code,
+                            "latency_ms": latency_ms,
+                            "bytes": int(size) if isinstance(size, int) or (isinstance(size, str) and size.isdigit()) else None,
+                            "env": os.environ["WEB_ENV"],
+                            "site_revision": os.environ["SITE_SHA"],
+                        }
+                        ACCESS_LOGGER.info(json.dumps(record, separators=(",", ":")))
+                    except Exception:
+                        pass
+
             def end_headers(self):
                 if STAGING: self.send_header("X-Robots-Tag","noindex, nofollow")
                 super().end_headers()
@@ -79,6 +163,18 @@ def request_handler():
 
             def do_GET(self):
                 url=urlsplit(self.path)
+                if url.path=="/health":
+                    payload={
+                        "status":"ok",
+                        "environment":os.environ["WEB_ENV"],
+                        "site_revision":os.environ["SITE_SHA"],
+                        "catalogue_revision":catalogue_rev,
+                        "proof_base_revision":proof_base_rev,
+                    }
+                    slot=_active_slot()
+                    if slot:
+                        payload["active_slot"]=slot
+                    return self.reply(200,json.dumps(payload).encode())
                 if url.path=="/downloads/goldbach-cli/goldbach.py": return self.reply(200,(WEB.parent/"tools/goldbach.py").read_bytes(),"text/plain")
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
                 if url.path=="/verified-imports.json":
@@ -89,7 +185,7 @@ def request_handler():
                 if url.path=="/release-status":
                     statusfile=STATE/"status.json"
                     current=json.loads(statusfile.read_bytes()) if statusfile.exists() else {}
-                    return self.reply(200,json.dumps(dict(current,environment=os.environ["WEB_ENV"],serving_sha=os.environ["SITE_SHA"],data_sha=snapshot.name)).encode())
+                    return self.reply(200,json.dumps(dict(current,environment=os.environ["WEB_ENV"],serving_sha=os.environ["SITE_SHA"],data_sha=snapshot.name,catalogue_revision=catalogue_rev,proof_base_revision=proof_base_rev)).encode())
                 if url.path in ("/api/versions/diff","/api/versions/source"):
                     q=parse_qs(url.query); db=POOL/"objects.git"
                     try:

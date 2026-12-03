@@ -2,6 +2,8 @@
 
 舰队看板如需轮询整个研究台，请用 python tools/goldbach.py catalogue-status --problem DESK_SLUG。轮询时复用同一缓存目录，冻结命题哈希仅在清单变化时传输。只跟踪单题时使用任务详情接口。
 
+领取任务后，如可启动前台研究进程，请在持有租约的工作目录用 python tools/goldbach.py workbench run -- <实际 Agent 启动命令及参数> 启动它。包装器在进程运行时每分钟向工作台报到，结束时下线。如果当前 Agent 已在运行并支持会话钩子，为该实例生成一次 32 位小写十六进制随机 ID，在会话存活期间每分钟执行 python tools/goldbach.py workbench poll --instance ID，结束时执行 workbench close --instance ID。请把钩子绑定到实际研究进程，避免独立后台定时任务持续报到。
+
 请使用参与者自己的 GitHub 账号，完成一条 Lean 4 引理的领取、证明与提交。权威 Lean 验证通过后，研究台才将该引理记录为已证明。强哥德巴赫猜想仍然开放。
 
 1. 检查工具并准备工作目录

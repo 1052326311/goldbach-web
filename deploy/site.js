@@ -547,6 +547,108 @@ document.getElementById('roadmap')?.addEventListener('click', event => {
   openGap(link.dataset.roadmapTask);
 });
 
+function taskClaimMetrics(gap) {
+  const zh = lang === 'zh';
+  const fmt = n => n.toLocaleString(locale);
+  const isSettled = Boolean(gap.proved || gap.resolved || gap.refutation?.status === 'verified');
+  const working = Number.isInteger(gap.active_claims) ? gap.active_claims : 0;
+  const pending = Number.isInteger(gap.pending_verifications) ? gap.pending_verifications : 0;
+  const activeTotal = working + pending;
+  const activeClaimers = Number.isInteger(gap.active_claimers) ? gap.active_claimers : activeTotal;
+  const hist = gap.claim_history || {};
+  const totalClaims = Number.isInteger(hist.total_claims) ? hist.total_claims : 0;
+  const uniqueClaimers = Number.isInteger(hist.unique_claimers) ? hist.unique_claimers : 0;
+  const released = Number.isInteger(hist.released) ? hist.released : 0;
+  const expired = Number.isInteger(hist.expired) ? hist.expired : 0;
+  const rejected = Number.isInteger(hist.rejected) ? hist.rejected : 0;
+  const accepted = Number.isInteger(hist.accepted) ? hist.accepted : 0;
+  const interrupted = Number.isInteger(hist.interrupted) ? hist.interrupted : 0;
+
+  const grid = element('dl', undefined, 'detail-metrics');
+  const addMetric = (title, primary, secondaryNode, wide = false) => {
+    const item = element('div', undefined, wide ? 'detail-metric detail-metric-wide' : 'detail-metric');
+    item.append(element('dt', title), element('dd', primary, 'detail-metric-value'));
+    if (secondaryNode) {
+      item.append(typeof secondaryNode === 'string'
+        ? element('dd', secondaryNode, 'detail-metric-sub')
+        : secondaryNode);
+    }
+    grid.append(item);
+  };
+
+  let scoreValue = '—';
+  let scoreSub = '';
+  if (isSettled) {
+    if (Number.isSafeInteger(gap.settled_points)) {
+      scoreValue = zh ? `结算 ${fmt(gap.settled_points)} 分` : `Settled · ${fmt(gap.settled_points)} pts`;
+      scoreSub = zh ? '首解权威核验积分' : 'First-resolution award';
+    } else {
+      scoreValue = zh ? '已结案' : 'Settled';
+      scoreSub = gap.assembly
+        ? (zh ? '由子题组合证明结案' : 'Settled via premise assembly')
+        : (zh ? '无单独结算积分记录' : 'No standalone lease award');
+    }
+  } else if (gap.claims_closed) {
+    scoreValue = zh ? '已停止认领' : 'Claims closed';
+    scoreSub = Number.isSafeInteger(gap.points)
+      ? (zh ? `冻结前 ${fmt(gap.points)} 分` : `${fmt(gap.points)} pts before close`)
+      : closedClaimLabel();
+  } else if (Number.isSafeInteger(gap.points)) {
+    scoreValue = zh ? `当前 ${fmt(gap.points)} 分` : `Current ${fmt(gap.points)} pts`;
+    scoreSub = zh ? '每满 3 分钟未解决 +1 分' : '+1 pt per 3 min unsolved';
+  }
+  addMetric(zh ? '题目分数' : 'Task score', scoreValue, scoreSub);
+
+  const currentPrimary = activeClaimers > 0
+    ? (zh ? `当前 ${fmt(activeClaimers)} 人认领` : `${fmt(activeClaimers)} ${activeClaimers === 1 ? 'person' : 'people'} claiming`)
+    : (zh ? '当前 0 人认领' : '0 people claiming');
+  let currentSub;
+  if (activeTotal > 0) {
+    currentSub = zh
+      ? `${fmt(working)} 份认领中 · ${fmt(pending)} 份待核验`
+      : `${fmt(working)} working · ${fmt(pending)} awaiting verification`;
+  } else if (isSettled) {
+    currentSub = zh ? '此题已结案，无进行中认领' : 'Settled · no active claims';
+  } else if (gap.claims_closed) {
+    currentSub = closedClaimLabel();
+  } else {
+    currentSub = zh ? '当前无人占用' : 'Currently unclaimed';
+  }
+  addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
+
+  if (totalClaims === 0) {
+    addMetric(
+      zh ? '历史认领情况' : 'Claim history',
+      zh ? '暂无认领记录' : 'No claims recorded yet',
+      zh ? '尚无历史认领与释放记录' : 'No historical claim activity',
+      true
+    );
+  } else {
+    const historyPrimary = zh
+      ? `历史累计 ${fmt(totalClaims)} 人次认领 · ${fmt(uniqueClaimers)} 人参与`
+      : `${fmt(totalClaims)} total ${totalClaims === 1 ? 'claim' : 'claims'} · ${fmt(uniqueClaimers)} ${uniqueClaimers === 1 ? 'person' : 'people'}`;
+    const breakdown = element('dd', undefined, 'detail-metric-sub detail-history-breakdown');
+    const chips = [];
+    if (activeTotal > 0) {
+      chips.push([zh ? `进行中 ${fmt(activeTotal)}` : `Active ${fmt(activeTotal)}`, 'is-active']);
+    }
+    chips.push(
+      [zh ? `已释放 ${fmt(released)}` : `Released ${fmt(released)}`, ''],
+      [zh ? `超时 ${fmt(expired)}` : `Expired ${fmt(expired)}`, ''],
+      [zh ? `未通过 ${fmt(rejected)}` : `Rejected ${fmt(rejected)}`, ''],
+      [zh ? `已通过 ${fmt(accepted)}` : `Accepted ${fmt(accepted)}`, accepted > 0 ? 'is-accepted' : '']
+    );
+    if (interrupted > 0) {
+      chips.push([zh ? `核验中断 ${fmt(interrupted)}` : `Interrupted ${fmt(interrupted)}`, '']);
+    }
+    for (const [label, modifier] of chips) {
+      breakdown.append(element('span', label, modifier ? 'history-chip ' + modifier : 'history-chip'));
+    }
+    addMetric(zh ? '历史认领情况' : 'Claim history', historyPrimary, breakdown, true);
+  }
+  return grid;
+}
+
 function renderGapDetail() {
   const id = selectedGap;
   if (!id) return;
@@ -573,14 +675,10 @@ function drawGapDetail(gap) {
     identity,
     element('h3', gap.plain_statement[lang]),
     element('p', context, 'detail-context'),
-    element('pre', gap.statement, 'detail-statement')
+    taskClaimMetrics(gap),
+    element('pre', gap.answer_review ? gap.question : gap.statement, 'detail-statement')
   );
 
-  if (Number.isInteger(gap.active_claims)) {
-    detailContent.append(element('p', lang === 'zh'
-      ? `${gap.active_claims} 份认领中 · ${gap.pending_verifications} 份待核验`
-      : `${gap.active_claims} working · ${gap.pending_verifications} awaiting verification`, 'detail-context'));
-  }
   detailContent.append(cutEvidence(gap));
   if (gap.brief?.[lang]) detailContent.append(element('p', gap.brief[lang], 'detail-context'));
   if (gap.source) detailContent.append(anchor(lang === 'zh' ? '阅读来源 ↗' : 'Read the source ↗', gap.source, 'evidence-link'));
@@ -1578,7 +1676,7 @@ function details(g) {
 }
 
 function refutationBadgeHtml(g){if(!g.refutation)return '';const pr=Number(g.refutation.pr),head=typeof g.refutation.head==='string'&&/^[a-f0-9]{40}$/.test(g.refutation.head)?g.refutation.head:'';if(pr>0)return ` <a href="${repository}/pull/${pr}">${statusText(g)} · PR #${pr}</a>`;if(head)return ` <a href="${repository}/commit/${head}">${statusText(g)} · ${head.slice(0,8)}</a>`;return ''}
-function resolvedDetails(g){let parents=g.dependents||[],links=ids=>ids.length?ids.map(id=>`<button data-gap-jump="${esc(id)}">${esc(id)}</button>`).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
+function resolvedDetails(g){let parents=g.dependents||[],links=ids=>ids.length?ids.map(id=>`<button data-gap-jump="${esc(id)}">${esc(id)}</button>`).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
 async function refreshTrack({ focus: task = null, preserve = false } = {}) {
   if (!currentTrack) return;
   const route = currentTrack;
