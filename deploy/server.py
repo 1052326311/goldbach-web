@@ -1507,7 +1507,7 @@ def directory_page(lang):
 <meta name="theme-color" content="#f6f4ef">{THEME_INIT_SCRIPT}
 <title>{heading} · {platform}</title><link rel="icon" type="image/svg+xml" sizes="any" href="../goldbach-icon.svg"><link rel="stylesheet" href="../site.css"></head>
 <body><header class="masthead"><div class="shell masthead-inner"><a class="brand" href="../?lang={lang}">{back}</a>
-<div class="masthead-actions"><a class="locale util-ghost" href="?lang={'en' if zh else 'zh'}">{'English' if zh else '简体中文'}</a>{theme_toggle_button(lang)}</div></div></header>
+<div class="masthead-actions"><a class="locale util-ghost" href="?lang={'en' if zh else 'zh'}">{'English' if zh else '简体中文'}</a>{theme_toggle_button(lang)}<!-- account --></div></div></header>
 <main class="shell problem-directory"><div class="platform-credit"><img src="../goldbach-icon.svg" width="38" height="38" alt=""><strong>{platform}</strong></div><h1>{heading}</h1><p>{intro}</p><a href="https://github.com/CGandGameEngineLearner/goldbach-proofs">GitHub ↗</a><div class="problem-list">{cards}</div></main>{site_dock(lang, "../")}{THEME_BIND_SCRIPT}</body></html>"""
 
 
@@ -1655,11 +1655,21 @@ class Handler(BaseHTTPRequestHandler):
                 break
             remaining -= len(chunk)
 
+    def renew_zhihu_session(self):
+        try:
+            cookie = ZHIHU.renew_cookie(self.headers)
+        except sqlite3.Error:
+            return
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+
     def oauth_response(self, path, result):
         status, headers, body = result
         self.send_response(status)
         for name, value in headers.items():
             self.send_header(name, value)
+        if self.command == "GET" and status == 200 and "Set-Cookie" not in headers:
+            self.renew_zhihu_session()
         self.send_header("Cache-Control", "no-store")
         # Form pages must preserve Origin on same-site POSTs for CSRF validation.
         policy = "same-origin" if path != ZHIHU_PATH + "/callback" else "no-referrer"
@@ -1683,6 +1693,8 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 self.log_error("Page view counter unavailable")
         self.send_response(status)
+        if self.command == "GET" and status == 200 and content_type == "text/html":
+            self.renew_zhihu_session()
         if content_type == "application/json" or content_type.startswith("text/"):
             content_type += "; charset=utf-8"
         self.send_header("Content-Type", content_type)
@@ -1803,7 +1815,7 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 wall_html = ""
             directory = directory_page(lang).replace("</main>", "</main>" + wall_html, 1)
-            directory = directory.replace('</a></div></header>', '</a>'+ZHIHU.account_link(self.headers,lang)+'</div></header>',1)
+            directory = directory.replace("<!-- account -->", ZHIHU.account_link(self.headers, lang), 1)
             directory = version_assets(directory, "../")
             return self.reply(200, directory.encode(), "text/html", lang)
         if url.path == twin_primes_path + "/" and TWIN_PRIMES_SLUG not in PROBLEMS:
