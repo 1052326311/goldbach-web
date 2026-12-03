@@ -109,6 +109,7 @@ print(json.dumps({"gap": gap, "zh": share_card_payload(DESK, identity, "zh"),
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in self.FILES:
             shutil.copy(ROOT / "deploy" / name, folder / name)
+        shutil.copytree(ROOT / "deploy" / "web", folder / "web")
         for name in ("gaps.json", "problems.json"):
             shutil.copy(ROOT / "tests/fixtures" / name, folder / name)
         (folder / "china-apnic.txt").write_bytes(b"")

@@ -23,7 +23,12 @@ class RuntimeVerifiedImports(unittest.TestCase):
             (data_root / "current").symlink_to(snap)
             (snap / "revision").write_text("a" * 40, encoding="ascii")
             (snap / "openings.json").write_text("{}", encoding="ascii")
-            (snap / "gaps.json").write_text(json.dumps({"gaps": []}), encoding="utf-8")
+            (snap / "gaps.json").write_text(json.dumps({
+                "gaps": [
+                    {"id": "L-goldbach-a", "statement": "theorem a : True", "depends_on": ["L-goldbach-b"], "plain_statement": {"zh": "A", "en": "A"}},
+                    {"id": "L-goldbach-b", "statement": "theorem b : True", "depends_on": [], "plain_statement": {"zh": "B", "en": "B"}},
+                ]
+            }), encoding="utf-8")
             (snap / "problems.json").write_text("{}", encoding="utf-8")
             payload = json.dumps({"modules": {f"M{i}": "0" * 64 for i in range(64)}}).encode("utf-8")
             (snap / "verified-imports.json").write_bytes(payload)
@@ -163,6 +168,29 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     self.assertEqual(sample["site_revision"], "b" * 40)
                     self.assertIsInstance(sample["latency_ms"], (int, float))
                     self.assertTrue(sample["request_id"])
+
+                    # Verify Toolkit & Skill Registry and Fact Graph APIs.
+                    conn.request("GET", "/api/tools", headers={"Authorization": auth})
+                    resp_tools = conn.getresponse()
+                    tools_doc = json.loads(resp_tools.read())
+                    self.assertEqual(resp_tools.status, 200)
+                    self.assertEqual(tools_doc["schema"], "goldbach-tools-registry/v1")
+                    self.assertTrue(tools_doc["cli"]["sha256"])
+                    self.assertGreaterEqual(len(tools_doc["skills"]), 4)
+
+                    conn.request("GET", "/api/graph/summary?desk=goldbach", headers={"Authorization": auth})
+                    resp_gs = conn.getresponse()
+                    gs = json.loads(resp_gs.read())
+                    self.assertEqual(resp_gs.status, 200)
+                    self.assertEqual(gs["stats"]["node_count"], 2)
+                    self.assertEqual(gs["stats"]["edge_count"], 1)
+
+                    conn.request("GET", "/api/graph/subgraph?root=L-goldbach-a&depth=2", headers={"Authorization": auth})
+                    resp_sub = conn.getresponse()
+                    sub = json.loads(resp_sub.read())
+                    self.assertEqual(resp_sub.status, 200)
+                    self.assertEqual({n["id"] for n in sub["nodes"]}, {"L-goldbach-a", "L-goldbach-b"})
+                    self.assertEqual(len(sub["edges"]), 1)
                 finally:
                     conn.close()
             finally:

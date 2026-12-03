@@ -25,6 +25,8 @@ import re
 
 WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
+from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
+from web.registry import build_registry_payload
 POOL = Path(os.environ["DATA_ROOT"])
 STATE = Path(os.environ["RELEASE_ROOT"])
 STAGING = os.environ["WEB_ENV"] == "staging"
@@ -93,6 +95,39 @@ def request_handler():
         else:
             proof_base_rev=None
         catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
+        verified_imports_map=json.loads(verified_imports_raw) if verified_imports_raw else {}
+        graph_db_path=snapshot/"fact-graph.sqlite"
+        if not graph_db_path.is_file() and os.getenv("STATE_DIRECTORY"):
+            cache_dir=Path(os.environ["STATE_DIRECTORY"])/"graph-cache"
+            try:
+                cache_dir.mkdir(parents=True,exist_ok=True)
+                cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}.sqlite"
+                if not cached_graph.is_file():
+                    gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
+                    problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
+                    tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
+                    build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
+                    os.replace(tmp_graph,cached_graph)
+                graph_db_path=cached_graph
+            except (OSError,ValueError):
+                pass
+        registry_bytes=json.dumps(build_registry_payload(
+            origin=os.environ["PUBLIC_ORIGIN"],
+            cli_path=WEB.parent/"tools/goldbach.py",
+            snapshot_dir=snapshot,
+            verified_imports=verified_imports_map,
+        )).encode("utf-8")
+
+        def live_graph_overlay(task_id, desk_slug):
+            desk_obj=app.DESKS.get(desk_slug)
+            if desk_obj is None:
+                return None
+            try:
+                counts=app.desk_claim_counts(desk_obj).get(task_id, (0, 0))
+                return {"active_claims": counts[0], "pending_verifications": counts[1]}
+            except Exception:
+                return None
+
         class Site(app.Handler):
             def handle_one_request(self):
                 self._req_started = time.monotonic()
@@ -174,6 +209,36 @@ def request_handler():
                     slot=_active_slot()
                     if slot:
                         payload["active_slot"]=slot
+                    return self.reply(200,json.dumps(payload).encode())
+                if url.path in ("/api/tools","/api/skills"):
+                    return self.reply(200,registry_bytes)
+                if url.path=="/api/graph/summary":
+                    if not graph_db_path.is_file():
+                        return self.reply(503,b'{"error":"fact_graph_unavailable"}')
+                    q=parse_qs(url.query)
+                    desk_filter=q.get("desk",[None])[0]
+                    try:
+                        limit=max(1,min(int(q.get("limit",["20"])[0]),100))
+                    except ValueError:
+                        return self.reply(400,b'{"error":"invalid_limit"}')
+                    return self.reply(200,json.dumps(query_graph_summary(
+                        graph_db_path,desk=desk_filter,limit=limit,live_overlay=live_graph_overlay
+                    )).encode())
+                if url.path=="/api/graph/subgraph":
+                    if not graph_db_path.is_file():
+                        return self.reply(503,b'{"error":"fact_graph_unavailable"}')
+                    q=parse_qs(url.query)
+                    root_id=q.get("root",[""])[0].strip()
+                    if not root_id or len(root_id)>160:
+                        return self.reply(400,b'{"error":"missing_or_invalid_root"}')
+                    try:
+                        depth=int(q.get("depth",["2"])[0])
+                        limit=int(q.get("limit",["80"])[0])
+                    except ValueError:
+                        return self.reply(400,b'{"error":"invalid_graph_params"}')
+                    payload=query_subgraph(graph_db_path,root_id,depth=depth,limit=limit,live_overlay=live_graph_overlay)
+                    if payload is None:
+                        return self.reply(404,b'{"error":"task_not_found"}')
                     return self.reply(200,json.dumps(payload).encode())
                 if url.path=="/downloads/goldbach-cli/goldbach.py": return self.reply(200,(WEB.parent/"tools/goldbach.py").read_bytes(),"text/plain")
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
