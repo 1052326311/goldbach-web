@@ -10,6 +10,8 @@ if arg == "latest":
     path = root / "latest"
 elif re.fullmatch("[a-f0-9]{64}", arg):
     path = root / (arg + ".gz")
+elif match := re.fullmatch("(info|delta)-([a-f0-9]{64})",arg):
+    path=root/(match[2]+"."+match[1])
 else:
     raise SystemExit(2)
 with path.open("rb") as file:

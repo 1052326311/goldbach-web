@@ -34,3 +34,9 @@ class SnapshotSwitch(unittest.TestCase):
                 self.assertEqual(before,live.readlink())
                 rollback(root,tmp)
                 self.assertTrue(live.readlink().name.startswith("1000000002-"))
+
+    def test_changed_pages_growth_and_shrink(self):
+        from ops.snapshots.snapshot import apply_delta, make_delta
+        original = b"a" * 6144 + b"b" * 4096
+        for changed in (original, original[:5100], original + b"c" * 199, b"z" * 10000):
+            self.assertEqual(apply_delta(original,make_delta(original,changed)),changed)

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,44 @@ def build(document, target):
         check(db)
 
 
+PAGE = 4096
+
+
+def make_delta(previous, current):
+    changed = bytearray(struct.pack(">Q", len(current)))
+    for offset in range(0, len(current), PAGE):
+        block = current[offset:offset+PAGE]
+        if block != previous[offset:offset+len(block)]:
+            changed.extend(struct.pack(">I", offset))
+            changed.extend(block)
+    return gzip.compress(changed, compresslevel=3, mtime=0)
+
+
+def apply_delta(previous, patch):
+    with gzip.GzipFile(fileobj=io.BytesIO(patch)) as stream:
+        size, = struct.unpack(">Q", stream.read(8))
+        if not 0 < size <= LIMIT: raise ValueError("Invalid delta size")
+        result = bytearray(previous[:size])
+        result.extend(bytes(size-len(result)))
+        last = -1
+        while header := stream.read(4):
+            offset, = struct.unpack(">I", header)
+            if offset <= last or offset % PAGE or offset >= size: raise ValueError("Invalid delta offset")
+            length = min(PAGE, size-offset)
+            block = stream.read(length)
+            if len(block)!=length: raise ValueError("Truncated delta")
+            result[offset:offset+length] = block
+            last = offset
+        return result
+
+
+def public_file(tmp, path, data):
+    draft=tmp/("new-"+path.name)
+    draft.write_bytes(data)
+    draft.chmod(0o644)
+    draft.replace(path)
+
+
 def publish(root, tmp):
     producer = Path(__file__).with_name("export_public.py")
     data = subprocess.check_output([sys.executable, "-IB", str(producer)], timeout=165)
@@ -67,6 +106,17 @@ def publish(root, tmp):
     with (tmp / "data.sqlite").open("rb") as src, gzip.open(packed, "wb", compresslevel=3) as dst:
         shutil.copyfileobj(src, dst)
     digest = hashlib.sha256(packed.read_bytes()).hexdigest()
+    raw = (tmp/"data.sqlite").read_bytes()
+    info = {"raw":hashlib.sha256(raw).hexdigest()}
+    if (root/"latest").is_file():
+        base = (root/"latest").read_text().strip()
+        if DIGEST.fullmatch(base) and (root/(base+".gz")).is_file():
+            previous = gzip.decompress((root/(base+".gz")).read_bytes())
+            delta = make_delta(previous,raw)
+            if len(delta)<packed.stat().st_size:
+                public_file(tmp,root/(digest+".delta"),delta)
+                info.update(base=base,patch=hashlib.sha256(delta).hexdigest())
+    public_file(tmp,root/(digest+".info"),json.dumps(info).encode())
     packed.chmod(0o644)
     packed.replace(root / (digest + ".gz"))
     pointer = tmp / "latest"
@@ -74,7 +124,9 @@ def publish(root, tmp):
     pointer.chmod(0o644)
     pointer.replace(root / "latest")
     for p in sorted(root.glob("*.gz"), key=lambda p:p.stat().st_mtime_ns,reverse=True)[3:]:
-        if DIGEST.fullmatch(p.stem): p.unlink()
+        if DIGEST.fullmatch(p.stem):
+            for suffix in (".gz",".info",".delta"):
+                p.with_suffix(suffix).unlink(missing_ok=True)
 
 
 def activate(root, tmp, digest, packed):
@@ -87,6 +139,10 @@ def activate(root, tmp, digest, packed):
             total += len(block)
             if total > LIMIT: raise ValueError("Snapshot too large")
             dst.write(block)
+    install_verified(root,tmp,digest,draft)
+
+
+def install_verified(root,tmp,digest,draft):
     with contextlib.closing(sqlite3.connect(draft.as_uri()+"?immutable=1&mode=ro",uri=True)) as db:
         epoch = check(db)
     current = root / "active.sqlite"
@@ -129,14 +185,27 @@ def fetch(root, tmp):
     if hold.exists() and hold.read_text()==digest: return
     current = root/"active.sqlite"
     if current.is_symlink() and current.readlink().name.endswith("-"+digest+".sqlite"): return
+    info = json.loads(subprocess.check_output(ssh+["info-"+digest],timeout=20))
+    if not DIGEST.fullmatch(info["raw"]): raise ValueError("Invalid source hash")
+    delta = (current.is_symlink() and DIGEST.fullmatch(info.get("base","")) and
+             current.readlink().name.endswith("-"+info["base"]+".sqlite"))
     packed = tmp/"download.gz"
-    # Bound the regular file even if the remote command misbehaves.
     import resource
     def cap():
         resource.setrlimit(resource.RLIMIT_FSIZE,(LIMIT,LIMIT))
     with packed.open("wb") as out:
-        subprocess.run(ssh+[digest],stdout=out,check=True,timeout=65,preexec_fn=cap)
-    activate(root,tmp,digest,packed.read_bytes())
+        subprocess.run(ssh+[("delta-"+digest) if delta else digest],stdout=out,check=True,timeout=65,preexec_fn=cap)
+    body=packed.read_bytes()
+    if delta:
+        if hashlib.sha256(body).hexdigest()!=info["patch"]: raise ValueError("Delta SHA-256 mismatch")
+        raw=apply_delta(current.read_bytes(),body)
+        if hashlib.sha256(raw).hexdigest()!=info["raw"]: raise ValueError("Reconstructed SHA-256 mismatch")
+        draft=tmp/"draft.sqlite"
+        draft.write_bytes(raw)
+        install_verified(root,tmp,digest,draft)
+    else:
+        activate(root,tmp,digest,body)
+    print("snapshot", "delta" if delta else "full", "bytes",len(body),"digest",digest)
     hold.unlink(missing_ok=True)
 
 
