@@ -15,6 +15,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from content import compare, source
+from compose.banner import staging_banner
+import re
 
 WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
@@ -36,6 +38,10 @@ def request_handler():
         app.DATA_SNAPSHOT=snapshot
         spec.loader.exec_module(app)
         class Site(app.Handler):
+            def end_headers(self):
+                if STAGING: self.send_header("X-Robots-Tag","noindex, nofollow")
+                super().end_headers()
+
             def parse_request(self):
                 if not super().parse_request(): return False
                 if STAGING:
@@ -58,7 +64,8 @@ def request_handler():
                     if content_type=="text/html":
                         footer=b'<footer><a href="/versions">Git versions / '+ '版本对比'.encode()+b'</a></footer>'
                         if STAGING:
-                            footer+=b'<aside style="background:#ffd443;color:#191400;text-align:center;padding:12px;font-weight:bold">STAGING '+ '预发环境'.encode()+b'</aside>'
+                            banner=staging_banner(os.getenv("PUBLIC_SNAPSHOT_DB"))
+                            body=re.sub(rb"<body(?:\s[^>]*)?>",lambda m:m.group()+banner,body,count=1,flags=re.I)
                         body=body.replace(b"</body>",footer+b"</body>") if b"</body>" in body else body+footer
                     if encoding=="gzip": body=gzip.compress(body,mtime=0)
                 return super().reply(status,body,content_type,*args,**kwargs)
