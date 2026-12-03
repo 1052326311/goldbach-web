@@ -1754,7 +1754,9 @@ async function loadStatus() {
     }
     cachedRevision = catalogue_revision;
     const pageRevision = document.querySelector('meta[name="catalogue-revision"]')?.content;
-    if (pageRevision && catalogue_revision && pageRevision !== catalogue_revision) {
+    // The staging public data snapshot and the read-only Git mirror refresh separately.
+    const independentSnapshot = document.querySelector('meta[name="goldbach-public-snapshot"]')?.content === 'independent';
+    if (!independentSnapshot && pageRevision && catalogue_revision && pageRevision !== catalogue_revision) {
       window.location.reload();
       return;
     }

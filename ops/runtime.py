@@ -64,6 +64,8 @@ def request_handler():
                     if content_type=="text/html":
                         footer=b'<footer><a href="/versions">Git versions / '+ '版本对比'.encode()+b'</a></footer>'
                         if STAGING:
+                            if os.getenv("PUBLIC_SNAPSHOT_DB"):
+                                body=body.replace(b"</head>", b'<meta name="goldbach-public-snapshot" content="independent"></head>',1)
                             banner=staging_banner(os.getenv("PUBLIC_SNAPSHOT_DB"))
                             body=re.sub(rb"<body(?:\s[^>]*)?>",lambda m:m.group()+banner,body,count=1,flags=re.I)
                         body=body.replace(b"</body>",footer+b"</body>") if b"</body>" in body else body+footer
