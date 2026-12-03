@@ -90,6 +90,7 @@ def update(mode):
             except (OSError,ValueError):
                 if time.monotonic()>deadline: raise
                 time.sleep(.25)
+        atomic(RECEIPT/(other+".json"), {"sha":sha})
         select(other,sha,old)
     except Exception as exc:
         atomic(STATUS,dict(status,branch="dev",active_sha=old,failed_sha=sha,error=type(exc).__name__))
