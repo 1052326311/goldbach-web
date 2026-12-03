@@ -349,50 +349,27 @@ def public_logo_record(path, ident):
 
 def settings_page(status, lang, title, content):
     back = "返回研究台" if lang == "zh" else "Research desk"
-    toggle_label = "切换昼夜模式" if lang == "zh" else "Toggle color theme"
-    theme_init = (
-        "<script>(function(){try{var k='goldbach-theme',t=localStorage.getItem(k);"
-        "if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';"
-        "document.documentElement.dataset.theme=t;"
-        "var m=document.querySelector('meta[name=\"theme-color\"]');if(m)m.content=t==='dark'?'#121b16':'#f5f2e9';"
-        "}catch(e){}})();</script>"
-    )
-    theme_bind = (
-        "<script>(function(){var k='goldbach-theme',r=document.documentElement,"
-        "q=window.matchMedia?matchMedia('(prefers-color-scheme:dark)'):null,"
-        "zh=(r.lang||'').toLowerCase().startsWith('zh');"
-        "function st(){try{var v=localStorage.getItem(k);return v==='dark'||v==='light'?v:null}catch(e){return null}}"
-        "function ap(t){r.dataset.theme=t;var m=document.querySelector('meta[name=\"theme-color\"]');"
-        "if(m)m.content=t==='dark'?'#121b16':'#f5f2e9';var d=t==='dark',"
-        "l=zh?(d?'切换到日间模式':'切换到夜间模式'):(d?'Switch to light mode':'Switch to dark mode');"
-        "document.querySelectorAll('[data-theme-toggle]').forEach(function(b){"
-        "b.setAttribute('aria-pressed',String(d));b.setAttribute('aria-label',l);b.setAttribute('title',l);});}"
-        "ap(st()||(q&&q.matches?'dark':'light'));"
-        "document.querySelectorAll('[data-theme-toggle]').forEach(function(b){b.addEventListener('click',function(){"
-        "var n=r.dataset.theme==='dark'?'light':'dark';try{localStorage.setItem(k,n)}catch(e){}ap(n);});});"
-        "if(q&&q.addEventListener)q.addEventListener('change',function(){if(!st())ap(q.matches?'dark':'light');});"
-        "window.addEventListener('storage',function(e){if(e.key===k)ap(st()||(q&&q.matches?'dark':'light'));});"
-        "})();</script>"
-    )
+    toggle_label = "跟随系统" if lang == "zh" else "System"
+    toggle_description = "当前主题为跟随系统" if lang == "zh" else "Color theme is System"
     toggle_btn = (
-        f'<button type="button" class="theme-toggle" data-theme-toggle aria-label="{toggle_label}" '
-        f'title="{toggle_label}" aria-pressed="false">'
+        f'<button type="button" class="theme-toggle" data-theme-toggle aria-label="{toggle_description}">'
         '<svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6'
         'M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>'
         '<svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
         'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-        '<path d="M20.4 14.5A8.2 8.2 0 1 1 9.5 3.6a6.4 6.4 0 0 0 10.9 10.9Z"/></svg></button>'
+        '<path d="M20.4 14.5A8.2 8.2 0 1 1 9.5 3.6a6.4 6.4 0 0 0 10.9 10.9Z"/></svg>'
+        f'<span data-theme-label>{toggle_label}</span></button>'
     )
     html = f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f5f2e9">{theme_init}
+<meta name="theme-color" content="#f5f2e9"><script src="/theme.js"></script>
 <title>{title} · {back}</title><link rel="stylesheet" href="{STYLE}"><script src="{SCRIPT}" defer></script>
 <link rel="icon" href="/goldbach-icon.svg"></head><body>
 <header><div class="shell masthead"><a href="/?lang={lang}">
 <img src="/goldbach-icon.svg" width="40" height="40" alt=""><span>{back}</span></a>{toggle_btn}</div></header>
-<main class="shell"><h1>{title}</h1>{content}</main>{theme_bind}</body></html>"""
+<main class="shell"><h1>{title}</h1>{content}</main></body></html>"""
     return status, {"Content-Type": "text/html; charset=utf-8"}, html.encode()
 
 

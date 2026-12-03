@@ -2913,13 +2913,16 @@ html:has(dialog[open]) .to-top { opacity: 0; pointer-events: none; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
+  gap: .3rem;
   height: 2rem;
-  padding: 0;
+  padding: 0 .38rem;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--sheet);
   color: var(--body);
+  font: inherit;
+  font-size: .75rem;
+  white-space: nowrap;
   transition: background-color var(--t-1) ease, border-color var(--t-1) ease, color var(--t-1) ease;
 }
 .masthead-actions .theme-toggle.util-icon:hover {
@@ -2985,7 +2988,7 @@ html:has(dialog[open]) .to-top { opacity: 0; pointer-events: none; }
 .pager-btn:disabled, .pager-input:disabled { background: var(--surface-inset); color: var(--muted); }
 .masthead .menu-toggle { background: var(--sheet); color: var(--ink); }
 @media (max-width: 520px) {
-  .masthead-actions .theme-toggle.util-icon { width: 1.85rem; height: 1.85rem; }
+  .masthead-actions .theme-toggle.util-icon { height: 1.85rem; padding-inline: .28rem; }
 }
 .manifest pre { background: var(--code-bg); color: var(--ink); }
 .ranking-scroll > .ranking-row:hover { background: var(--rank-hover); }

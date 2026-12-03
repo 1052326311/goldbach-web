@@ -79,13 +79,9 @@ def digest(value):
 
 
 def page(status, title, content, lang="zh"):
-    theme_init = (
-        "<script>(function(){try{var t=localStorage.getItem('goldbach-theme');"
-        "if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';"
-        "document.documentElement.dataset.theme=t;}catch(e){}})();</script>"
-    )
     html = (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width,initial-scale=1">{theme_init}<title>{title}</title>'
+            'content="width=device-width,initial-scale=1"><meta name="theme-color" content="#faf8f2">'
+            f'<script src="/theme.js"></script><title>{title}</title>'
             '<style>:root{color-scheme:light;--bg:#faf8f2;--ink:#203a30;--pre:#fff;--link:#235642;--line:#d5d2c5}'
             ':root[data-theme="dark"]{color-scheme:dark;--bg:#121b16;--ink:#f4efdf;--pre:#1e2a22;--link:#e3c580;--line:#3c4d41}'
             '@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#121b16;--ink:#f4efdf;--pre:#1e2a22;--link:#e3c580;--line:#3c4d41}}'
