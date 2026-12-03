@@ -1,0 +1,31 @@
+services:
+  web:
+    image: ${PROD_IMAGE:-goldbach-prod:runtime}
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "${PROD_UID:?}:${PROD_GID:?}"
+    pids_limit: 200
+    mem_limit: 1024m
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    environment:
+      WEB_ENV: production
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://www.goldbach.tech}
+      SITE_SHA: ${SITE_SHA:?}
+      DATA_ROOT: /content
+      RELEASE_ROOT: /receipt
+      STATE_DIRECTORY: /state
+      CREDENTIALS_DIRECTORY: /credentials
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /content/objects.git
+    volumes:
+      - ${RELEASE_PATH:?}:/app:ro
+      - ${DATA_ROOT:?}:/content:ro
+      - ${RECEIPT_ROOT:?}:/receipt:ro
+      - ${STATE_DIRECTORY:?}:/state:rw
+      - ${CREDENTIALS_DIRECTORY:?}:/credentials:ro
+      - ${SLOT_PATH:?}:/socket:rw

@@ -1,0 +1,750 @@
+"""Research board snapshots, caching, task queries, and verification queue scheduling."""
+
+from collections import Counter
+from contextlib import closing
+from functools import lru_cache
+import gzip
+import hashlib
+import json
+import re
+import sqlite3
+from threading import BoundedSemaphore, Lock, Thread
+import time
+
+try:
+    from desk import QUEUE_BATCH
+    from landau import exponent_record
+    import reductions
+except ImportError:
+    from ..desk import QUEUE_BATCH
+    from ..landau import exponent_record
+    from .. import reductions
+
+from .share import RANKINGS_PAGE_SIZE, attach_zhihu_profiles
+
+ENDPOINT = "L-goldbach-binary-pointwise-positivity"
+
+SNAPSHOT_TTL = 10
+SNAPSHOT_STALE_MAX = 60
+CLAIM_COUNTS_TTL = 2
+
+TASK_DETAIL_FIELDS = (
+    "id", "statement", "brief", "source", "file", "imports", "cuts", "cut_origin",
+    "takes_cuts", "cut_reason", "claims_closed_reason", "depth", "reductions_live", "refutation", "assembly",
+)
+BOARD_TASK_FIELDS = (
+    "plain_statement", "route_id", "route_parent", "track", "program", "role", "depends_on",
+    "parallel", "challenge_only",
+)
+
+
+class BoardCache:
+    """Per-snapshot in-memory caches and concurrency gates for board and verdict reads."""
+
+    def __init__(self):
+        # Bound the memory used by concurrent full-history renders across all problem desks.
+        self.detail_slots = BoundedSemaphore(16)
+        self.status_build = BoundedSemaphore(2)
+        self.snapshots = {}
+        self.locks = {}
+        self.gen = {}
+        self.refreshing = set()
+        self.refresh_lock = Lock()
+        self.claim_counts = {}
+        self.verdict_gen = {}
+        self.verdict_cache = {}
+        self.verdict_lock = Lock()
+        self.rankings_snapshots = {}
+
+    def desk_lock(self, desk):
+        with self.refresh_lock:
+            lock = self.locks.get(desk)
+            if lock is None:
+                lock = Lock()
+                self.locks[desk] = lock
+            return lock
+
+    def invalidate(self, desk, *, verdicts=False):
+        with self.refresh_lock:
+            self.gen[desk] = self.gen.get(desk, 0) + 1
+            self.snapshots.pop(desk, None)
+        self.rankings_snapshots.pop(desk, None)
+        self.claim_counts.pop(desk, None)
+        if verdicts:
+            with self.verdict_lock:
+                self.verdict_gen[desk] = self.verdict_gen.get(desk, 0) + 1
+                self.verdict_cache.pop(desk, None)
+
+    def invalidate_claim_counts(self, desk):
+        self.claim_counts.pop(desk, None)
+
+
+def verdict_summary(prefix="", *, manifest=False):
+    body = f"CAST({prefix}body AS TEXT)"
+    fields = [
+        f"'lemma_id', json_extract({body}, '$.lemma_id')",
+        f"'kind', coalesce(json_extract({body}, '$.kind'),'prove')",
+        f"'verdict', json_extract({body}, '$.verdict')",
+        f"'run_id', {prefix}run_id",
+        f"'run_attempt', {prefix}attempt",
+        f"'check_id', json_extract({body}, '$.check_id')",
+        f"'head_sha', json_extract({body}, '$.head_sha')",
+    ]
+    if manifest:
+        fields.append(f"'has_manifest', coalesce(json_type({body}, '$.manifest') != 'null', 0)")
+    return "json_object(" + ", ".join(fields) + ")"
+
+
+def accepts_gzip(value):
+    for item in value.split(","):
+        coding, _, params = item.strip().lower().partition(";")
+        if coding.strip() == "gzip":
+            return not params or bool(re.fullmatch(r"\s*q\s*=\s*(?:1(?:\.0{0,3})?|0\.\d{0,2}[1-9]\d{0,2})\s*", params))
+    return False
+
+
+@lru_cache(maxsize=12)
+def catalogue_gzip(body):
+    return gzip.compress(body, compresslevel=9, mtime=0)
+
+
+def desk_claim_counts(cache, desk):
+    now_mono = time.monotonic()
+    cached = cache.claim_counts.get(desk)
+    if cached and cached[0] > now_mono:
+        return cached[1]
+    with desk.transaction() as conn:
+        counts = desk.claim_counts(conn, int(time.time()))
+    cache.claim_counts[desk] = (time.monotonic() + CLAIM_COUNTS_TTL, counts)
+    return counts
+
+
+def desk_routes(slug, lang, *, desks, gaps, problems, goldbach_catalogue):
+    """Read route membership from the catalogue used by the claim service."""
+    if slug != "goldbach":
+        routes = [
+            (
+                stage.get("route_id") or stage.get("route_source") or f"stage-{i+1}",
+                *stage[lang],
+                {task["id"]: task[lang] for task in stage["tasks"]},
+                [],
+            )
+            for i, stage in enumerate(problems[slug]["roadmap"])
+        ]
+    else:
+        groups = {}
+        for gap in gaps:
+            groups.setdefault(gap.get("track"), {})[gap["id"]] = gap["plain_statement"][lang]
+        tracks = goldbach_catalogue.get("tracks", [])
+        titles = {t["id"]: t["title"][lang] for t in tracks}
+        routes = [
+            (t["id"], titles[t["id"]], t["description"][lang], groups.get(t["id"], {}), [(key, titles[key]) for key in t["feeds"]])
+            for t in tracks
+        ]
+    listed = {task for _, _, _, tasks, _ in routes for task in tasks}
+    remaining = {key: gap["plain_statement"][lang] for key, gap in desks[slug].gaps.items() if key not in listed}
+    if remaining:
+        routes.append((
+            "unclassified",
+            "未分路线的命题" if lang == "zh" else "Unassigned tasks",
+            "",
+            remaining,
+            [],
+        ))
+    return routes
+
+
+def build_task_routes(desks, gaps, problems, goldbach_catalogue):
+    return {
+        task: key
+        for slug in desks
+        for key, _, _, tasks, _ in desk_routes(
+            slug,
+            "en",
+            desks=desks,
+            gaps=gaps,
+            problems=problems,
+            goldbach_catalogue=goldbach_catalogue,
+        )
+        for task in tasks
+    }
+
+
+def research_status(app, desk, *, compact=False, board=False, index=False):
+    cache = app.BOARD_CACHE
+    db = desk.db_path
+    results = []
+    latest = {}
+    attempts = 0
+    extra = {}
+    gaps = []
+    if db.exists():
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            if desk is app.DESKS.get("quadratic-primes"):
+                extra["lpf_record"] = exponent_record(desk, conn)
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verdicts'").fetchone():
+                cache_key = None
+                cached_verdicts = None
+                if board and index:
+                    sig = conn.execute("SELECT COUNT(*), MAX(run_id), MAX(attempt) FROM verdicts").fetchone()
+                    with cache.verdict_lock:
+                        cache_key = (desk, cache.verdict_gen.get(desk, 0), sig[0], sig[1], sig[2])
+                        entry = cache.verdict_cache.get(desk)
+                        if entry and entry[0] == cache_key:
+                            cached_verdicts = entry[1]
+                if cached_verdicts is not None:
+                    results, latest, attempts = cached_verdicts
+                else:
+                    projection = verdict_summary() if board else "body"
+                    results = [json.loads(body) for (body,) in conn.execute(
+                        f"SELECT {projection} FROM verdicts ORDER BY run_id DESC, attempt DESC LIMIT ?",
+                        (1 if board else 12,),
+                    )]
+                    payload = "json_remove(CAST(v.body AS TEXT), '$.manifest')" if compact else "v.body"
+                    if index:
+                        payload = verdict_summary("v.")
+                    rows = conn.execute(f"""
+                        WITH runs AS (
+                            SELECT run_id, attempt,
+                                   json_extract(CAST(body AS TEXT), '$.lemma_id') AS lemma,
+                                   json_extract(CAST(body AS TEXT), '$.verdict') AS verdict,
+                                   coalesce(json_extract(CAST(body AS TEXT), '$.kind'),'prove') AS kind
+                            FROM verdicts
+                        ), ranked AS (
+                            SELECT run_id, attempt, lemma,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY lemma ORDER BY run_id DESC, attempt DESC
+                                   ) AS position,
+                                   MAX(verdict = 'ACCEPTED' AND kind = 'prove') OVER (PARTITION BY lemma) AS proved,
+                                   COUNT(*) OVER (PARTITION BY lemma) AS attempts
+                            FROM runs
+                        )
+                        SELECT lemma, {payload}, proved, attempts FROM ranked
+                        JOIN verdicts AS v USING (run_id, attempt) WHERE position = 1
+                    """)
+                    for lemma, body, proved, count in rows:
+                        latest[lemma] = (json.loads(body), bool(proved))
+                        attempts += count
+                    if not board:
+                        desk.annotate_verdicts(results, conn)
+                    if not index:
+                        desk.annotate_verdicts([result for result, _ in latest.values()], conn)
+                    if cache_key is not None:
+                        with cache.verdict_lock:
+                            cache.verdict_cache[desk] = (cache_key, (results, latest, attempts))
+
+            descriptors = list(desk.research_gaps(conn))
+            settled = {key for key, (_, proved) in latest.items() if proved}
+            settled.update(
+                g["id"] for g in descriptors
+                if g.get("assembly") or g.get("refutation", {}).get("status") == "verified"
+            )
+            resolved = desk.resolution_group(settled)
+            now = int(time.time())
+            for gap in descriptors:
+                key = gap["id"]
+                result, proved = latest.get(key, (None, False))
+                proved = proved or bool(gap.get("assembly"))
+                if key in resolved:
+                    gap.update(takes_cuts=False, cut_reason="settled")
+                points = None if key in resolved or gap.get("refutation") else desk.points(key, now, conn)
+                gaps.append({
+                    **gap,
+                    "latest": result,
+                    "proved": proved,
+                    "points": points,
+                    "resolved": key in resolved,
+                    "route_id": app.TASK_ROUTE.get(gap.get("route_parent", key), "unclassified"),
+                })
+    accepted = sum(gap["proved"] for gap in gaps)
+    desk_status = desk.public_status()
+    rankings = desk_status["rankings"]
+    agent_rankings = desk_status["agent_rankings"]
+    cache.rankings_snapshots[desk] = (time.monotonic() + 10, (rankings, agent_rankings))
+    if board:
+        all_time_rows = attach_zhihu_profiles(app.ZHIHU, rankings["all_time"][:RANKINGS_PAGE_SIZE])
+        hour_rows = attach_zhihu_profiles(app.ZHIHU, rankings["hour"][:RANKINGS_PAGE_SIZE])
+        desk_status = {
+            **desk_status,
+            "rankings": {
+                **rankings,
+                "all_time": all_time_rows,
+                "hour": hour_rows,
+                "all_time_total": len(rankings["all_time"]),
+                "hour_total": len(rankings["hour"]),
+            },
+            "agent_rankings": {
+                "providers": agent_rankings["providers"][:RANKINGS_PAGE_SIZE],
+                "models": agent_rankings["models"][:RANKINGS_PAGE_SIZE],
+                "harnesses": agent_rankings["harnesses"][:RANKINGS_PAGE_SIZE],
+                "totals": {
+                    key: len(agent_rankings[key])
+                    for key in ("providers", "models", "harnesses")
+                },
+            },
+        }
+    else:
+        rows = rankings["all_time"] + rankings["hour"]
+        profiles = app.ZHIHU.public_profiles(sorted({row["handle"].lower() for row in rows}))
+        for row in rows:
+            profile = profiles.get(row["handle"].lower())
+            if profile:
+                row["zhihu"] = profile
+    return {
+        **extra,
+        "catalogue_revision": app.RELEASE_SHA,
+        "gaps": gaps,
+        **({"tracks": app.GOLDBACH_CATALOGUE.get("tracks", [])} if desk is app.DESK else {}),
+        "results": results,
+        "desk": desk_status,
+        "counts": {
+            "published": len(gaps),
+            "accepted": accepted,
+            "open": sum(not g["resolved"] and g.get("refutation", {}).get("status") != "verified" for g in gaps),
+            "attempts": attempts,
+        },
+    }
+
+
+def task_index(gap, *, delta):
+    row = {key: gap[key] for key in ("id", "proved", "points", "resolved")}
+    latest = gap.get("latest")
+    row["latest"] = None
+    if latest:
+        link = {"run_id": latest["run_id"]}
+        check_id = latest.get("check_id")
+        if type(check_id) is int and 0 < check_id < 2**53:
+            link["check_id"] = check_id
+        elif latest.get("head_sha"):
+            link["head_sha"] = latest["head_sha"]
+        row["latest"] = link
+    row["claims_closed"] = bool(gap.get("claims_closed"))
+    refutation = gap.get("refutation")
+    row["refutation"] = {"status": refutation["status"]} if refutation else None
+    if not delta or gap.get("route_parent"):
+        row.update((key, gap[key]) for key in BOARD_TASK_FIELDS if key in gap)
+    return row
+
+
+def task_detail(desk, gap_id):
+    with desk.transaction() as conn:
+        gap = next(desk.research_gaps(conn, gap_id), None)
+        if gap is None:
+            return None
+        now = int(time.time())
+        resolved = desk.gap_is_resolved(conn, gap_id) or bool(gap.get("assembly"))
+        if resolved:
+            gap.update(takes_cuts=False, cut_reason="settled")
+        points = None if resolved or gap.get("refutation") else desk.points(gap_id, now, conn)
+        summary = desk.claim_summary_for(conn, gap_id, now)
+        detail = {
+            **{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
+            "points": points,
+            "resolved": resolved,
+            **summary,
+        }
+        extra_proofs = desk.additional_proofs_for(conn, gap_id)
+        if extra_proofs:
+            detail["additional_proofs"] = extra_proofs
+        return detail
+
+
+def available_tasks(desk, limit, offset=0):
+    with desk.transaction() as conn:
+        now = int(time.time())
+        resolved = desk.resolved_gaps(conn) | reductions.inactive_tasks(conn)
+        assignments = desk.claim_counts(conn, now)
+        available = [
+            gap for gap in desk.research_gaps(conn)
+            if gap["id"] not in resolved and not gap.get("claims_closed") and not gap.get("refutation")
+            and (gap["id"] not in assignments or gap.get("parallel") is True)
+        ]
+        scores = {gap["id"]: desk.points(gap["id"], now, conn) for gap in available}
+    available.sort(key=lambda gap: (sum(assignments.get(gap["id"], (0, 0))), -(scores[gap["id"]] or 0), gap["id"]))
+    fields = ("id", "plain_statement", "track", "role", "challenge_only", "takes_cuts", "cut_reason")
+    tasks = [
+        {
+            **{key: gap[key] for key in fields if key in gap},
+            "points": scores[gap["id"]],
+            "active_claims": assignments.get(gap["id"], (0, 0))[0],
+            "pending_verifications": assignments.get(gap["id"], (0, 0))[1],
+        }
+        for gap in available[offset:offset + limit]
+    ]
+    return {"problem": desk.slug, "available": len(available), "tasks": tasks}
+
+
+def search_task_details(desk, query, lang, scope):
+    with desk.transaction() as conn:
+        catalogue = reductions.catalogue(conn, desk.gaps)
+    return {
+        "ids": [
+            gap["id"] for gap in catalogue.values()
+            if query in gap.get("brief", {}).get(lang, "").lower()
+            or (scope == "all" and query in gap["statement"].lower())
+        ]
+    }
+
+
+def snapshot_meta(data):
+    gaps = data["gaps"]
+    by_id = {}
+    dependents = {}
+    available_base = []
+    resolved_ids = set()
+    for gap in gaps:
+        gid = gap["id"]
+        by_id[gid] = gap
+        for parent in gap.get("depends_on", ()):
+            dependents.setdefault(parent, []).append(gid)
+        if gap["resolved"]:
+            resolved_ids.add(gid)
+        elif not gap.get("claims_closed") and not gap.get("refutation"):
+            available_base.append(gap)
+    return {
+        "by_id": by_id,
+        "dependents": dependents,
+        "available_base": available_base,
+        "resolved_ids": resolved_ids,
+        "accepted": data["counts"]["accepted"],
+        "published": data["counts"]["published"],
+    }
+
+
+def rebuild_snapshot(app, desk):
+    cache = app.BOARD_CACHE
+    with cache.desk_lock(desk):
+        with cache.refresh_lock:
+            gen = cache.gen.get(desk, 0)
+        with cache.status_build:
+            data = app.research_status(desk, compact=True, board=True, index=True)
+            meta = snapshot_meta(data)
+        with cache.refresh_lock:
+            if cache.gen.get(desk, 0) == gen:
+                cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
+        return data, meta
+
+
+def trigger_background_refresh(app, desk):
+    cache = app.BOARD_CACHE
+    with cache.refresh_lock:
+        if desk in cache.refreshing:
+            return
+        cache.refreshing.add(desk)
+
+    def refresh():
+        try:
+            rebuild_snapshot(app, desk)
+        except sqlite3.Error:
+            pass
+        finally:
+            with cache.refresh_lock:
+                cache.refreshing.discard(desk)
+
+    Thread(target=refresh, name=f"snapshot-{desk.slug}", daemon=True).start()
+
+
+def board_snapshot_bundle(app, desk):
+    cache = app.BOARD_CACHE
+    now = time.monotonic()
+    cached = cache.snapshots.get(desk)
+    if cached:
+        expires, data, meta = cached
+        if expires > now:
+            return data, meta
+        if now - expires <= SNAPSHOT_STALE_MAX:
+            trigger_background_refresh(app, desk)
+            return data, meta
+    with cache.desk_lock(desk):
+        now = time.monotonic()
+        cached = cache.snapshots.get(desk)
+        if cached and cached[0] > now:
+            return cached[1], cached[2]
+        with cache.refresh_lock:
+            gen = cache.gen.get(desk, 0)
+        with cache.status_build:
+            data = app.research_status(desk, compact=True, board=True, index=True)
+            meta = snapshot_meta(data)
+        with cache.refresh_lock:
+            if cache.gen.get(desk, 0) == gen:
+                cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
+        return data, meta
+
+
+def board_snapshot(app, desk):
+    return board_snapshot_bundle(app, desk)[0]
+
+
+def available_tasks_cached(app, desk, limit, offset=0):
+    _, meta = board_snapshot_bundle(app, desk)
+    assignments = desk_claim_counts(app.BOARD_CACHE, desk)
+    available = [
+        gap for gap in meta["available_base"]
+        if gap["id"] not in assignments or gap.get("parallel") is True
+    ]
+    available.sort(key=lambda gap: (sum(assignments.get(gap["id"], (0, 0))), -(gap["points"] or 0), gap["id"]))
+    fields = ("id", "plain_statement", "track", "role", "challenge_only", "takes_cuts", "cut_reason")
+    tasks = [
+        {
+            **{key: gap[key] for key in fields if key in gap},
+            "points": gap["points"],
+            "active_claims": assignments.get(gap["id"], (0, 0))[0],
+            "pending_verifications": assignments.get(gap["id"], (0, 0))[1],
+        }
+        for gap in available[offset:offset + limit]
+    ]
+    return {"problem": desk.slug, "available": len(available), "tasks": tasks}
+
+
+def task_detail_cached(app, desk, gap_id):
+    data, meta = board_snapshot_bundle(app, desk)
+    gap = meta["by_id"].get(gap_id)
+    if gap is None:
+        return None
+    with desk.transaction() as conn:
+        now = int(time.time())
+        summary = desk.claim_summary_for(conn, gap_id, now)
+        points = None if gap["resolved"] or gap.get("refutation") else desk.points(gap_id, now, conn)
+        extra_proofs = desk.additional_proofs_for(conn, gap_id)
+    detail = {
+        **board_task(app.DESK, desk, data, gap),
+        **{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
+        "points": points,
+        **summary,
+        "dependents": meta["dependents"].get(gap_id, []),
+    }
+    live_children = {
+        child for cut in gap.get("cuts", ()) if cut["status"] == "live"
+        for child in cut["children"]
+    }
+    by_id = meta["by_id"]
+    if live_children:
+        detail["cut_inputs"] = {
+            child: {
+                "proved": by_id[child]["proved"],
+                "plain_statement": by_id[child].get("plain_statement", {}),
+            }
+            for child in sorted(live_children & by_id.keys())
+        }
+    if extra_proofs:
+        detail["additional_proofs"] = extra_proofs
+    return detail
+
+
+def program_key(gap):
+    return gap["route_id"] if gap["route_id"] != "unclassified" else gap.get("track") or gap.get("program") or "unclassified"
+
+
+def map_route(primary_desk, desk, gap):
+    if desk is not primary_desk:
+        return "program-" + program_key(gap)
+    return gap.get("track") or ("__goal" if gap["id"] == ENDPOINT else "__core")
+
+
+def claimable(gap, assignments):
+    return not any(gap.get(k) for k in ("proved", "resolved", "claims_closed", "refutation")) and (
+        gap["id"] not in assignments or gap.get("parallel") is True
+    )
+
+
+def task_state(gap, assignments):
+    if gap.get("refutation"):
+        return "refuted" if gap["refutation"]["status"] == "verified" else "progress"
+    if gap["proved"] or gap["resolved"]:
+        return "verified"
+    if gap.get("claims_closed"):
+        return "closed"
+    if gap["id"] in assignments:
+        return "progress"
+    return "target" if gap.get("role") == "target" else "available"
+
+
+def board_overview(primary_desk, desk, data, lang=None, known_tracks=None):
+    assignments = data["desk"]["assignments"]
+    routes, programs, panels = {}, {}, {}
+    for gap in data["gaps"]:
+        active = assignments.get(gap["id"])
+        state = task_state(gap, assignments)
+        route = routes.setdefault(map_route(primary_desk, desk, gap), {})
+        group = program_key(gap) if desk is not primary_desk else gap.get("program") or "unclassified"
+        metrics = route.setdefault(group, Counter())
+        metrics.update((state, "total"))
+        if not any(gap.get(k) for k in ("proved", "resolved", "refutation")):
+            metrics["open"] += 1
+            if gap.get("role") == "target":
+                metrics["open_target"] += 1
+        program = programs.setdefault(program_key(gap), Counter())
+        program["total"] += 1
+        program["verified"] += int(gap["proved"])
+        program["active"] += int(bool(active))
+        panel = panels.setdefault(gap["route_id"], Counter())
+        if gap["proved"]:
+            panel["proved"] += 1
+        elif active:
+            panel[active] += 1
+    overview = {
+        **{k: v for k, v in data.items() if k not in {"gaps", "desk"}},
+        "desk": {k: v for k, v in data["desk"].items() if k != "assignments"},
+        "route_counts": routes,
+        "program_counts": programs,
+        "panel_counts": panels,
+        "available": sum(claimable(g, assignments) for g in data["gaps"]),
+    }
+    if lang:
+        overview["desk"].pop("leaderboard", None)
+        if known_tracks and known_tracks == data.get("catalogue_revision"):
+            overview.pop("tracks", None)
+        elif "tracks" in overview:
+            overview["tracks"] = [
+                {**track, **{key: {lang: track[key][lang]} for key in ("title", "description")}}
+                for track in overview["tracks"]
+            ]
+    return overview
+
+
+def catalogue_status(desk, data, query):
+    progress = {
+        "catalogue_revision": data["catalogue_revision"],
+        "desk": {"assignments": data["desk"]["assignments"]},
+    }
+    gaps = [
+        {
+            "id": g["id"],
+            "proved": g["proved"],
+            "generated": g["id"] not in desk.gaps,
+            "statement_sha256": reductions.digest(g["statement"]),
+        }
+        for g in data["gaps"]
+    ]
+    if query.get("view") != "compact":
+        return {**progress, "gaps": gaps}
+    # Index positions are valid only for this exact ordered manifest, including generated cuts.
+    manifest = [[g["id"], g["generated"], g["statement_sha256"]] for g in gaps]
+    token = hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
+    progress.update(manifest_sha256=token, proved=[i for i, gap in enumerate(gaps) if gap["proved"]])
+    if query.get("known_manifest") != token:
+        progress["manifest"] = manifest
+    return progress
+
+
+def board_task(primary_desk, desk, data, gap):
+    return {
+        **task_index(gap, delta=False),
+        "map_route": map_route(primary_desk, desk, gap),
+        "assignment": data["desk"]["assignments"].get(gap["id"]),
+    }
+
+
+def task_page(primary_desk, desk, data, query):
+    source = data["gaps"]
+    assignments = data["desk"]["assignments"]
+    lang = query.get("lang", "en")
+    route = query.get("route")
+    panel = query.get("panel")
+    program = query.get("program")
+    q = query.get("q", "").strip().lower()
+    state = query.get("state", "all")
+    focus = query.get("focus")
+    limit = int(query.get("limit", "24"))
+    page = int(query.get("page", "1"))
+    if route:
+        source = [gap for gap in source if map_route(primary_desk, desk, gap) == route]
+    if panel:
+        source = [gap for gap in source if gap["route_id"] == panel]
+    if program:
+        source = [gap for gap in source if program_key(gap) == program]
+    # Order the full route before slicing, so graph depth does not change between pages.
+    graph = {gap["id"]: gap.get("depends_on", []) for gap in source} if route else {}
+    if graph:
+        depths = {}
+
+        def depth(key, seen):
+            if key in seen or key not in graph:
+                return 0
+            if key not in depths:
+                depths[key] = max(
+                    (1 + depth(parent, seen | {key}) for parent in graph[key] if parent in graph),
+                    default=0,
+                )
+            return depths[key]
+
+        rank = {"target": 2, "conditional": 1}
+        source = sorted(source, key=lambda g: (-rank.get(g.get("role"), 0), -depth(g["id"], set()), g["id"]))
+    if state == "chain":
+        related = {focus}
+        while True:
+            extra = {parent for key in related for parent in graph.get(key, ()) if parent in graph}
+            if extra <= related:
+                break
+            related.update(extra)
+        descendants = {focus}
+        while True:
+            extra = {key for key, deps in graph.items() if descendants.intersection(deps)}
+            if extra <= descendants:
+                break
+            descendants.update(extra)
+        source = [gap for gap in source if gap["id"] in related | descendants]
+    elif state != "all":
+        def keep(gap):
+            if state == "available":
+                return claimable(gap, assignments)
+            if state == "progress":
+                return gap["id"] in assignments
+            if state == "proved":
+                return gap["proved"]
+            if state == "target" and gap.get("role") != "target":
+                return False
+            return not gap["proved"] and (not route or not (gap.get("resolved") or gap.get("refutation")))
+
+        source = [gap for gap in source if keep(gap)]
+    if q:
+        source = [
+            gap for gap in source
+            if any(
+                q in text.lower()
+                for text in (
+                    gap["id"],
+                    gap["plain_statement"].get(lang, ""),
+                    gap.get("brief", {}).get(lang, ""),
+                    *(
+                        ()
+                        if route
+                        else (
+                            gap["statement"],
+                            gap["plain_statement"].get("zh", ""),
+                            gap["plain_statement"].get("en", ""),
+                            program_key(gap),
+                        )
+                    ),
+                )
+            )
+        ]
+    if focus:
+        page = next((i // limit + 1 for i, gap in enumerate(source) if gap["id"] == focus), page)
+    total = len(source)
+    page = min(page, max(1, (total + limit - 1) // limit))
+    return {
+        "page": page,
+        "total": total,
+        "has_edges": any(parent in graph for parents in graph.values() for parent in parents),
+        "gaps": [board_task(primary_desk, desk, data, gap) for gap in source[(page - 1) * limit : page * limit]],
+    }
+
+
+def queue_pending(app, raw_body, headers):
+    if not app.DESK.signed(headers.get("X-Goldbach-Signature", ""), raw_body):
+        return 401, {"error": "invalid_signature"}
+    now = int(time.time())
+    desks = tuple(app.DESKS.values())
+    quota = max(1, QUEUE_BATCH // len(desks))
+    rows = []
+    for desk in desks:
+        if len(rows) >= QUEUE_BATCH:
+            break
+        rows.extend(desk.pending(now, min(quota, QUEUE_BATCH - len(rows)))[1]["pending"])
+    for desk in desks:
+        if len(rows) >= QUEUE_BATCH:
+            break
+        rows.extend(desk.pending(now, QUEUE_BATCH - len(rows))[1]["pending"])
+    return 200, {"pending": rows}
