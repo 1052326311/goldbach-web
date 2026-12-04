@@ -166,3 +166,34 @@ class WebModulesTests(unittest.TestCase):
 
         server_lines = (ROOT / "deploy/server.py").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(server_lines), 500, f"deploy/server.py grew to {len(server_lines)} lines")
+
+    def test_desk_decomposition_and_asset_bundles(self):
+        import desk as desk_mod
+        from web.desk import leases, models, moderation, protocol, schema, scoring, verdicts
+        import importlib.util
+
+        desk_lines = (ROOT / "deploy/desk.py").read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(desk_lines), 300, f"deploy/desk.py grew to {len(desk_lines)} lines")
+        for mod in (leases, models, moderation, protocol, schema, scoring, verdicts):
+            self.assertIsNotNone(mod)
+        for mixin in (moderation.ModerationMixin, leases.LeasesMixin, verdicts.VerdictsMixin, scoring.ScoringMixin):
+            self.assertTrue(issubclass(desk_mod.Desk, mixin))
+
+        # Verify sync_models.py points to the extracted models catalog with intact markers.
+        models_text = (ROOT / "deploy/web/desk/models.py").read_text(encoding="utf-8")
+        self.assertIn("# BEGIN MODEL_CATALOG", models_text)
+        self.assertIn("# END MODEL_CATALOG", models_text)
+        sync_text = (ROOT / "tools/sync_models.py").read_text(encoding="utf-8")
+        self.assertIn('"web" / "desk" / "models.py"', sync_text)
+
+        # Verify assembled site.js, site.css, and standalone tools/goldbach.py match modular sources byte-for-byte.
+        spec = importlib.util.spec_from_file_location("build_assets", ROOT / "tools/build_assets.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        self.assertEqual(builder.main(["--check"]), 0)
+        for rel_src, pattern, _ in builder.BUNDLES:
+            parts = sorted((ROOT / rel_src).glob(pattern))
+            self.assertGreaterEqual(len(parts), 7)
+            for part in parts:
+                nlines = len(part.read_text(encoding="utf-8").splitlines())
+                self.assertLessEqual(nlines, 550, f"Modular source {part.name} grew to {nlines} lines")

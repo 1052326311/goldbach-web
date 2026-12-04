@@ -25,7 +25,7 @@ from deploy.desk import (  # noqa: E402
     parse_model_id,
 )
 
-DESK_PATH = ROOT / "deploy" / "desk.py"
+DESK_PATH = ROOT / "deploy" / "web" / "desk" / "models.py"
 BEGIN_MARKER = "# BEGIN MODEL_CATALOG"
 END_MARKER = "# END MODEL_CATALOG"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
