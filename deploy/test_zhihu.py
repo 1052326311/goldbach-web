@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
@@ -127,7 +128,7 @@ class ZhihuLinkTests(unittest.TestCase):
         self.assertIsNone(self.app.renew_cookie(canonical))
         sid = oauth.digest(signed_in.split("=", 1)[1])
         now = int(oauth.time.time())
-        with sqlite3.connect(self.app.db) as db:
+        with closing(sqlite3.connect(self.app.db)) as db, db:
             expires, = db.execute("SELECT expires FROM sessions WHERE sid=?", (sid,)).fetchone()
             self.assertLessEqual(abs(expires - now - oauth.LOGIN_LIFETIME), 2)
             db.execute("UPDATE sessions SET expires=? WHERE sid=?", (now+300, sid))

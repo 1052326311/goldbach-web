@@ -34,7 +34,7 @@ TASK_DETAIL_FIELDS = (
 )
 BOARD_TASK_FIELDS = (
     "plain_statement", "route_id", "route_parent", "track", "program", "role", "depends_on",
-    "parallel", "challenge_only",
+    "parallel", "challenge_only", "answer_review", "reward_pool",
 )
 
 
@@ -55,6 +55,18 @@ class BoardCache:
         self.verdict_cache = {}
         self.verdict_lock = Lock()
         self.rankings_snapshots = {}
+        self.snapshot_hits = 0
+        self.snapshot_misses = 0
+        self.claim_counts_hits = 0
+        self.claim_counts_misses = 0
+
+    def cache_stats(self):
+        return {
+            "snapshot_hits": self.snapshot_hits,
+            "snapshot_misses": self.snapshot_misses,
+            "claim_counts_hits": self.claim_counts_hits,
+            "claim_counts_misses": self.claim_counts_misses,
+        }
 
     def desk_lock(self, desk):
         with self.refresh_lock:
@@ -112,7 +124,9 @@ def desk_claim_counts(cache, desk):
     now_mono = time.monotonic()
     cached = cache.claim_counts.get(desk)
     if cached and cached[0] > now_mono:
+        cache.claim_counts_hits += 1
         return cached[1]
+    cache.claim_counts_misses += 1
     with desk.transaction() as conn:
         counts = desk.claim_counts(conn, int(time.time()))
     cache.claim_counts[desk] = (time.monotonic() + CLAIM_COUNTS_TTL, counts)
@@ -234,6 +248,13 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
                         with cache.verdict_lock:
                             cache.verdict_cache[desk] = (cache_key, (results, latest, attempts))
 
+            pool_cursor = conn.cursor()
+            pool_cursor.row_factory = sqlite3.Row
+            pool_fields = ("points", "opener_handle", "opened_at", "closes_at", "finalized_at")
+            pools = {
+                (row["target"], row["version"]): {key: row[key] for key in pool_fields}
+                for row in pool_cursor.execute("SELECT * FROM public_reward_pools")
+            }
             descriptors = list(desk.research_gaps(conn))
             settled = {key for key, (_, proved) in latest.items() if proved}
             settled.update(
@@ -246,9 +267,15 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
                 key = gap["id"]
                 result, proved = latest.get(key, (None, False))
                 proved = proved or bool(gap.get("assembly"))
+                target = desk.refutation_targets.get(key, key)
+                pool = pools.get((target, desk.statement_hashes.get(target) or reductions.digest(gap["statement"])))
+                if pool:
+                    gap["reward_pool"] = pool
                 if key in resolved:
                     gap.update(takes_cuts=False, cut_reason="settled")
                 points = None if key in resolved or gap.get("refutation") else desk.points(key, now, conn)
+                if pool and pool["closes_at"] and now < pool["closes_at"]:
+                    points = pool["points"]
                 gaps.append({
                     **gap,
                     "latest": result,
@@ -342,7 +369,9 @@ def task_detail(desk, gap_id):
             **{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
             "points": points,
             "resolved": resolved,
+            "reported_users": reported_users(desk.display_counts(now, gap_id), gap),
             **summary,
+            **desk.pool_summary(conn, gap),
         }
         extra_proofs = desk.additional_proofs_for(conn, gap_id)
         if extra_proofs:
@@ -400,7 +429,9 @@ def snapshot_meta(data):
             dependents.setdefault(parent, []).append(gid)
         if gap["resolved"]:
             resolved_ids.add(gid)
-        elif not gap.get("claims_closed") and not gap.get("refutation"):
+        if gap.get("reward_pool", {}).get("closes_at") or (
+            not gap["resolved"] and not gap.get("claims_closed") and not gap.get("refutation")
+        ):
             available_base.append(gap)
     return {
         "by_id": by_id,
@@ -452,15 +483,19 @@ def board_snapshot_bundle(app, desk):
     if cached:
         expires, data, meta = cached
         if expires > now:
+            cache.snapshot_hits += 1
             return data, meta
         if now - expires <= SNAPSHOT_STALE_MAX:
+            cache.snapshot_hits += 1
             trigger_background_refresh(app, desk)
             return data, meta
     with cache.desk_lock(desk):
         now = time.monotonic()
         cached = cache.snapshots.get(desk)
         if cached and cached[0] > now:
+            cache.snapshot_hits += 1
             return cached[1], cached[2]
+        cache.snapshot_misses += 1
         with cache.refresh_lock:
             gen = cache.gen.get(desk, 0)
         with cache.status_build:
@@ -479,16 +514,16 @@ def board_snapshot(app, desk):
 def available_tasks_cached(app, desk, limit, offset=0):
     _, meta = board_snapshot_bundle(app, desk)
     assignments = desk_claim_counts(app.BOARD_CACHE, desk)
-    available = [
-        gap for gap in meta["available_base"]
-        if gap["id"] not in assignments or gap.get("parallel") is True
-    ]
+    available = [gap for gap in meta["available_base"] if claimable(gap, assignments)]
     available.sort(key=lambda gap: (sum(assignments.get(gap["id"], (0, 0))), -(gap["points"] or 0), gap["id"]))
-    fields = ("id", "plain_statement", "track", "role", "challenge_only", "takes_cuts", "cut_reason")
+    counts = desk.display_counts(int(time.time()))
+    fields = ("id", "answer_review", "plain_statement", "track", "role", "challenge_only", "takes_cuts", "cut_reason")
     tasks = [
         {
             **{key: gap[key] for key in fields if key in gap},
-            "points": gap["points"],
+            "points": gap.get("reward_pool", {}).get("points") or gap["points"],
+            **({"reward_pool": gap["reward_pool"]} if "reward_pool" in gap else {}),
+            "reported_users": reported_users(counts, gap),
             "active_claims": assignments.get(gap["id"], (0, 0))[0],
             "pending_verifications": assignments.get(gap["id"], (0, 0))[1],
         }
@@ -507,8 +542,9 @@ def task_detail_cached(app, desk, gap_id):
         summary = desk.claim_summary_for(conn, gap_id, now)
         points = None if gap["resolved"] or gap.get("refutation") else desk.points(gap_id, now, conn)
         extra_proofs = desk.additional_proofs_for(conn, gap_id)
+        summary.update(desk.pool_summary(conn, gap))
     detail = {
-        **board_task(app.DESK, desk, data, gap),
+        **board_task(app.DESK, desk, data, gap, desk.display_counts(now, gap_id)),
         **{key: gap[key] for key in TASK_DETAIL_FIELDS if key in gap},
         "points": points,
         **summary,
@@ -543,7 +579,12 @@ def map_route(primary_desk, desk, gap):
 
 
 def claimable(gap, assignments):
-    return not any(gap.get(k) for k in ("proved", "resolved", "claims_closed", "refutation")) and (
+    if gap.get("claims_closed"):
+        return False
+    cutoff = gap.get("reward_pool", {}).get("closes_at")
+    if cutoff is not None:
+        return int(time.time()) < cutoff
+    return not any(gap.get(k) for k in ("proved", "resolved", "refutation")) and (
         gap["id"] not in assignments or gap.get("parallel") is True
     )
 
@@ -628,10 +669,15 @@ def catalogue_status(desk, data, query):
     return progress
 
 
-def board_task(primary_desk, desk, data, gap):
+def reported_users(counts, gap):
+    return counts.get((gap["id"], reductions.digest(gap.get("statement", ""))), 0)
+
+
+def board_task(primary_desk, desk, data, gap, counts=None):
     return {
         **task_index(gap, delta=False),
         "map_route": map_route(primary_desk, desk, gap),
+        "reported_users": reported_users(counts if counts is not None else {}, gap),
         "assignment": data["desk"]["assignments"].get(gap["id"]),
     }
 
@@ -724,11 +770,12 @@ def task_page(primary_desk, desk, data, query):
         page = next((i // limit + 1 for i, gap in enumerate(source) if gap["id"] == focus), page)
     total = len(source)
     page = min(page, max(1, (total + limit - 1) // limit))
+    counts = desk.display_counts(int(time.time()))
     return {
         "page": page,
         "total": total,
         "has_edges": any(parent in graph for parents in graph.values() for parent in parents),
-        "gaps": [board_task(primary_desk, desk, data, gap) for gap in source[(page - 1) * limit : page * limit]],
+        "gaps": [board_task(primary_desk, desk, data, gap, counts) for gap in source[(page - 1) * limit : page * limit]],
     }
 
 

@@ -26,6 +26,7 @@ import re
 WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
 from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
+from web.logging_util import classify_client, get_jsonl_logger, hash_client_ip
 from web.registry import build_registry_payload
 POOL = Path(os.environ["DATA_ROOT"])
 STATE = Path(os.environ["RELEASE_ROOT"])
@@ -33,35 +34,11 @@ STAGING = os.environ["WEB_ENV"] == "staging"
 guard = threading.Lock()
 generation = None
 handler = None
+current_app = None
 
 
 def _build_access_logger():
-    log_dir_env = os.getenv("LOG_DIR")
-    if log_dir_env:
-        log_dir = Path(log_dir_env)
-    elif os.getenv("STATE_DIRECTORY"):
-        log_dir = Path(os.environ["STATE_DIRECTORY"]) / "logs"
-    else:
-        return None
-    try:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        logger = logging.getLogger("goldbach.web.access")
-        logger.setLevel(logging.INFO)
-        logger.propagate = False
-        if not logger.handlers:
-            rotator = TimedRotatingFileHandler(
-                str(log_dir / "access.jsonl"),
-                when="H",
-                interval=1,
-                backupCount=int(os.getenv("LOG_BACKUP_HOURS", "168")),
-                utc=True,
-                encoding="utf-8",
-            )
-            rotator.setFormatter(logging.Formatter("%(message)s"))
-            logger.addHandler(rotator)
-        return logger
-    except OSError:
-        return None
+    return get_jsonl_logger("web.access", "access.jsonl")
 
 
 ACCESS_LOGGER = _build_access_logger()
@@ -76,47 +53,53 @@ def _active_slot():
 
 
 def request_handler():
-    global generation, handler
+    global generation, handler, current_app
     with guard:
         snapshot=(POOL/"current").resolve(strict=True)
         if generation==snapshot: return handler
+        old_app = current_app
+        verified_imports_path=snapshot/"verified-imports.json"
+        verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
+        verified_imports_map=json.loads(verified_imports_raw) if verified_imports_raw else {}
+        verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
         spec=importlib.util.spec_from_file_location("goldbach_site",WEB/"server.py")
         app=importlib.util.module_from_spec(spec)
         app.DATA_SNAPSHOT=snapshot
-        spec.loader.exec_module(app)
-        verified_imports_path=snapshot/"verified-imports.json"
-        verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
-        verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
-        proof_base_rev_path=snapshot/"proof-base-revision"
-        if proof_base_rev_path.exists():
-            proof_base_rev=proof_base_rev_path.read_text(encoding="ascii").strip()
-        elif verified_imports_raw is not None:
-            proof_base_rev=hashlib.sha256(verified_imports_raw).hexdigest()[:16]
-        else:
-            proof_base_rev=None
-        catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
-        verified_imports_map=json.loads(verified_imports_raw) if verified_imports_raw else {}
-        graph_db_path=snapshot/"fact-graph.sqlite"
-        if not graph_db_path.is_file() and os.getenv("STATE_DIRECTORY"):
-            cache_dir=Path(os.environ["STATE_DIRECTORY"])/"graph-cache"
-            try:
-                cache_dir.mkdir(parents=True,exist_ok=True)
-                cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}.sqlite"
-                if not cached_graph.is_file():
-                    gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
-                    problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
-                    tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
-                    build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
-                    os.replace(tmp_graph,cached_graph)
-                graph_db_path=cached_graph
-            except (OSError,ValueError):
-                pass
-        registry_bytes=json.dumps(build_registry_payload(
-            origin=os.environ["PUBLIC_ORIGIN"],
-            cli_path=WEB.parent/"tools/goldbach.py",
-            snapshot_dir=snapshot,
-            verified_imports=verified_imports_map,
-        )).encode("utf-8")
+        try:
+            spec.loader.exec_module(app)
+            proof_base_rev_path=snapshot/"proof-base-revision"
+            if proof_base_rev_path.exists():
+                proof_base_rev=proof_base_rev_path.read_text(encoding="ascii").strip()
+            elif verified_imports_raw is not None:
+                proof_base_rev=hashlib.sha256(verified_imports_raw).hexdigest()[:16]
+            else:
+                proof_base_rev=None
+            catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
+            graph_db_path=snapshot/"fact-graph.sqlite"
+            if not graph_db_path.is_file() and os.getenv("STATE_DIRECTORY"):
+                cache_dir=Path(os.environ["STATE_DIRECTORY"])/"graph-cache"
+                try:
+                    cache_dir.mkdir(parents=True,exist_ok=True)
+                    cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}.sqlite"
+                    if not cached_graph.is_file():
+                        gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
+                        problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
+                        tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
+                        build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
+                        os.replace(tmp_graph,cached_graph)
+                    graph_db_path=cached_graph
+                except (OSError,ValueError):
+                    pass
+            registry_bytes=json.dumps(build_registry_payload(
+                origin=os.environ["PUBLIC_ORIGIN"],
+                cli_path=WEB.parent/"tools/goldbach.py",
+                snapshot_dir=snapshot,
+                verified_imports=verified_imports_map,
+            )).encode("utf-8")
+        except Exception:
+            if hasattr(app, "stop_background_threads"):
+                app.stop_background_threads()
+            raise
 
         def live_graph_overlay(task_id, desk_slug):
             desk_obj=app.DESKS.get(desk_slug)
@@ -129,11 +112,6 @@ def request_handler():
                 return None
 
         class Site(app.Handler):
-            def handle_one_request(self):
-                self._req_started = time.monotonic()
-                self._req_id = uuid.uuid4().hex[:12]
-                super().handle_one_request()
-
             def log_request(self, code="-", size="-"):
                 super().log_request(code, size)
                 if ACCESS_LOGGER is not None:
@@ -142,17 +120,34 @@ def request_handler():
                         route = raw_path.partition("?")[0]
                         if route.startswith(app.ZHIHU_PATH):
                             route = app.ZHIHU_PATH + "/*"
+                        desk_slug = None
+                        try:
+                            _, _, slug = self.scope(route)
+                            desk_slug = slug
+                        except Exception:
+                            pass
                         started = getattr(self, "_req_started", None)
                         latency_ms = round((time.monotonic() - started) * 1000.0, 2) if started is not None else None
                         status_code = int(code) if isinstance(code, int) or (isinstance(code, str) and code.isdigit()) else str(code)
+                        ip_hash = None
+                        try:
+                            ip_hash = hash_client_ip(app.IP_KEY, self.client_ip())
+                        except Exception:
+                            pass
+                        resp_bytes = getattr(self, "_resp_bytes", None)
+                        if resp_bytes is None and (isinstance(size, int) or (isinstance(size, str) and size.isdigit())):
+                            resp_bytes = int(size)
                         record = {
                             "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                             "request_id": getattr(self, "_req_id", ""),
                             "method": getattr(self, "command", ""),
                             "path": route,
+                            "desk": desk_slug,
+                            "client_kind": classify_client(self.headers.get("User-Agent", "") if hasattr(self, "headers") and self.headers else ""),
+                            "ip_hash": ip_hash,
                             "status": status_code,
                             "latency_ms": latency_ms,
-                            "bytes": int(size) if isinstance(size, int) or (isinstance(size, str) and size.isdigit()) else None,
+                            "bytes": resp_bytes,
                             "env": os.environ["WEB_ENV"],
                             "site_revision": os.environ["SITE_SHA"],
                         }
@@ -169,7 +164,12 @@ def request_handler():
                 if STAGING:
                     secret=(Path(os.environ["CREDENTIALS_DIRECTORY"])/"staging-basic").read_bytes().strip()
                     expected=b"Basic "+base64.b64encode(secret)
-                    if not secret or not hmac.compare_digest(self.headers.get("Authorization","").encode(),expected):
+                    supplied_auth = self.headers.get("Authorization","").encode()
+                    supplied_staging = self.headers.get("X-Goldbach-Staging-Auth","").encode()
+                    if not secret or not (
+                        hmac.compare_digest(supplied_auth, expected)
+                        or hmac.compare_digest(supplied_staging, expected)
+                    ):
                         self.send_response(401); self.send_header("WWW-Authenticate",'Basic realm="Goldbach staging"')
                         self.send_header("Cache-Control","no-store"); self.end_headers()
                         return False
@@ -194,6 +194,7 @@ def request_handler():
                             body=re.sub(rb"<body(?:\s[^>]*)?>",lambda m:m.group()+banner,body,count=1,flags=re.I)
                         body=body.replace(b"</body>",footer+b"</body>") if b"</body>" in body else body+footer
                     if encoding=="gzip": body=gzip.compress(body,mtime=0)
+                self._resp_bytes = 0 if (self.command == "HEAD" or status == 304) else len(body)
                 return super().reply(status,body,content_type,*args,**kwargs)
 
             def do_GET(self):
@@ -240,7 +241,15 @@ def request_handler():
                     if payload is None:
                         return self.reply(404,b'{"error":"task_not_found"}')
                     return self.reply(200,json.dumps(payload).encode())
-                if url.path=="/downloads/goldbach-cli/goldbach.py": return self.reply(200,(WEB.parent/"tools/goldbach.py").read_bytes(),"text/plain")
+                if url.path=="/downloads/goldbach-cli/goldbach.py":
+                    cli_bytes = (WEB.parent/"tools/goldbach.py").read_bytes()
+                    origin = os.environ["PUBLIC_ORIGIN"].rstrip("/")
+                    cli_bytes = cli_bytes.replace(
+                        b'SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")',
+                        f'SITE = os.environ.get("GOLDBACH_SITE", {origin!r})'.encode("utf-8"),
+                        1,
+                    )
+                    return self.reply(200, cli_bytes, "text/plain")
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
                 if url.path=="/verified-imports.json":
                     raw=verified_imports_raw if verified_imports_raw is not None else (snapshot/"verified-imports.json").read_bytes()
@@ -262,7 +271,12 @@ def request_handler():
                         return self.reply(400,b'{"error":"Invalid or unavailable revision or path"}')
                 return super().do_GET()
             do_HEAD=do_GET
-        handler=Site;generation=snapshot
+        handler=Site;generation=snapshot;current_app=app
+        if old_app is not None and hasattr(old_app, "stop_background_threads"):
+            try:
+                old_app.stop_background_threads()
+            except Exception:
+                pass
         return handler
 
 

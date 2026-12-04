@@ -103,7 +103,7 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     resp_track = conn.getresponse()
                     self.assertEqual(resp_track.status, 200)
                     self.assertEqual(resp_track.getheader("Cache-Control"), "no-store")
-                    self.assertEqual(json.loads(resp_track.read()), {"clicks": {"zhihu-question": 0}})
+                    self.assertEqual(json.loads(resp_track.read())["clicks"]["zhihu-question"], 0)
 
                     conn.request(
                         "POST",
@@ -117,7 +117,24 @@ class RuntimeVerifiedImports(unittest.TestCase):
 
                     conn.request("GET", "/api/track", headers={"Authorization": auth})
                     resp_track2 = conn.getresponse()
-                    self.assertEqual(json.loads(resp_track2.read()), {"clicks": {"zhihu-question": 1}})
+                    self.assertEqual(json.loads(resp_track2.read())["clicks"]["zhihu-question"], 1)
+
+                    # Verify X-Goldbach-Staging-Auth allows Bearer business token without header collision.
+                    conn.request(
+                        "POST",
+                        "/api/desk/submit-direct",
+                        body=json.dumps({"gap": "L-goldbach-a"}).encode(),
+                        headers={
+                            "X-Goldbach-Staging-Auth": auth,
+                            "Authorization": "Bearer " + ("x" * 32),
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    resp_direct = conn.getresponse()
+                    direct_payload = json.loads(resp_direct.read())
+                    # Reaches desk auth layer (contributor_auth_required) rather than staging Basic 401 or invalid_submission.
+                    self.assertEqual(resp_direct.status, 401)
+                    self.assertEqual(direct_payload.get("error"), "contributor_auth_required")
 
                     conn.request(
                         "POST",
@@ -166,8 +183,21 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     self.assertEqual(sample["status"], 200)
                     self.assertEqual(sample["env"], "staging")
                     self.assertEqual(sample["site_revision"], "b" * 40)
+                    self.assertEqual(sample["desk"], "goldbach")
+                    self.assertIn(sample["client_kind"], {"browser", "cli", "ci", "ops_agent", "bot", "other"})
                     self.assertIsInstance(sample["latency_ms"], (int, float))
+                    self.assertIsInstance(sample["bytes"], int)
+                    self.assertGreater(sample["bytes"], 0)
                     self.assertTrue(sample["request_id"])
+                    self.assertTrue(resp_health.getheader("X-Request-Id"))
+
+                    # Verify downloaded CLI targets PUBLIC_ORIGIN (staging) instead of hardcoded legacy domain.
+                    conn.request("GET", "/downloads/goldbach-cli/goldbach.py", headers={"Authorization": auth})
+                    resp_cli = conn.getresponse()
+                    cli_text = resp_cli.read().decode("utf-8")
+                    self.assertEqual(resp_cli.status, 200)
+                    self.assertIn("https://staging.goldbach.tech", cli_text)
+                    self.assertNotIn('SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")', cli_text)
 
                     # Verify Toolkit & Skill Registry and Fact Graph APIs.
                     conn.request("GET", "/api/tools", headers={"Authorization": auth})
@@ -204,3 +234,54 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     proc.stdout.close()
                 if proc.stderr:
                     proc.stderr.close()
+
+    def test_hot_reload_keeps_presence_background_thread_count_constant(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            data_root = base / "data"
+            snaps = []
+            for ch in ("a", "b", "c"):
+                snap = data_root / "snapshots" / (ch * 40)
+                snap.mkdir(parents=True)
+                (snap / "revision").write_text(ch * 40, encoding="ascii")
+                (snap / "openings.json").write_text("{}", encoding="ascii")
+                (snap / "gaps.json").write_text(json.dumps({"gaps": []}), encoding="utf-8")
+                (snap / "problems.json").write_text("{}", encoding="utf-8")
+                (snap / "verified-imports.json").write_text('{"modules":{}}', encoding="utf-8")
+                snaps.append(snap)
+            current = data_root / "current"
+            current.symlink_to(snaps[0])
+            state, release, creds = base / "state", base / "release", base / "creds"
+            for d in (state, release, creds):
+                d.mkdir()
+            (creds / "webhook").write_bytes(b"test-webhook-secret")
+            (creds / "staging-basic").write_bytes(b"staging:secret")
+
+            probe = f"""
+import os, sys, threading
+from pathlib import Path
+sys.path.insert(0, {str(ROOT / 'ops')!r})
+import runtime
+counts = []
+for snap in {[str(s) for s in snaps]!r}:
+    link = Path({str(current)!r})
+    tmp = link.with_name('current.tmp')
+    if tmp.exists() or tmp.is_symlink(): tmp.unlink()
+    tmp.symlink_to(snap)
+    tmp.replace(link)
+    runtime.request_handler()
+    counts.append(sum(1 for t in threading.enumerate() if t.name == 'presence-counts' and t.is_alive()))
+print(counts)
+"""
+            env = dict(
+                os.environ,
+                DATA_ROOT=str(data_root),
+                RELEASE_ROOT=str(release),
+                STATE_DIRECTORY=str(state),
+                CREDENTIALS_DIRECTORY=str(creds),
+                WEB_ENV="production",
+                PUBLIC_ORIGIN="https://www.goldbach.tech",
+                SITE_SHA="d" * 40,
+            )
+            out = subprocess.check_output([sys.executable, "-c", probe], env=env, text=True).strip()
+            self.assertEqual(out, "[1, 1, 1]")

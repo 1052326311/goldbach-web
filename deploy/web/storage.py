@@ -1,10 +1,22 @@
-"""Catalogue opening-time recovery, SQLite telemetry counters, and static asset versioning."""
+"""目录开放时间恢复、按日分桶的 PV/UV/埋点 SQLite 存储与静态资源哈希版本化（storage.py）。
+
+【设计意图】
+统一承载全站轻量持久化埋点（`page-views.sqlite3` 与 `link-clicks.sqlite3`）和静态资源缓存破坏，
+在严格保持既有累计表（`page_views` / `visitor_ips` / `link_clicks`）向后兼容的前提下，
+增量引入按 UTC 日期分桶的趋势表（`*_daily`）与克制的 7 项前端漏斗白名单，零第三方 SDK、隐私脱敏。
+
+【核心实现】
+- `TRACK_KEYS`：服务端强白名单，仅包含服务端天然不可见的纯前端盲区动作与限频 JS 错误计数。
+- `init_telemetry_stores()`、`record_page_view()`、`record_link_click()`、`read_link_clicks()`、`read_daily_telemetry()`、`read_presence_counts()`。
+- `catalogue_openings()`、`build_asset_versions()`、`version_assets()`、`compressed_asset()`。
+"""
 
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 import gzip
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -17,7 +29,15 @@ except ImportError:
 
 from .community import QR_CODES, qr_asset
 
-TRACK_KEYS = ("zhihu-question",)
+TRACK_KEYS = (
+    "zhihu-question",
+    "github-outbound",
+    "community-qr-open",
+    "copy-home-prompt",
+    "copy-lemma-prompt",
+    "share-card-export",
+    "js-error",
+)
 TRACK_BODY_LIMIT = 1024
 
 ASSETS = {
@@ -46,6 +66,11 @@ VERSIONED_ASSETS = (
     "site.css", "site.js", "theme.js", "agent-icons.svg", "presence.js",
     "discussion.js", "goldbach-icon.svg", "wechat.svg", "share-card.css", "share-card.js",
 )
+
+
+def utc_day(now=None):
+    dt = datetime.fromtimestamp(now, tz=timezone.utc) if now is not None else datetime.now(timezone.utc)
+    return dt.strftime("%Y-%m-%d")
 
 
 def catalogue_openings(catalogue_root, release_sha):
@@ -77,7 +102,7 @@ def catalogue_openings(catalogue_root, release_sha):
 
 
 def init_telemetry_stores(db_path):
-    """Initialize page-view, unique-visitor HMAC key, and link-click SQLite stores."""
+    """Initialize page-view, unique-visitor HMAC key, daily-bucketed telemetry, and link-click SQLite stores."""
     page_views_db = db_path.with_name("page-views.sqlite3")
     ip_key_path = db_path.with_name("ip-count.key")
     if not ip_key_path.exists():
@@ -92,20 +117,48 @@ def init_telemetry_stores(db_path):
         conn.execute("CREATE TABLE IF NOT EXISTS visitor_ips (digest BLOB PRIMARY KEY) WITHOUT ROWID")
         conn.execute("CREATE TABLE IF NOT EXISTS page_views (source TEXT PRIMARY KEY, total INTEGER NOT NULL)")
         conn.execute("INSERT OR IGNORE INTO page_views VALUES ('live', 0)")
+        conn.execute("CREATE TABLE IF NOT EXISTS page_views_daily (day TEXT PRIMARY KEY, total INTEGER NOT NULL DEFAULT 0)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS visitor_ips_daily (day TEXT NOT NULL, digest BLOB NOT NULL, PRIMARY KEY (day, digest)) WITHOUT ROWID"
+        )
 
     link_clicks_db = db_path.with_name("link-clicks.sqlite3")
     with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn, conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("CREATE TABLE IF NOT EXISTS link_clicks (key TEXT PRIMARY KEY, total INTEGER NOT NULL DEFAULT 0)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS link_clicks_daily (day TEXT NOT NULL, key TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, key)) WITHOUT ROWID"
+        )
     return page_views_db, ip_key_path, ip_key, link_clicks_db
 
 
-def record_link_click(link_clicks_db, key):
+def record_page_view(page_views_db, ip_key, ip_obj, now=None):
+    day = utc_day(now)
+    mapped = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+    digest = None if (mapped is None or mapped.is_loopback) else hmac.digest(ip_key, mapped.packed, "sha256")
+    with closing(sqlite3.connect(page_views_db, timeout=10)) as conn, conn:
+        conn.execute("UPDATE page_views SET total = total + 1 WHERE source = 'live'")
+        conn.execute(
+            "INSERT INTO page_views_daily (day, total) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET total = total + 1",
+            (day,),
+        )
+        if digest is not None:
+            conn.execute("INSERT OR IGNORE INTO visitor_ips VALUES (?)", (digest,))
+            conn.execute("INSERT OR IGNORE INTO visitor_ips_daily VALUES (?, ?)", (day, digest))
+
+
+def record_link_click(link_clicks_db, key, now=None):
+    day = utc_day(now)
     with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn, conn:
         conn.execute(
             "INSERT INTO link_clicks (key, total) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET total = total + 1",
             (key,),
+        )
+        conn.execute(
+            "INSERT INTO link_clicks_daily (day, key, total) VALUES (?, ?, 1) "
+            "ON CONFLICT(day, key) DO UPDATE SET total = total + 1",
+            (day, key),
         )
 
 
@@ -116,6 +169,44 @@ def read_link_clicks(link_clicks_db, track_keys=TRACK_KEYS):
             if key in clicks:
                 clicks[key] = total
     return clicks
+
+
+def read_daily_telemetry(page_views_db, link_clicks_db, days=7, track_keys=TRACK_KEYS, now=None):
+    limit = max(1, min(int(days), 90))
+    now_ts = datetime.now(timezone.utc).timestamp() if now is None else float(now)
+    cutoff_day = utc_day(now_ts - (limit - 1) * 86400)
+    daily_pv = {}
+    daily_uv = {}
+    with closing(sqlite3.connect(page_views_db, timeout=10)) as conn:
+        for day, total in conn.execute(
+            "SELECT day, total FROM page_views_daily WHERE day >= ? ORDER BY day DESC LIMIT ?",
+            (cutoff_day, limit),
+        ):
+            daily_pv[day] = total
+        for day, total in conn.execute(
+            "SELECT day, COUNT(*) FROM visitor_ips_daily WHERE day >= ? GROUP BY day ORDER BY day DESC LIMIT ?",
+            (cutoff_day, limit),
+        ):
+            daily_uv[day] = total
+    daily_clicks = {}
+    allowed = set(track_keys)
+    with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn:
+        for day, key, total in conn.execute(
+            "SELECT day, key, total FROM link_clicks_daily WHERE day >= ? ORDER BY day DESC, key",
+            (cutoff_day,),
+        ):
+            if key in allowed:
+                daily_clicks.setdefault(day, {})[key] = total
+    all_days = sorted(set(daily_pv) | set(daily_uv) | set(daily_clicks), reverse=True)[:limit]
+    return [
+        {
+            "day": day,
+            "page_views": daily_pv.get(day, 0),
+            "unique_ips": daily_uv.get(day, 0),
+            "clicks": daily_clicks.get(day, {}),
+        }
+        for day in all_days
+    ]
 
 
 def read_presence_counts(presence, page_views_db, visitor=None):
