@@ -62,10 +62,23 @@ def summarize_lean_toolkits(verified_imports):
     }
 
 
+def render_cli_bytes(cli_path: Path, origin: str) -> bytes | None:
+    """Return the standalone CLI bytes bound to ``origin`` so download & registry checksums always match."""
+    if not cli_path.is_file():
+        return None
+    origin = origin.rstrip("/")
+    return cli_path.read_bytes().replace(
+        b'SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")',
+        f'SITE = os.environ.get("GOLDBACH_SITE", {origin!r})'.encode("utf-8"),
+        1,
+    )
+
+
 def build_registry_payload(*, origin: str, cli_path: Path, snapshot_dir: Path | None = None, verified_imports=None):
     origin = origin.rstrip("/")
-    cli_sha = hashlib.sha256(cli_path.read_bytes()).hexdigest() if cli_path.is_file() else None
-    cli_bytes = cli_path.stat().st_size if cli_path.is_file() else 0
+    cli_content = render_cli_bytes(cli_path, origin)
+    cli_sha = hashlib.sha256(cli_content).hexdigest() if cli_content is not None else None
+    cli_bytes = len(cli_content) if cli_content is not None else 0
 
     skills = list(DEFAULT_SKILLS)
     extra_toolkits = []

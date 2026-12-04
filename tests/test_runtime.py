@@ -194,7 +194,8 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     # Verify downloaded CLI targets PUBLIC_ORIGIN (staging) instead of hardcoded legacy domain.
                     conn.request("GET", "/downloads/goldbach-cli/goldbach.py", headers={"Authorization": auth})
                     resp_cli = conn.getresponse()
-                    cli_text = resp_cli.read().decode("utf-8")
+                    cli_raw = resp_cli.read()
+                    cli_text = cli_raw.decode("utf-8")
                     self.assertEqual(resp_cli.status, 200)
                     self.assertIn("https://staging.goldbach.tech", cli_text)
                     self.assertNotIn('SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")', cli_text)
@@ -205,7 +206,8 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     tools_doc = json.loads(resp_tools.read())
                     self.assertEqual(resp_tools.status, 200)
                     self.assertEqual(tools_doc["schema"], "goldbach-tools-registry/v1")
-                    self.assertTrue(tools_doc["cli"]["sha256"])
+                    self.assertEqual(tools_doc["cli"]["sha256"], hashlib.sha256(cli_raw).hexdigest())
+                    self.assertEqual(tools_doc["cli"]["bytes"], len(cli_raw))
                     self.assertGreaterEqual(len(tools_doc["skills"]), 4)
 
                     conn.request("GET", "/api/graph/summary?desk=goldbach", headers={"Authorization": auth})

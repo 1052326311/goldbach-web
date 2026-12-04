@@ -27,7 +27,7 @@ WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
 from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
 from web.logging_util import classify_client, get_jsonl_logger, hash_client_ip
-from web.registry import build_registry_payload
+from web.registry import build_registry_payload, render_cli_bytes
 POOL = Path(os.environ["DATA_ROOT"])
 STATE = Path(os.environ["RELEASE_ROOT"])
 STAGING = os.environ["WEB_ENV"] == "staging"
@@ -242,13 +242,9 @@ def request_handler():
                         return self.reply(404,b'{"error":"task_not_found"}')
                     return self.reply(200,json.dumps(payload).encode())
                 if url.path=="/downloads/goldbach-cli/goldbach.py":
-                    cli_bytes = (WEB.parent/"tools/goldbach.py").read_bytes()
-                    origin = os.environ["PUBLIC_ORIGIN"].rstrip("/")
-                    cli_bytes = cli_bytes.replace(
-                        b'SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")',
-                        f'SITE = os.environ.get("GOLDBACH_SITE", {origin!r})'.encode("utf-8"),
-                        1,
-                    )
+                    cli_bytes = render_cli_bytes(WEB.parent/"tools/goldbach.py", os.environ["PUBLIC_ORIGIN"])
+                    if cli_bytes is None:
+                        return self.reply(404, b'{"error":"cli_not_found"}')
                     return self.reply(200, cli_bytes, "text/plain")
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
                 if url.path=="/verified-imports.json":
