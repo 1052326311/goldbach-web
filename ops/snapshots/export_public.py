@@ -2,6 +2,7 @@
 import contextlib
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -50,13 +51,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='gb-public-',dir='/dev/shm') as tmp:
         work=Path(tmp);state=work/'state';state.mkdir();cred=work/'dummy';cred.mkdir()
         (cred/'webhook').write_bytes(os.urandom(32).hex().encode())
-        os.environ.update(STATE_DIRECTORY=str(state),CREDENTIALS_DIRECTORY=str(cred))
+        os.environ.update(STATE_DIRECTORY=str(state),CREDENTIALS_DIRECTORY=str(cred),GOLDBACH_TEST_DATA=str(catalogue),PUBLIC_ORIGIN='https://www.goldbach.tech')
         os.environ.pop('GOLDBACH_GITHUB_CLIENT_ID',None)
         for slug in desks:
             n=('verdicts' if slug=='goldbach' else slug)+'.sqlite3'
             if (SOURCE/n).exists():backup(SOURCE/n,state/n)
+        if (SOURCE/'task-display.sqlite3').exists():
+            backup(SOURCE/'task-display.sqlite3',state/'task-display.sqlite3')
         sys.path.insert(0,str(APP))
-        import server
+        spec=importlib.util.spec_from_file_location('server',APP/'server.py')
+        server=importlib.util.module_from_spec(spec)
+        server.DATA_SNAPSHOT=catalogue
+        spec.loader.exec_module(server)
         for slug in desks:
             desk=server.DESKS[slug];board=server.board_snapshot(desk)
             overview=sanitize_overview(server.board_overview(desk,board))
