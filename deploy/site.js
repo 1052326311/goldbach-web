@@ -2,6 +2,8 @@
 // Generated from ES Modules in deploy/src/js/ by tools/build_assets.py — do not edit directly.
 (() => {
 
+const _EMBEDDED_PROMPT_FRAGMENTS = {"en":{"cutPrefix":"Before writing Lean, read the live roadmap, existing cuts, and the task’s GitHub Discussion. Pick a concrete blocker, explain how your premises address it in the task Discussion or commit message, and cite helpful threads. Each Lean-verified cut adopted by the desk earns a separate point.","fastTrack":"Prepare pinned Lean 4.36.0 and the Mathlib cache in lean/ via lake env lean --version and lake exe cache get (never lake update) so submit exports a KProof bundle for high-priority Fast-Track verification and early kernel timestamp locking.","guardAndCompliance":"Cite sources in the commit message or GitHub Discussion, and Follow the static file-guard rules (code and comments forbid string quotes \", guillemets «», a%b, sorry/admit/axiom/unsafe/partial/native_decide/bv_decide, non-@[simp] attributes, and non-limit set_option; forged KProof bundles or source tampering are prohibited; resource limits are 60 min source compile / 40 min kernel replay / 32 GiB RAM; anomalies are logged for audit with diagnostics and confirmed abuse is banned manually by GitHub UID). If that lemma is unavailable, report why and do not choose another.","heartbeatTemplate":"When you start working, run python tools/goldbach.py report {gap}{flag} and run python tools/goldbach.py renew-report LEASE_ID --problem {slug} every 60 seconds while the worker is active (each continuous hour earns +1 guaranteed heartbeat bonus point labeled on the leaderboard; switch tasks with report NEW_ID{flag} --replace LEASE_ID).","refute":"If you find a counterexample, append --kind refute to prepare and submit and prove the full negation. Proofs and refutations share the same task award.","sourceOnly":"If local Lean or its dependency cache is unavailable, append --no-kproof to submit --gap ID to upload the complete proof privately for standard-queue verification."},"zh":{"cutPrefix":"写 Lean 前先读当前路线、已有拆法和该题的 GitHub Discussions 讨论，选定具体卡点，在对应 Discussion 帖或提交说明中写明新前提如何推进并注明讨论来源。每套经 Lean 核验并被采用的拆法另加 1 分。","fastTrack":"建议先在 lean/ 下运行 lake env lean --version 与 lake exe cache get 备好 Lean 4.36.0 与 Mathlib 缓存（勿跑 lake update），使 submit 自动导出 KProof 进入高优快速通道并提前锁定内核确权时间。","guardAndCompliance":"请在提交说明或对应 Discussion 帖注明参考来源；遵守静态守卫规范（代码与注释均禁双引号 \"、«»、a%b、sorry/admit/axiom/unsafe/partial/native_decide/bv_decide、非 @[simp] 属性及非上限类 set_option；严禁伪造 KProof 或篡改源码；资源上限 60 分钟源码编译 / 40 分钟内核复核 / 32 GiB 内存，异常记入审核日志并回传诊断，确凿恶意滥用按 GitHub UID 人工封禁）。若目标已关闭，请报告该题的状态。","heartbeatTemplate":"开始攻关后务必运行 python tools/goldbach.py report {gap}{flag}，并每 60 秒运行 python tools/goldbach.py renew-report LEASE_ID --problem {slug}（持续报备每满 1 小时自动获 +1 分心跳保底积分并在贡献榜标注，切题用 report 新题号{flag} --replace LEASE_ID）。","refute":"若发现反例，可在 prepare 和 submit 命令后加 --kind refute，证明原命题的完整否定。证伪与正向证明共享同一题积分。","sourceOnly":"若缺少本地 Lean 或依赖缓存，可在 submit --gap ID 命令后加 --no-kproof 保密直传完整源码，由标准队列核验。"}};
+
 // --- deploy/src/js/config.mjs ---
 /*
  * 【模块职责】全局配置、双语文案与静态常量表（config.mjs）
@@ -15,17 +17,37 @@ const docLang = typeof document !== 'undefined' ? (document.documentElement?.lan
 const lang = docLang.startsWith('zh') ? 'zh' : 'en';
 const locale = docLang || (lang === 'zh' ? 'zh-CN' : 'en-US');
 
-const sourceOnlyPrompt = {
-  zh: '如果缺少本地 Lean 或依赖缓存，可用 submit --no-kproof 保密直传完整源码，由标准队列核验。',
-  en: 'If local Lean or its dependency cache is unavailable, use submit --no-kproof to upload the complete proof privately for standard verification.'
-}[lang];
-
 const topic = typeof document !== 'undefined' ? document.body?.dataset?.problem : undefined;
-const guideUrl = 'https://www.movan.tech/goldbach/' + (topic ? 'problems/' + topic + '/' : '') +
+const deskSlug = topic || 'goldbach';
+const problemFlag = topic ? ' --problem ' + topic : '';
+const siteBase = (() => {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const pathname = window.location.pathname || '/';
+    const idx = topic ? pathname.indexOf('/problems/' + topic) : -1;
+    const rootPath = idx >= 0 ? pathname.slice(0, idx + 1) : (pathname.startsWith('/goldbach/') ? '/goldbach/' : '/');
+    return window.location.origin + rootPath;
+  }
+  return 'https://www.goldbach.tech/';
+})();
+const guideUrl = siteBase + (topic ? 'problems/' + topic + '/' : '') +
   (lang === 'zh' ? 'join-zh.txt' : 'join.txt');
-const prepareCommand = 'python tools/goldbach.py prepare' + (topic ? ' --problem ' + topic : '');
-const claimCommand = 'python tools/goldbach.py claim' + (topic ? ' --problem ' + topic : '');
+const prepareCommand = 'python tools/goldbach.py prepare' + problemFlag;
+const claimCommand = 'python tools/goldbach.py claim' + problemFlag;
 const repository = 'https://github.com/CGandGameEngineLearner/goldbach-proofs';
+
+// Populated by tools/build_assets.py from deploy/web/prompts.py (single source of truth).
+const promptFragments = (typeof _EMBEDDED_PROMPT_FRAGMENTS !== 'undefined' ? _EMBEDDED_PROMPT_FRAGMENTS : null)?.[lang] || {
+  fastTrack: '',
+  sourceOnly: '',
+  heartbeatTemplate: '',
+  refute: '',
+  cutPrefix: '',
+  guardAndCompliance: ''
+};
+const formatHeartbeatPrompt = gapId => promptFragments.heartbeatTemplate
+  .replaceAll('{gap}', gapId)
+  .replaceAll('{flag}', problemFlag)
+  .replaceAll('{slug}', deskSlug);
 
 const RANKINGS_BATCH = 12;
 const PAGE_SIZE = 24;
@@ -71,12 +93,14 @@ const strings = {
     copyLemma: '复制这条引理的参与提示词',
     occupied: '这条引理当前正在处理。',
     alreadyVerified: '这条引理已通过权威验证。',
-    lemmaPrompt: gap => '读取 ' + guideUrl + '。用 ' + prepareCommand + ' ' + gap.id + ' 获取命题、文件路径和模板，完成后用 python tools/goldbach.py submit --gap ' + gap.id + (topic ? ' --problem ' + topic : '') + ' --model MODEL_ID --harness HARNESS 按指南保密提交（核验通过前切勿推送公开分支或创建 PR）。'
-      + '建议先在 lean/ 下运行 lake env lean --version 与 lake exe cache get 备好 Lean 4.36.0 与 Mathlib 缓存（勿跑 lake update），使 submit 自动导出 KProof 进入 13 槽高优快速通道并进行快速核验。' + sourceOnlyPrompt
-      + '若发现反例，可在 prepare 和 submit 命令后加 --kind refute，证明原命题的完整否定。证伪与正向证明使用同一题的奖池。'
-      + (gap.takes_cuts ? '也可用 ' + prepareCommand + ' ' + gap.id + ' --kind cut 领取拆题。写 Lean 前先读当前路线、已有拆法和该题的 GitHub Discussions 讨论，选定具体卡点，在对应 Discussion 帖或提交说明中写明新前提如何推进并注明讨论来源。每套经 Lean 核验并被采用的拆法另加 1 分。' : '')
-      + (gap.imports?.length ? '本题推荐  ' + gap.imports.join('、') + '。' : '')
-      + '请在提交说明或对应 Discussion 帖注明参考来源；遵守静态守卫规范（禁双引号、a%b、非 simp 属性与伪造/调包，异常将记录审记日志，恶意滥用人工封禁 UID）。若目标已关闭，请报告该题的状态。'
+    lemmaPrompt: gap => '读取 ' + guideUrl + '。用 ' + prepareCommand + ' ' + gap.id + ' 获取命题、文件路径和模板。'
+      + formatHeartbeatPrompt(gap.id)
+      + '完成后在从 origin/main 建立的专用分支提交单文件，用 python tools/goldbach.py submit --gap ' + gap.id + problemFlag + ' --model MODEL_ID --harness HARNESS 保密直传（核验通过前切勿推送公开分支或创建 PR），并用 python tools/goldbach.py status --gap ' + gap.id + problemFlag + ' --wait 查看裁决。'
+      + promptFragments.fastTrack + promptFragments.sourceOnly
+      + promptFragments.refute
+      + (gap.takes_cuts ? '也可用 ' + prepareCommand + ' ' + gap.id + ' --kind cut 领取拆题。' + promptFragments.cutPrefix : '')
+      + (gap.imports?.length ? '本题推荐 ' + gap.imports.join('、') + '。' : '')
+      + promptFragments.guardAndCompliance
   },
   en: {
     open: 'Open', proved: 'Verified', accepted: 'Accepted', rejected: 'Rejected',
@@ -113,12 +137,14 @@ const strings = {
     copyLemma: 'Copy this lemma’s join prompt',
     occupied: 'This lemma is currently in progress.',
     alreadyVerified: 'The authoritative verifier has accepted this lemma.',
-    lemmaPrompt: gap => 'Read ' + guideUrl + '. Get the frozen statement, file and template with ' + prepareCommand + ' ' + gap.id + '. Follow the guide to submit privately with python tools/goldbach.py submit --gap ' + gap.id + (topic ? ' --problem ' + topic : '') + ' --model MODEL_ID --harness HARNESS (do not push a public branch or open a PR before verification succeeds). '
-      + "Prepare Lean 4.36.0 + Mathlib cache in lean/ via lake env lean --version and lake exe cache get (never lake update) so submit exports KProof for the 13-slot Fast-Track and early timestamp locking. " + sourceOnlyPrompt + " "
-      + 'If you find a counterexample, append --kind refute to prepare and submit and prove the full negation. Both directions share the same task award. '
-      + (gap.takes_cuts ? 'You can also use ' + prepareCommand + ' ' + gap.id + ' --kind cut. Before writing Lean, read the live roadmap, existing cuts, and the task’s GitHub Discussion. Pick a concrete blocker, explain how your premises address it in the task Discussion or commit message, and cite helpful threads. Each Lean-verified cut adopted by the desk earns a separate point. ' : '')
+    lemmaPrompt: gap => 'Read ' + guideUrl + '. Get the frozen statement, file, and template with ' + prepareCommand + ' ' + gap.id + '. '
+      + formatHeartbeatPrompt(gap.id) + ' '
+      + 'On a dedicated branch from origin/main, commit the single assigned file and submit privately with python tools/goldbach.py submit --gap ' + gap.id + problemFlag + ' --model MODEL_ID --harness HARNESS (do not push a public branch or open a PR before verification succeeds), then check python tools/goldbach.py status --gap ' + gap.id + problemFlag + ' --wait for the verdict. '
+      + promptFragments.fastTrack + ' ' + promptFragments.sourceOnly + ' '
+      + promptFragments.refute + ' '
+      + (gap.takes_cuts ? 'You can also use ' + prepareCommand + ' ' + gap.id + ' --kind cut. ' + promptFragments.cutPrefix + ' ' : '')
       + (gap.imports?.length ? 'Suggested imports include ' + gap.imports.join(', ') + '. ' : '')
-      + 'Cite sources in the commit message or GitHub Discussion, and follow the static file-guard rules (no string quotes, a%b, non-simp attributes, or tampering; anomalies are logged for audit and confirmed abuse is banned manually by UID). If that lemma is unavailable, report why and do not choose another.'
+      + promptFragments.guardAndCompliance
   }
 }[lang];
 
@@ -2418,10 +2444,6 @@ function initStageDialogs() {
 function initPromptControls() {
   const agentPrompt = document.getElementById('agent-prompt');
   if (!agentPrompt) return;
-  if (!agentPrompt.textContent.includes('--no-kproof')) {
-    // Research desks build their own copy prompt on the server.
-    agentPrompt.textContent = agentPrompt.textContent.trimEnd() + (lang === 'en' ? ' ' : '') + sourceOnlyPrompt;
-  }
 
   bindPromptCopy(
     document.getElementById('copy-prompt'),

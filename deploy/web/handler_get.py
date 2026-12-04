@@ -372,13 +372,13 @@ class GetRoutesMixin:
         app = self.APP
         if path in QR_CODES:
             content = qr_asset(path)
+        elif path in {"/join.txt", "/join-zh.txt"}:
+            content = problem_join_txt(app, slug, path)
         else:
             asset = app.ROOT / path[1:]
             if not asset.is_file():
                 return self.reply(404, b"{}")
             content = asset.read_bytes()
-            if slug != "goldbach" and path in {"/join.txt", "/join-zh.txt"}:
-                content = problem_join_txt(app, slug, path, asset)
         mime = app.ASSETS[path]
         static = mime != "text/plain"
         compressible = static and mime in {"text/css", "text/javascript", "image/svg+xml"}

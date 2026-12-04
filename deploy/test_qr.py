@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # The invite URLs the site serves, with the size each one encodes to and the style it uses.
 PAYLOADS = {
-    "https://c.weixin.com/g/uZTX87FzSZoKgQN3": (37, "wechat"),
+    "https://c.weixin.com/g/v88SZjDnSRSmGzZp": (37, "wechat"),
     "https://qm.qq.com/q/eAQDwyyGmQ": (33, "qq"),
     ("https://www.feishu.cn/share/base/form/shrcnkmRyY5uniJ1D4VF3YU5wmc"
      "?share_link_type=qrcode&ccm_open_type=form_qrcode"): (57, "plain"),

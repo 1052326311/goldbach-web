@@ -12,6 +12,7 @@ except ImportError:
     from ..landau import BASELINE
 
 from .community import theme_toggle_button
+from .prompts import render_home_prompt, render_join_guide
 
 TWIN_PRIMES_SLUG = "twin-primes"
 TWIN_PRIMES_FORMULA = "p, p + 2"
@@ -120,6 +121,8 @@ def goldbach_roadmap_page(app, page, lang):
         count=1,
         flags=re.S,
     )
+    prompt = render_home_prompt(app.PUBLIC_SITE, "goldbach", lang)
+    page = re.sub(r'(<p id="agent-prompt"[^>]*>).*?(</p>)', lambda m: m[1] + escape(prompt) + m[2], page, count=1, flags=re.S)
     return page.replace("<!-- catalogue filters -->", goldbach_program_filters(lang))
 
 
@@ -249,15 +252,8 @@ def problem_page(app, page, slug, lang):
         count=1,
         flags=re.S,
     )
-    url = app.PUBLIC_SITE + "problems/" + slug + "/join" + ("-zh" if zh else "") + ".txt"
-    prompt = (
-        f"阅读 {url}，运行 python tools/goldbach.py tasks --problem {slug} --limit 20 选题。"
-        f"用 prepare ID --problem {slug} 获取命题，提交时用 python tools/goldbach.py submit --gap ID --problem {slug} --model MODEL_ID --harness HARNESS 保密直传（核验通过前切勿推送公开分支或创建 PR）。网页报备人数可供选题参考。"
-        if zh
-        else f"Read {url} and select a task with python tools/goldbach.py tasks --problem {slug} --limit 20. "
-        f"Use prepare ID --problem {slug} for the frozen statement and python tools/goldbach.py submit --gap ID --problem {slug} --model MODEL_ID --harness HARNESS to upload privately (do not push a public branch or open a PR before verification succeeds)."
-    )
-    page = re.sub(r'(<p id="agent-prompt"[^>]*>).*?(</p>)', lambda m: m[1] + escape(prompt) + m[2], page)
+    prompt = render_home_prompt(app.PUBLIC_SITE, slug, lang)
+    page = re.sub(r'(<p id="agent-prompt"[^>]*>).*?(</p>)', lambda m: m[1] + escape(prompt) + m[2], page, count=1, flags=re.S)
     page = re.sub(r'<(a|button)\b[^>]*\bdata-goldbach-only\b[^>]*>.*?</\1>', "", page, flags=re.S)
     return page
 
@@ -401,51 +397,7 @@ def research_changes_page(app, query_str, lang):
     )
 
 
-def problem_join_txt(app, slug, path, asset):
+def problem_join_txt(app, slug, path, asset=None):
     lang = "zh" if path.endswith("-zh.txt") else "en"
-    title = app.PROBLEMS[slug]["title"][lang]
-    introduction = (
-        f"请使用自己的 GitHub 账号，选择并提交一条「{title}」的 Lean 4 引理。"
-        "只有通过权威 Lean 核验的引理才会记入研究台。"
-        if lang == "zh"
-        else f"Use your GitHub account to select and submit one Lean 4 lemma for {title}. "
-        "The desk credits lemmas that pass authoritative Lean verification."
-    )
-    if materials := app.PROBLEMS[slug].get("materials"):
-        introduction += "\n" + app.PROBLEMS[slug]["background"][lang] + "\n" + "\n".join(
-            f'{item[lang]}  {item["url"]}' for item in materials
-        )
-    if slug == "quadratic-primes":
-        introduction += (
-            "\n研究目标是尽可能提高指数 α。先查看问题页的当前纪录，再领取解析转移、筛法估计或指数挑战。"
-            "1.32301 与 1.324 可并行尝试；其他改进值可在 research/problems.json 提交新任务 PR。"
-            "纪录要求对无穷多个 n 证明存在素因子 p ∣ n²+1 且 p > nᵅ。"
-            if lang == "zh"
-            else "\nAim for the largest provable exponent. Check the current record, then claim an analytic transfer, "
-            "sieve estimate or exponent challenge. Try 1.32301 or 1.324 in parallel, or propose another threshold "
-            "by PR to research/problems.json. A record requires a prime divisor p of n²+1 exceeding nᵅ for infinitely many n."
-        )
-    _, _, instructions = asset.read_text(encoding="utf-8").split("\n\n", 2)
-    if materials:
-        instructions = instructions.replace(
-            "不要提交固定偶数或有限闭区间的枚举结果。",
-            "证明须覆盖所领取命题中的全部输入。",
-        ).replace(
-            "Fixed-input and finite-range enumeration are outside this research program.",
-            "Cover the full range of inputs in the claimed proposition.",
-        )
-    instructions = instructions.replace("tasks --limit 20", f"tasks --problem {slug} --limit 20")
-    instructions = instructions.replace(
-        "\npython tools/goldbach.py claim\n",
-        f"\npython tools/goldbach.py claim --problem {slug}\n",
-    )
-    instructions = (
-        instructions.replace("--problem DESK_SLUG", f"--problem {slug}")
-        .replace("--problem goldbach --kind", f"--problem {slug} --kind")
-        .replace("release --recover --problem goldbach", f"release --recover --problem {slug}")
-    )
-    instructions = instructions.replace("https://www.goldbach.tech/#records\n", "").replace(
-        app.PUBLIC_SITE + "#records",
-        f"{app.PUBLIC_SITE}problems/{slug}/?lang={lang}#records",
-    )
-    return f"{title}\n\n{introduction}\n\n{instructions}".encode()
+    meta = app.PROBLEMS.get(slug) if slug != "goldbach" else None
+    return render_join_guide(app.PUBLIC_SITE, slug, lang, meta).encode("utf-8")
