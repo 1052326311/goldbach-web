@@ -19,8 +19,31 @@
 4. Stop & disable legacy `goldbach-site-release.timer` and stop (do NOT delete) legacy `goldbach-web.service` so it remains cold-standby and does not compete for SQLite WAL locks.
 5. Update Nginx `proxy_pass` from `https://127.0.0.1:8443` to `http://unix:/opt/goldbach-web-compose/active.sock:` and widen the cached logo regex to `^/sponsors/logo/[1-9][0-9]{0,15}(?:-[0-9]{1,16})?\.png$`, then run `sudo nginx -t && sudo systemctl reload nginx`.
 
-## Emergency Rollback (<10s back to legacy OR 0.1s between blue/green slots)
-- **Dual-slot 0.1s rollback (auto-select opposite slot + health-gate before switching)**:
+## Live Automated Release & Dual-Slot Operations (Post-Cutover)
+- **CI-gated automatic release (`goldbach-prod-release.timer`, every 2 minutes)**:
+  - Polls `Goldbach-Proofs/goldbach-web` `main` via `git ls-remote` (zero REST API quota when unchanged).
+  - When a new commit lands on `main`, verifies GitHub Actions `web/checks` passed on that exact SHA, extracts the tarball into `/opt/goldbach-web-compose/releases/<sha>`, and promotes atomically via `/usr/local/sbin/goldbach-prod-slot.sh deploy <sha>`.
+  - Writes release receipts to `/opt/goldbach-web-compose/receipt/prod-release-status.json` and retains the latest 5 releases.
+- **Catalogue & proof-base hot-reload**:
+  - `goldbach-catalogue.timer` (`/opt/goldbach-web/publish_catalogue.py`) detects Compose mode and triggers `goldbach-compose-data.service` instead of restarting legacy `goldbach-web.service`; the active container hot-reloads `/content/current` automatically on the next request.
+- **Operator commands**:
+  ```bash
+  # Inspect active slot, SHA, and /health
+  sudo /usr/local/sbin/goldbach-prod-slot.sh status
+
+  # Zero-downtime rollback to previous slot/SHA (automatically sets hold_sha so the timer will not re-promote it)
+  sudo /usr/local/sbin/goldbach-prod-slot.sh rollback
+
+  # Resume auto-release after a rollback or failed SHA
+  sudo /usr/local/sbin/goldbach-prod-release.py --resume
+  ```
+
+## Emergency Rollback (<10s back to legacy OR atomic blue/green switch)
+- **Preferred dual-slot rollback (health-gated + `hold_sha` protection)**:
+  ```bash
+  sudo /usr/local/sbin/goldbach-prod-slot.sh rollback
+  ```
+- **Manual symlink rollback when standby slot is already warm**:
   ```bash
   CUR=$(readlink /opt/goldbach-web-compose/active.sock)
   TARGET=$([ "$CUR" = "blue/site.sock" ] && echo green || echo blue)
@@ -32,7 +55,5 @@
   > If the standby slot fails `/health` (or is stale/stopped), do **not** flip `active.sock`; execute the `<10s` legacy fallback below immediately.
 - **Full fallback to legacy `goldbach-web.service` (<10s)**:
   ```bash
-  sudo systemctl start goldbach-web.service
-  sudo cp -a /var/backups/goldbach.tech.pre-compose.bak /etc/nginx/sites-enabled/goldbach.tech
-  sudo nginx -t && sudo systemctl reload nginx
+  sudo /usr/local/sbin/goldbach-rollback-legacy.sh
   ```
