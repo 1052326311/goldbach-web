@@ -1,3 +1,45 @@
+"""CLI argument parser and subcommand dispatch entrypoint."""
+
+import argparse
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import urllib.error
+from pathlib import Path
+
+from .config import (
+    GAP_ID,
+    HARNESS_NAMES,
+    LEASE_TOKEN,
+    RELEASE_REASONS,
+    authenticated_login,
+    command,
+    load_lease,
+    normalize_identifier,
+    pending_claim_path,
+)
+from .http_auth import desk, ensure_contributor_pass, release_quietly
+from .models import fetch_models, lint_model_id, print_models
+from .catalogue import catalogue_status, list_tasks
+from .review import parse_review_target, read_reviews, review
+from .submissions import (
+    claim,
+    open_pr,
+    show_status,
+    submit,
+    submit_private,
+)
+from .recovery import (
+    recover_lease,
+    release_checkout_lease,
+    run_workbench,
+    workbench_request,
+)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
@@ -230,4 +272,3 @@ if __name__ == "__main__":
             stderr = error.stderr.decode("utf-8", "replace") if isinstance(error.stderr, bytes) else error.stderr
             sys.stderr.write(stderr)
         raise SystemExit(f"{error.cmd[0]} failed with exit status {error.returncode}.") from None
-

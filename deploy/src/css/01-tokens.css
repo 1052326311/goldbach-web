@@ -125,6 +125,12 @@
   --gold-ring: 0 0 0 1px var(--desk-gold), 0 0 0 4px rgba(227, 197, 128, .18);
   --line-strong: #c9c6b6;
   --masthead-h: 3.9rem;
+
+  /* Fluid layout & rhythm tokens (consolidated from fluid layout & disclosure layers). */
+  --gutter: clamp(.875rem, 2.4vw, 3.5rem);
+  --col-gap: clamp(1rem, 1.6vw, 2.5rem);
+  --rhythm: clamp(2.5rem, 3.6vw, 4.5rem);
+  interpolate-size: allow-keywords;
 }
 
 * { box-sizing: border-box; }
@@ -143,4 +149,3 @@ button { cursor: pointer; }
 :focus-visible { outline: 3px solid #ba542d; outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 button, a, input, select { -webkit-tap-highlight-color: transparent; }
-

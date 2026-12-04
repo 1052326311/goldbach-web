@@ -1,0 +1,131 @@
+"""Desk catalogue status polling, task listing, candidate matching, and Lean proof templates."""
+
+import hashlib
+import json
+import re
+import subprocess
+import urllib.request
+from pathlib import Path
+
+from .config import (
+    GAP_ID,
+    SITE,
+    command,
+    save,
+)
+from .http_auth import NoRedirect, load_public_json, manifest_digest
+
+
+def catalogue_status(problem, cache_dir):
+    prefix = "" if problem == "goldbach" else "/problems/" + problem
+    url = f"{SITE}{prefix}/api/catalogue-status?view=compact"
+    cache = cache_dir / (problem + ".json")
+    try:
+        manifest = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = None
+    if isinstance(manifest, list):
+        url += "&known_manifest=" + manifest_digest(manifest)
+    data = load_public_json(urllib.request.build_opener(NoRedirect()), url)
+    if "manifest" in data:
+        manifest = data["manifest"]
+    if not isinstance(manifest, list) or manifest_digest(manifest) != data["manifest_sha256"]:
+        raise ValueError("Catalogue manifest does not match the returned status")
+    if "manifest" in data:
+        try:
+            cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            save(cache, manifest)
+        except OSError:
+            pass  # A read-only cache still permits a complete response.
+    proved = set(data["proved"])
+    return {"catalogue_revision": data["catalogue_revision"], "desk": data["desk"],
+            "gaps": [{"id": ident, "generated": generated, "statement_sha256": digest, "proved": i in proved}
+                     for i, (ident, generated, digest) in enumerate(manifest)]}
+
+
+def list_tasks(problem, limit):
+    prefix = "" if problem == "goldbach" else "/problems/" + problem
+    opener = urllib.request.build_opener(NoRedirect())
+
+    tasks = []
+    while len(tasks) < limit:
+        path = f"/api/tasks?limit={min(100, limit - len(tasks))}"
+        if tasks:
+            path += f"&offset={len(tasks)}"
+        payload = load_public_json(opener, SITE + prefix + path)
+        tasks.extend(payload["tasks"])
+        if not payload["tasks"] or len(tasks) >= payload["available"]:
+            break
+    return {**payload, "tasks": tasks}
+
+
+def matching_task(gap, expected, kind, problem):
+    ident, statement, module = (gap.get(key, "") for key in ("id", "statement", "module"))
+    if not GAP_ID.fullmatch(ident) or not statement or not isinstance(module, str):
+        return False
+    if expected:
+        if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
+            return False
+        ordinary_module = expected["module"]
+    else:
+        key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
+        if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
+                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
+                for name in gap.get("imports", [])):
+            return False
+        ordinary_module = "Conjectures.Cuts.Task" + key
+    if kind == "prove":
+        if module != ordinary_module or (expected and gap.get("file") != expected.get("file")):
+            return False
+    elif not re.fullmatch(r"Conjectures\.Cuts\." + kind.title() + r"[0-9a-f]{24}", module):
+        return False
+    return gap.get("file") == "lean/" + module.replace(".", "/") + ".lean"
+
+
+def template_text(gap, kind):
+    """The stub `claim` writes for kinds that need a hand-written file."""
+    imports = ["Mathlib", *gap.get("imports", [])]
+    header = "".join(f"import {name}\n" for name in imports)
+    statement = "(" + gap["statement"] + ")"
+    binders = ""
+    if kind == "cut":
+        header += "\n-- Replace both sample premises with independent closed propositions.\n"
+        header += "-- Optional bilingual descriptions, one pair per premise:\n"
+        header += "-- For example, use child 1 zh: and child 1 en: in separate line comments.\n"
+        binders = " (h₁ : True) (h₂ : True)"
+    elif kind == "refute":
+        statement = "¬ " + statement
+    return f"{header}\ntheorem {gap['module']}{binders} : {statement} := by\n  sorry\n"
+
+
+def write_template(gap, kind):
+    file = Path(gap["file"])
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("x", encoding="utf-8") as stream:
+        stream.write(template_text(gap, kind))
+
+
+def remove_released_stub(gap, kind):
+    """Drop the pristine stub `claim` generated when its lease is released.
+
+    A released claim leaves `lean/.../Task<hex>.lean` untracked, and the next
+    `claim` then refuses to run on a dirty worktree with no clue why. Only the
+    untouched stub is removed: a tracked file, or any local edit, stays.
+    """
+    file = Path(gap["file"])
+    try:
+        if not file.is_file():
+            return False
+        status = command("git", "status", "--porcelain", "--untracked-files=all", "--", str(file))
+        if not status.startswith("??"):
+            return False
+        if file.read_text(encoding="utf-8") != template_text(gap, kind):
+            return False
+        file.unlink()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    try:
+        file.parent.rmdir()  # only succeeds when the claim created the directory
+    except OSError:
+        pass
+    return True

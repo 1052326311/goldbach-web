@@ -110,7 +110,6 @@ dialog[open]::backdrop { background: rgb(20 36 30 / .6); }
 html:has(dialog[open]) { overflow: hidden; }
 
 /* Disclosures. */
-:root { interpolate-size: allow-keywords; }
 :is(.join-instructions, .participation-guide, .ranking-prompt-details, .desk-disclosure, .goldbach-tracks details)::details-content {
   block-size: 0;
   overflow: clip;
@@ -332,4 +331,3 @@ html:has(dialog[open]) .to-top { opacity: 0; pointer-events: none; }
 .stage-news-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1rem; margin-top: 1.25rem; }
 .stage-news::backdrop { background: rgb(18 37 31 / 48%); }
 #stage-results-news { scroll-margin-top: 6rem; }
-

@@ -1,103 +1,22 @@
-#!/usr/bin/env python3
-"""Claim a Goldbach lemma and register its proof PR from a dedicated checkout."""
+"""Model ID linting, offline catalog loading, and desk model catalog lookup."""
 
-import argparse
 import gzip
-import hashlib
 import json
-import os
-import re
-import secrets
-import shutil
-import struct
-import subprocess
 import sys
-import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
-HARNESS_NAMES = (
-    'codex',
-    'claude-code',
-    'cursor',
-    'gemini-cli',
-    'opencode',
-    'kimi-code',
-    'minimax-code',
-    'zcode',
-    'qwen-code',
-    'qoder',
-    'qoder-cn',
-    'lingma',
-    'trae',
-    'codebuddy',
-    'comate',
-    'codegeex',
-    'iflycode',
-    'github-copilot',
-    'github-copilot-cli',
-    'windsurf',
-    'cline',
-    'roo-code',
-    'kilo-code',
-    'continue',
-    'aider',
-    'goose',
-    'openhands',
-    'kiro',
-    'amazon-q',
-    'augment-code',
-    'auggie',
-    'devin',
-    'devin-desktop',
-    'jetbrains-ai',
-    'jetbrains-air',
-    'junie',
-    'zed',
-    'warp',
-    'tabnine',
-    'replit-agent',
-    'factory-droid',
-    'mistral-vibe',
-    'pi',
-    'antigravity',
-    'hermes-agent',
-    'swe-agent',
-    'mini-swe-agent',
-    'open-interpreter',
-    'other',
-    'unknown',
+from .config import (
+    CHANNEL_SUFFIX,
+    EFFORT_SUFFIX,
+    GATEWAY_PREFIXES,
+    HARNESS_NAMES,
+    SITE,
+    UUID_PREFIX,
+    cli_repo_root,
 )
-
-REPO = "CGandGameEngineLearner/goldbach-proofs"
-SITE = "https://www.movan.tech/goldbach"
-GAP_ID = re.compile(r"L-[a-z0-9]+(?:-[a-z0-9]+)*")
-LEASE_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}", re.ASCII)
-RELEASE_REASONS = frozenset({
-    "abandoned", "does_not_elaborate", "exhausted", "hypothesis_too_weak",
-    "missing_lemma", "not_a_fit", "other", "out_of_time", "statement_seems_false", "superseded",
-})
-AGENT_REVIEW_TAG = re.compile(r"^\[agent-review(?:\|[^\]\r\n]+)?\](?:\s+|$)")
-UUID_PREFIX = re.compile(
-    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})/"
-)
-CHANNEL_SUFFIX = re.compile(
-    r":(?:free|beta|extended|thinking|nitro|floor|online|exacto)$"
-)
-EFFORT_SUFFIX = re.compile(r"(?:[ _-])(?:low|medium|high|xhigh)$")
-GATEWAY_PREFIXES = frozenset({
-    "openrouter", "aws", "amazon-bedrock", "bedrock", "vertex", "vertex-ai", "vertex_ai",
-    "gcp", "azure", "azure-openai", "together", "togetherai", "together-ai",
-    "fireworks", "fireworks-ai", "siliconflow", "siliconcloud", "volcengine", "volces",
-    "ark", "bailian", "dashscope", "aliyun", "litellm", "ollama", "vllm", "sglang",
-    "lmstudio", "deepinfra", "novita", "groq", "cerebras", "sambanova", "chutes",
-    "parasail", "nebius", "hyperbolic", "cloudflare", "workers-ai", "replicate",
-    "lepton", "baseten", "modal", "anyscale", "github", "github-models", "copilot",
-    "poe", "api", "proxy", "gateway", "relay", "oneapi", "newapi",
-})
+from .http_auth import NoRedirect
 
 
 def _clean_model_suggestion(normalized):
@@ -161,7 +80,7 @@ def lint_model_id(value):
 
 def local_model_catalog(query="", provider="", offset=0, limit=30):
     """Load the bundled canonical model catalog from deploy/desk.py when offline."""
-    root = Path(__file__).resolve().parents[1]
+    root = cli_repo_root()
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
     from deploy.desk import model_catalog_payload
@@ -229,5 +148,3 @@ def print_models(payload, *, as_json=False, providers_only=False):
         total = payload.get("models_total", len(catalog))
         print(f"Showing page offset={payload.get('offset', 0)} (catalog total={total}); narrow with --search <keyword> / --provider <name> or pass --offset {next_offset}.")
     print("Tip: pass --model <id> without proxy/UUID prefixes, :free tags, harness names, or reasoning effort.")
-
-

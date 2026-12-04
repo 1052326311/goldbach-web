@@ -169,15 +169,45 @@ class WebModulesTests(unittest.TestCase):
 
     def test_desk_decomposition_and_asset_bundles(self):
         import desk as desk_mod
-        from web.desk import leases, models, moderation, protocol, schema, scoring, verdicts
+        from web.desk import (
+            auth_recover,
+            claim,
+            models,
+            moderation,
+            protocol,
+            schema,
+            scoring,
+            submissions,
+            verdicts,
+        )
         import importlib.util
 
         desk_lines = (ROOT / "deploy/desk.py").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(desk_lines), 300, f"deploy/desk.py grew to {len(desk_lines)} lines")
-        for mod in (leases, models, moderation, protocol, schema, scoring, verdicts):
+        self.assertFalse((ROOT / "deploy/web/desk/leases.py").exists(), "legacy leases.py should stay split")
+        for mod in (auth_recover, claim, models, moderation, protocol, schema, scoring, submissions, verdicts):
             self.assertIsNotNone(mod)
-        for mixin in (moderation.ModerationMixin, leases.LeasesMixin, verdicts.VerdictsMixin, scoring.ScoringMixin):
+        for mixin in (
+            moderation.ModerationMixin,
+            auth_recover.AuthRecoverMixin,
+            claim.ClaimMixin,
+            submissions.SubmissionsMixin,
+            verdicts.VerdictsMixin,
+            scoring.ScoringMixin,
+        ):
             self.assertTrue(issubclass(desk_mod.Desk, mixin))
+        for fname, limit in (
+            ("auth_recover.py", 350),
+            ("claim.py", 400),
+            ("submissions.py", 400),
+            ("moderation.py", 300),
+            ("protocol.py", 200),
+            ("schema.py", 250),
+            ("scoring.py", 400),
+            ("verdicts.py", 520),
+        ):
+            nlines = len((ROOT / "deploy/web/desk" / fname).read_text(encoding="utf-8").splitlines())
+            self.assertLessEqual(nlines, limit, f"deploy/web/desk/{fname} grew to {nlines} lines")
 
         # Verify sync_models.py points to the extracted models catalog with intact markers.
         models_text = (ROOT / "deploy/web/desk/models.py").read_text(encoding="utf-8")
@@ -186,14 +216,74 @@ class WebModulesTests(unittest.TestCase):
         sync_text = (ROOT / "tools/sync_models.py").read_text(encoding="utf-8")
         self.assertIn('"web" / "desk" / "models.py"', sync_text)
 
-        # Verify assembled site.js, site.css, and standalone tools/goldbach.py match modular sources byte-for-byte.
+        # Verify assembled site.js, site.css, and standalone tools/goldbach.py match modular sources.
         spec = importlib.util.spec_from_file_location("build_assets", ROOT / "tools/build_assets.py")
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         self.assertEqual(builder.main(["--check"]), 0)
-        for rel_src, pattern, _ in builder.BUNDLES:
-            parts = sorted((ROOT / rel_src).glob(pattern))
-            self.assertGreaterEqual(len(parts), 7)
-            for part in parts:
+        for rel_src, module_names, _, _ in builder.BUNDLES:
+            self.assertGreaterEqual(len(module_names), 9)
+            for mod_name in module_names:
+                part = ROOT / rel_src / mod_name
+                self.assertTrue(part.is_file(), f"Missing modular source {part}")
                 nlines = len(part.read_text(encoding="utf-8").splitlines())
-                self.assertLessEqual(nlines, 550, f"Modular source {part.name} grew to {nlines} lines")
+                self.assertLessEqual(nlines, 500, f"Modular source {part.name} grew to {nlines} lines")
+
+    def test_cli_package_direct_imports_and_unit_behavior(self):
+        import sys as _sys
+        if str(ROOT) not in _sys.path:
+            _sys.path.insert(0, str(ROOT))
+        from tools.cli import (
+            catalogue,
+            config,
+            entrypoint,
+            http_auth,
+            lean_guard,
+            models,
+            recovery,
+            review,
+            submissions,
+        )
+
+        for mod in (config, http_auth, models, lean_guard, catalogue, review, submissions, recovery, entrypoint):
+            self.assertIsNotNone(mod)
+
+        errors, warnings, suggestion = models.lint_model_id("claude-opus-4-6")
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+        self.assertEqual(suggestion, "claude-opus-4-6")
+
+        bad_errors, _, _ = models.lint_model_id("openrouter/anthropic/claude-opus-4-6")
+        self.assertTrue(bad_errors)
+
+        catalog = models.local_model_catalog(limit=5)
+        self.assertGreaterEqual(len(catalog.get("providers", [])), 1)
+
+        self.assertEqual(review.parse_review_target("L-goldbach-1"), ("gap", "L-goldbach-1"))
+        self.assertEqual(review.parse_review_target("#42"), ("pr", 42))
+        self.assertEqual(review.normalize_review_body("  clean   proof  "), "clean proof")
+        with self.assertRaises(ValueError):
+            review.normalize_review_body("bad\r\nline")
+
+        digest = http_auth.manifest_digest([{"id": "L-goldbach-1", "statement": "True"}])
+        self.assertEqual(len(digest), 64)
+
+        with tempfile.TemporaryDirectory() as folder:
+            gap = {"statement": "True", "theorem": "foo", "module": "Conjectures.Goldbach.Foo"}
+            with self.assertRaises(SystemExit):
+                lean_guard.local_check_proof(b"theorem foo : True := by sorry\n", gap, Path(folder))
+
+    def test_css_layers_single_light_root_and_tokens(self):
+        import re
+
+        css = (ROOT / "deploy/site.css").read_text(encoding="utf-8")
+        no_comments = re.sub(r"/\*[\s\S]*?\*/", "", css)
+        light_roots = re.findall(r"(?<![A-Za-z0-9_-]):root\s*\{", no_comments)
+        self.assertEqual(len(light_roots), 1, f"Expected 1 consolidated light :root block, found {len(light_roots)}")
+        for required_token in ("--paper:", "--ink:", "--gutter:", "--col-gap:", "--rhythm:", "interpolate-size:"):
+            self.assertIn(required_token, no_comments)
+        # Ensure all JS source files are genuine ES Modules with explicit exports.
+        js_sources = sorted((ROOT / "deploy/src/js").glob("*.mjs"))
+        self.assertEqual(len(js_sources), 13)
+        for js_file in js_sources:
+            self.assertIn("export ", js_file.read_text(encoding="utf-8"), f"{js_file.name} missing ES Module export")

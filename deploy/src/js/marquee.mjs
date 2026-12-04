@@ -1,4 +1,6 @@
-function initSponsorMarquee(grid) {
+// Infinite horizontal sponsor marquee with drag/scroll physics and reduced-motion fallback.
+
+export function initSponsorMarquee(grid) {
   if (!grid) return;
   const originals = Array.from(grid.children).filter(node => node.tagName === 'FIGURE');
   if (originals.length < 4) return;
@@ -296,7 +298,7 @@ function initSponsorMarquee(grid) {
   }
 }
 
-function scheduleSponsorMarquee() {
+export function scheduleSponsorMarquee() {
   const walls = [...document.querySelectorAll('.sponsor-wall')];
   if (!walls.length) return;
   const start = wall => initSponsorMarquee(wall.querySelector('.sponsor-grid'));
@@ -312,140 +314,3 @@ function scheduleSponsorMarquee() {
   }, {rootMargin: '350px 0px'});
   walls.forEach(wall => observer.observe(wall));
 }
-
-for (const img of document.querySelectorAll('.author-avatar img')) {
-  img.addEventListener('error', () => img.remove());
-}
-scheduleSponsorMarquee();
-loadStatus();
-window.setInterval(loadStatus, 120000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && Date.now() - lastOverviewAt >= OVERVIEW_MIN_INTERVAL) {
-    loadStatus();
-  }
-});
-
-// Orientation and hand feel: sticky masthead state, section spy, back-to-top, segment pills, dialogs, keys.
-(() => {
-  const masthead = document.querySelector('.masthead');
-  const rootStyle = document.documentElement.style;
-  if (masthead) {
-    const syncHeight = () => rootStyle.setProperty('--masthead-h', masthead.offsetHeight + 'px');
-    syncHeight();
-    if (typeof ResizeObserver === 'function') new ResizeObserver(syncHeight).observe(masthead);
-  }
-  const groups = () => document.querySelectorAll('.rankings-modes, .research-map-v4 .rm-segments');
-  const placeAll = () => groups().forEach(placePill);
-  document.addEventListener('click', event => {
-    const group = event.target.closest?.('.rankings-modes, .rm-segments');
-    if (group) requestAnimationFrame(() => placePill(group));
-  });
-  let resizeTimer = 0;
-  window.addEventListener('resize', () => {
-    window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(placeAll, 120);
-  });
-  placeAll();
-  document.fonts?.ready.then(placeAll);
-
-  for (const dialog of document.querySelectorAll('dialog')) {
-    dialog.addEventListener('click', event => {
-      if (event.target !== dialog || !event.detail) return;
-      const box = dialog.getBoundingClientRect();
-      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
-    });
-  }
-
-  document.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-    const typing = event.target.closest?.('input, textarea, select, [contenteditable]');
-    if (event.key === '/' && !typing) {
-      const search = document.getElementById('rm-search');
-      if (!search || !search.offsetParent) return;
-      event.preventDefault();
-      search.focus({preventScroll: true});
-      search.scrollIntoView({block: 'center', behavior: motionOK() ? 'smooth' : 'auto'});
-    } else if (event.key === 'Escape') {
-      if (navigation.classList.contains('expanded')) {
-        navigation.classList.remove('expanded');
-        menu.setAttribute('aria-expanded', 'false');
-        menu.focus();
-      } else if (!typing && !document.querySelector('dialog[open]')) {
-        researchMap.clearFocus();
-      }
-    }
-  });
-
-  if (typeof IntersectionObserver !== 'function') return;
-  const marker = height => {
-    const node = document.createElement('div');
-    node.setAttribute('aria-hidden', 'true');
-    node.style.cssText = 'position:absolute;top:0;left:0;width:1px;pointer-events:none;height:' + height;
-    document.body.append(node);
-    return node;
-  };
-  if (masthead) {
-    new IntersectionObserver(([entry]) => masthead.classList.toggle('is-scrolled', !entry.isIntersecting)).observe(marker('8px'));
-  }
-  const toTop = document.querySelector('.to-top');
-  if (toTop) {
-    let farDown = false;
-    let nearEnd = false;
-    const sync = () => toTop.classList.toggle('is-visible', farDown && !nearEnd);
-    new IntersectionObserver(([entry]) => {
-      farDown = !entry.isIntersecting;
-      sync();
-    }).observe(marker('150vh'));
-    const walls = document.querySelectorAll('.sponsor-wall');
-    const end = walls[walls.length - 1] || document.querySelector('.footer');
-    if (end) {
-      new IntersectionObserver(([entry]) => {
-        nearEnd = entry.isIntersecting && window.innerWidth <= 640;
-        sync();
-      }).observe(end);
-    }
-  }
-
-  const spied = [...document.querySelectorAll('#site-nav a[href^="#"]')]
-    .map(link => {
-      const ids = [decodeURIComponent(link.hash.slice(1)), ...(link.dataset.spyExtra || '').split(/\s+/).filter(Boolean)];
-      const sections = ids.map(id => document.getElementById(id)).filter(s => s && s.closest('main'));
-      return [link, sections];
-    })
-    .filter(([, sections]) => sections.length);
-  if (!spied.length) return;
-  const inBand = new Set();
-  const spy = new IntersectionObserver(entries => {
-    for (const entry of entries) entry.isIntersecting ? inBand.add(entry.target) : inBand.delete(entry.target);
-    let current = spied.find(([, sections]) => sections.some(s => inBand.has(s) && location.hash === '#' + s.id))
-      || spied.find(([, sections]) => sections.some(s => inBand.has(s)));
-    if (!current) {
-      const firstTop = Math.min(...spied.flatMap(([, sections]) => sections.map(s => s.getBoundingClientRect().top)));
-      if (firstTop <= window.innerHeight * .4) return;
-    }
-    for (const [link] of spied) {
-      if (current && link === current[0]) link.setAttribute('aria-current', 'location');
-      else link.removeAttribute('aria-current');
-    }
-  }, {rootMargin: '-38% 0px -58% 0px'});
-  for (const [, sections] of spied) {
-    for (const section of sections) spy.observe(section);
-  }
-})();
-
-(() => {
-  const scriptSrc = document.currentScript?.src;
-  if (!scriptSrc) return;
-  const endpoint = new URL('api/track', scriptSrc);
-  document.addEventListener('click', event => {
-    const link = event.target.closest?.('a[data-click-track]');
-    if (!link) return;
-    const key = link.dataset.clickTrack;
-    if (!key) return;
-    fetch(endpoint, {
-      method: 'POST', keepalive: true, cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key })
-    }).catch(() => {});
-  }, true);
-})();

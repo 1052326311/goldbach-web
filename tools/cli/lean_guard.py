@@ -1,5 +1,26 @@
+"""Local Lean proof static guard, KProof export, gzip bundle packing, private upload, and git pre-push hook."""
+
+import gzip
+import json
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from .http_auth import NoRedirect
+
+
 _GUARD_BOUND_L = r"(?<![A-Za-z0-9_])"
+
+
 _GUARD_BOUND_R = r"(?![A-Za-z0-9_])"
+
+
 _GUARD_FORBIDDEN = re.compile("".join([
     r'"|[«»]|simproc|builtin_|native|bv_decide|ofReduce|reduceNat|reduceBool',
     r"|" + _GUARD_BOUND_L + r"(?:Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)" + _GUARD_BOUND_R,
@@ -10,17 +31,37 @@ _GUARD_FORBIDDEN = re.compile("".join([
     r"|`\([a-z]+\||\$\(|%\[|@\[|register_|declare_|lcProof|lcUnreachable|" + _GUARD_BOUND_L + r"infix|" + _GUARD_BOUND_L + r"prefix" + _GUARD_BOUND_R + r"|" + _GUARD_BOUND_L + r"postfix" + _GUARD_BOUND_R,
     r"|set_option|binder_predicate|unif_hint|^\s*add_\w+|unseal|compile_inductive|irreducible_def",
 ]), re.MULTILINE)
+
+
 _GUARD_LIMIT_OPTION = re.compile(
     r"set_option (?:maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])"
 )
+
+
 _GUARD_SIMP_ATTR = re.compile(r"@\[(?:local )?simp\]")
+
+
 _GUARD_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
 _GUARD_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 _GUARD_IMPORT_LINE = re.compile(r"^import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*$")
+
+
 _GUARD_IMPORT_WORD = re.compile(r"(?:^|[^A-Za-z0-9_])import(?:[^A-Za-z0-9_]|$)")
+
+
 _GUARD_THEOREM_LINE = re.compile(r"^\s*(?:@\[(?:local )?simp\] )?(?:(?:private|protected) )?theorem ")
+
+
 _COMMUNITY_MODULE = re.compile(r"^Conjectures\.[A-Z][A-Za-z0-9]*\.[A-Z][A-Za-z0-9]*$")
+
+
 BUNDLE_MAGIC = b"GBDL\x01"
+
+
 MAX_PROOF_BYTES = 2 * 1024 * 1024
 
 
@@ -248,84 +289,3 @@ def install_pre_push_hook(git_dir):
         hook_path.chmod(0o755)
     except OSError:
         pass
-
-
-def record_user_lease(token, *, handle, problem, gap=None, kind="prove"):
-    if not isinstance(token, str) or not LEASE_TOKEN.fullmatch(token):
-        return
-    try:
-        store = user_lease_store_path()
-        store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        entries = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else []
-        if not isinstance(entries, list):
-            entries = []
-        entries = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
-        entries.append({
-            "token": token,
-            "handle": handle.lower(),
-            "problem": problem,
-            "gap": gap,
-            "kind": kind,
-            "updated_at": int(time.time()),
-        })
-        save(store, entries[-256:])
-    except (OSError, ValueError):
-        pass
-
-
-def forget_user_lease(token):
-    try:
-        store = user_lease_store_path()
-        if not store.is_file():
-            return
-        entries = json.loads(store.read_text(encoding="utf-8"))
-        if not isinstance(entries, list):
-            return
-        filtered = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
-        if len(filtered) != len(entries):
-            save(store, filtered)
-    except (OSError, ValueError):
-        pass
-
-
-def release_quietly(token, *, problem="goldbach", reason="abandoned"):
-    try:
-        desk("release", {"reason": reason}, token, problem=problem)
-        forget_user_lease(token)
-        return True
-    except DeskRefusal as refusal:
-        if refusal.reason in {"invalid_lease", "lease_released", "lease_expired", "lease_completed"}:
-            forget_user_lease(token)
-            return False
-        raise
-
-
-def save(path, state):
-    # A private tempfile and atomic replacement protect the lease across retries.
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".goldbach-lease-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(state, stream)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
-def load_lease(path):
-    """Read the lease state, explaining a corrupt file instead of raising JSONDecodeError."""
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        why = f"{type(error).__name__}: {error}"
-    else:
-        if isinstance(state, dict) and {"token", "gap"} <= set(state):
-            return state
-        why = "it is missing the token/gap fields"
-    raise SystemExit(
-        f"The local lease file {path} cannot be used ({why}).\n"
-        "It records the token of an unsubmitted claim, so keep it if you can repair it.\n"
-        "Otherwise delete the file and return the orphaned lease with:\n"
-        "  python tools/goldbach.py release --recover"
-    )
-
-

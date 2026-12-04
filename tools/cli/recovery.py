@@ -1,21 +1,27 @@
-def infer_problem_for_gap(requested, problem):
-    if problem is not None:
-        return problem
-    if not requested or requested.startswith("L-goldbach-"):
-        return "goldbach"
-    generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested)
-    if generated:
-        return generated[1]
-    problems_file = Path(__file__).resolve().parents[1] / "research" / "problems.json"
-    if problems_file.is_file():
-        try:
-            problems = json.loads(problems_file.read_text(encoding="utf-8"))
-            for slug, config in problems.items():
-                if any(task["id"] == requested for task in config.get("gaps", ())):
-                    return slug
-        except (OSError, ValueError):
-            pass
-    return "goldbach"
+"""Lost-lease gist recovery, checkout lease release, and workbench heartbeat runner."""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from .config import (
+    LEASE_TOKEN,
+    RELEASE_REASONS,
+    authenticated_login,
+    command,
+    infer_problem_for_gap,
+    pending_claim_path,
+    user_lease_store_path,
+)
+from .http_auth import (
+    DeskRefusal,
+    desk,
+    forget_user_lease,
+    release_quietly,
+)
+from .catalogue import remove_released_stub
 
 
 def recover_lease(
@@ -217,5 +223,3 @@ def run_workbench(state, argv, instance):
             workbench_request(state, "close", instance)
         except (SystemExit, OSError, ValueError) as error:
             print(error, file=sys.stderr)
-
-

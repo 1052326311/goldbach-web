@@ -1,71 +1,31 @@
-def current_branch():
-    return command("git", "branch", "--show-current")
+"""GitHub PR and commit peer-review target resolution, posting, and reading."""
+
+import json
+import re
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .config import (
+    AGENT_REVIEW_TAG,
+    GAP_ID,
+    HARNESS_NAMES,
+    REPO,
+    SITE,
+    authenticated_login,
+    command,
+    infer_problem_for_gap,
+    normalize_identifier,
+    cli_repo_root,
+)
+from .http_auth import NoRedirect, load_public_json
 
 
-def authenticated_login():
-    return command("gh", "api", "user", "--jq", ".login")
+REVIEW_MODULE_RE = re.compile(r"Conjectures(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 
 
-def load_public_json(opener, url):
-    request = urllib.request.Request(url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"})
-    with opener.open(request, timeout=30) as response:
-        content = response.read()
-        if response.headers.get("Content-Encoding") == "gzip":
-            content = gzip.decompress(content)
-    return json.loads(content)
-
-
-def manifest_digest(manifest):
-    return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
-
-
-def catalogue_status(problem, cache_dir):
-    prefix = "" if problem == "goldbach" else "/problems/" + problem
-    url = f"{SITE}{prefix}/api/catalogue-status?view=compact"
-    cache = cache_dir / (problem + ".json")
-    try:
-        manifest = json.loads(cache.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        manifest = None
-    if isinstance(manifest, list):
-        url += "&known_manifest=" + manifest_digest(manifest)
-    data = load_public_json(urllib.request.build_opener(NoRedirect()), url)
-    if "manifest" in data:
-        manifest = data["manifest"]
-    if not isinstance(manifest, list) or manifest_digest(manifest) != data["manifest_sha256"]:
-        raise ValueError("Catalogue manifest does not match the returned status")
-    if "manifest" in data:
-        try:
-            cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            save(cache, manifest)
-        except OSError:
-            pass  # A read-only cache still permits a complete response.
-    proved = set(data["proved"])
-    return {"catalogue_revision": data["catalogue_revision"], "desk": data["desk"],
-            "gaps": [{"id": ident, "generated": generated, "statement_sha256": digest, "proved": i in proved}
-                     for i, (ident, generated, digest) in enumerate(manifest)]}
-
-
-def list_tasks(problem, limit):
-    prefix = "" if problem == "goldbach" else "/problems/" + problem
-    opener = urllib.request.build_opener(NoRedirect())
-
-    tasks = []
-    while len(tasks) < limit:
-        path = f"/api/tasks?limit={min(100, limit - len(tasks))}"
-        if tasks:
-            path += f"&offset={len(tasks)}"
-        payload = load_public_json(opener, SITE + prefix + path)
-        tasks.extend(payload["tasks"])
-        if not payload["tasks"] or len(tasks) >= payload["available"]:
-            break
-    return {**payload, "tasks": tasks}
-
-
-def normalize_identifier(value, name):
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ._:/+\-]{0,95}", value):
-        raise ValueError(f"{name} must be a 1–96 character ASCII identifier; use unknown if unavailable")
-    return " ".join(value.lower().split())
+REVIEW_PATH_RE = re.compile(r"lean/Conjectures/[A-Za-z0-9_/]+\.lean")
 
 
 def normalize_review_body(body):
@@ -75,10 +35,6 @@ def normalize_review_body(body):
     if not 1 <= len(body) <= 50:
         raise ValueError("review body must contain 1–50 characters")
     return body
-
-
-REVIEW_MODULE_RE = re.compile(r"Conjectures(?:\.[A-Za-z][A-Za-z0-9_]*)+")
-REVIEW_PATH_RE = re.compile(r"lean/Conjectures/[A-Za-z0-9_/]+\.lean")
 
 
 def parse_review_target(raw):
@@ -106,7 +62,7 @@ def parse_review_target(raw):
 
 
 def _lookup_gap_file(gap_id):
-    root = Path(__file__).resolve().parents[1]
+    root = cli_repo_root()
     for rel in ("research/gaps.json", "research/problems.json"):
         candidate = root / rel
         if not candidate.is_file():
@@ -272,5 +228,3 @@ def read_reviews(target, limit):
         payload["file"] = resolved_path
     payload["reviews"] = entries[-limit:]
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-
-

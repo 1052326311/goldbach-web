@@ -373,4 +373,3 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .goldbach-tracks details { padding: .8rem 0; border-top: 1px solid var(--line); }
 .goldbach-tracks summary { cursor: pointer; font-weight: 650; }
 .goldbach-tracks details p { margin-top: .45rem; }
-

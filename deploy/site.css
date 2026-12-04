@@ -1,3 +1,6 @@
+/* Generated from CSS layers in deploy/src/css/ by tools/build_assets.py — do not edit directly. */
+
+/* === deploy/src/css/01-tokens.css === */
 :root {
   color-scheme: light;
   --paper: #f6f4ed;
@@ -125,6 +128,12 @@
   --gold-ring: 0 0 0 1px var(--desk-gold), 0 0 0 4px rgba(227, 197, 128, .18);
   --line-strong: #c9c6b6;
   --masthead-h: 3.9rem;
+
+  /* Fluid layout & rhythm tokens (consolidated from fluid layout & disclosure layers). */
+  --gutter: clamp(.875rem, 2.4vw, 3.5rem);
+  --col-gap: clamp(1rem, 1.6vw, 2.5rem);
+  --rhythm: clamp(2.5rem, 3.6vw, 4.5rem);
+  interpolate-size: allow-keywords;
 }
 
 * { box-sizing: border-box; }
@@ -144,6 +153,7 @@ button { cursor: pointer; }
 h1, h2, h3, p { margin: 0; }
 button, a, input, select { -webkit-tap-highlight-color: transparent; }
 
+/* === deploy/src/css/02-base-layout.css === */
 .shell { margin-inline: auto; }
 .sr-only, .skip:not(:focus) {
   position: absolute;
@@ -380,6 +390,7 @@ button, a, input, select { -webkit-tap-highlight-color: transparent; }
 .empty-state { padding: 1.1rem; color: var(--muted); font-size: .9rem; }
 .empty-state a { margin-inline-start: .42rem; }
 
+/* === deploy/src/css/03-desk-tables.css === */
 .desk-counts { display: flex; margin: 0; border: 1px solid var(--line); background: var(--sheet); }
 .desk-counts > div { display: flex; flex-direction: column-reverse; min-width: 7.8rem; padding: .45rem .88rem; }
 .desk-counts > div + div { border-inline-start: 1px solid var(--line); }
@@ -809,6 +820,8 @@ button, a, input, select { -webkit-tap-highlight-color: transparent; }
 }
 .hero-origin a:hover { color: var(--desk-dark); }
 .hero-activity-link { margin-inline-start: .25rem; font-size: .9rem; color: var(--ink); }
+
+/* === deploy/src/css/04-sponsors-marquee.css === */
 .sponsor-wall { padding-block: .85rem; border-block: 1px solid var(--line); }
 main > .sponsor-wall { width: 100%; margin-top: clamp(1.8rem, 3.5vw, 2.8rem); padding-block: 1.1rem .35rem; border-bottom: 0; }
 /* The sponsor wall follows the participating one; inside main the first wall has no bottom rule. */
@@ -1113,7 +1126,7 @@ main > .sponsor-wall + .sponsor-wall { margin-top: .5rem; padding-top: 1rem; bor
   .roadmap li { padding-inline: .72rem; }
 }
 
-
+/* === deploy/src/css/05-rankings.css === */
 .method-note { padding:1rem 1.2rem; border:1px solid var(--line); border-radius:var(--r-sm); background:#efede6; }
 .method-note h2 { font:500 .85rem var(--sans); }
 .method-note p { font:400 clamp(1.2rem,1.7vw,1.55rem)/1.35 var(--serif); margin:.65rem 0; overflow-wrap: anywhere; }
@@ -1374,6 +1387,7 @@ main > .sponsor-wall + .sponsor-wall { margin-top: .5rem; padding-top: 1rem; bor
   .ranking-result { display: grid; gap: .12rem; text-align: end; }
 }
 
+/* === deploy/src/css/06-proof-desk-theme.css === */
 /* The proof desk */
 .brand { color: var(--ink); font-size: .94rem; font-weight: 650; }
 .wordmark {
@@ -1750,6 +1764,7 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .goldbach-tracks summary { cursor: pointer; font-weight: 650; }
 .goldbach-tracks details p { margin-top: .45rem; }
 
+/* === deploy/src/css/07-community-agents.css === */
 /* Inline presence & natural-flow community integration (replaces floating dock). */
 .presence-widget { color: var(--body); font: 500 .8rem/1.45 var(--sans); }
 .presence-widget summary { cursor: pointer; list-style: none; }
@@ -1951,6 +1966,7 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .map-program-button.route-active { border-color: var(--program-tint, #9cdaa2); }
 .map-program-button.route-active .program-count { font-weight: 700; }
 
+/* === deploy/src/css/08-research-map.css === */
 /* Research map v4; scoped to the map component. */
 .research-map-v4 button,.research-map-v4 input,.research-map-v4 select{font:inherit}
 .research-map-v4 button{cursor:pointer}
@@ -2173,12 +2189,8 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .desk-disclosure { margin-top:1rem; }
 .desk-disclosure > summary { cursor:pointer; font-weight:600; padding:.7rem; }
 
+/* === deploy/src/css/09-fluid-layout.css === */
 /* One frame, growing density: every block shares the same edges; wide screens add columns, not line length. */
-:root {
-  --gutter: clamp(.875rem, 2.4vw, 3.5rem);
-  --col-gap: clamp(1rem, 1.6vw, 2.5rem);
-  --rhythm: clamp(2.5rem, 3.6vw, 4.5rem);
-}
 html { font-size: clamp(16px, calc(10px + .3125vw), 18px); }
 .shell, .news-strip a { width: calc(100% - 2 * var(--gutter)); max-width: none; }
 main > .sponsor-wall { width: 100%; }
@@ -2269,6 +2281,7 @@ main > .sponsor-wall { width: 100%; }
 .research-map-v4 .rm-board.horizontal .level { width: auto; flex: 1 1 240px; min-width: 220px; max-width: 340px; }
 .research-map-v4 .rm-board.horizontal.chain-horizontal { width: 100%; min-width: min(100%, 1050px); }
 
+/* === deploy/src/css/10-responsive.css === */
 @media (min-width: 726px) {
   .sponsor-wall:has(.sponsor-grid) {
     display: grid;
@@ -2643,6 +2656,7 @@ main > .sponsor-wall { width: 100%; }
   .agent-attribution { padding-inline: .75rem; }
 }
 
+/* === deploy/src/css/11-motion-dialogs.css === */
 /* Motion & material layer: paper answers the hand; chalkboards carry the live signal. */
 
 /* Section indicator and reading progress. */
@@ -2755,7 +2769,6 @@ dialog[open]::backdrop { background: rgb(20 36 30 / .6); }
 html:has(dialog[open]) { overflow: hidden; }
 
 /* Disclosures. */
-:root { interpolate-size: allow-keywords; }
 :is(.join-instructions, .participation-guide, .ranking-prompt-details, .desk-disclosure, .goldbach-tracks details)::details-content {
   block-size: 0;
   overflow: clip;
@@ -2978,6 +2991,7 @@ html:has(dialog[open]) .to-top { opacity: 0; pointer-events: none; }
 .stage-news::backdrop { background: rgb(18 37 31 / 48%); }
 #stage-results-news { scroll-margin-top: 6rem; }
 
+/* === deploy/src/css/12-dark-theme.css === */
 /* Day / Night theme toggle and semantic theme layer ("松墨 · 黄铜" nocturnal study palette). */
 .masthead-actions .theme-toggle.util-icon {
   display: inline-flex;

@@ -11,22 +11,26 @@ import time
 
 if __package__:
     from . import github_identity, reductions
-    from .web.desk import leases as _leases
+    from .web.desk import auth_recover as _auth_recover
+    from .web.desk import claim as _claim
     from .web.desk import models as _models
     from .web.desk import moderation as _moderation
     from .web.desk import protocol as _protocol
     from .web.desk import schema as _schema
     from .web.desk import scoring as _scoring
+    from .web.desk import submissions as _submissions
     from .web.desk import verdicts as _verdicts
 else:
     import github_identity
     import reductions
-    from web.desk import leases as _leases
+    from web.desk import auth_recover as _auth_recover
+    from web.desk import claim as _claim
     from web.desk import models as _models
     from web.desk import moderation as _moderation
     from web.desk import protocol as _protocol
     from web.desk import schema as _schema
     from web.desk import scoring as _scoring
+    from web.desk import submissions as _submissions
     from web.desk import verdicts as _verdicts
 
 # Re-export protocol constants and pure helpers for backward compatibility.
@@ -118,7 +122,9 @@ _DESK_MOD = _DeskModuleView(globals())
 
 class Desk(
     _moderation.ModerationMixin,
-    _leases.LeasesMixin,
+    _auth_recover.AuthRecoverMixin,
+    _claim.ClaimMixin,
+    _submissions.SubmissionsMixin,
     _verdicts.VerdictsMixin,
     _scoring.ScoringMixin,
 ):

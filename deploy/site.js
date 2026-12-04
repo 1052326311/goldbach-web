@@ -1,64 +1,34 @@
 'use strict';
+// Generated from ES Modules in deploy/src/js/ by tools/build_assets.py — do not edit directly.
+(() => {
 
-const lang = document.documentElement.lang.startsWith('zh') ? 'zh' : 'en';
+// --- deploy/src/js/config.mjs ---
+// Shared locale, endpoints, UI copy tables, and harness display labels.
+
+const docLang = typeof document !== 'undefined' ? (document.documentElement?.lang || 'en') : 'en';
+const lang = docLang.startsWith('zh') ? 'zh' : 'en';
+const locale = docLang || (lang === 'zh' ? 'zh-CN' : 'en-US');
+
 const sourceOnlyPrompt = {
   zh: '如果缺少本地 Lean 或依赖缓存，可用 submit --no-kproof 保密直传完整源码，由标准队列核验。',
   en: 'If local Lean or its dependency cache is unavailable, use submit --no-kproof to upload the complete proof privately for standard verification.'
 }[lang];
-const topic = document.body.dataset.problem;
+
+const topic = typeof document !== 'undefined' ? document.body?.dataset?.problem : undefined;
 const guideUrl = 'https://www.movan.tech/goldbach/' + (topic ? 'problems/' + topic + '/' : '') +
   (lang === 'zh' ? 'join-zh.txt' : 'join.txt');
 const claimCommand = 'python tools/goldbach.py claim' + (topic ? ' --problem ' + topic : '');
 const repository = 'https://github.com/CGandGameEngineLearner/goldbach-proofs';
-const menu = document.querySelector('.menu-toggle');
-const navigation = document.getElementById('site-nav');
-menu.addEventListener('click', () => {
-  menu.setAttribute('aria-expanded', String(navigation.classList.toggle('expanded')));
-});
-navigation.addEventListener('click', () => {
-  navigation.classList.remove('expanded');
-  menu.setAttribute('aria-expanded', 'false');
-});
-const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-const motionOK = () => !motionQuery.matches;
-const EASE_OUT = 'cubic-bezier(.2,.7,.2,1)';
-function settle(el, delay = 0, duration = 200, from = {opacity: 0, transform: 'translateY(4px)'}) {
-  if (el?.animate && motionOK()) el.animate([from, {opacity: 1, transform: 'none'}], {duration, delay, easing: EASE_OUT, fill: 'backwards'});
-}
-function staggerIn(list) {
-  if (!list) return;
-  [...list.children].filter(row => !row.classList.contains('ranking-sentinel')).slice(0, 8).forEach((row, i) => settle(row, i * 20));
-}
-function setLive(el, text, value) {
-  if (!el) return;
-  const previous = el.textContent;
-  if (previous !== text) {
-    el.textContent = text;
-    if (motionOK()) {
-      el.classList.remove('is-updated', 'is-arriving');
-      void el.offsetWidth;
-      el.classList.add(previous && previous !== '—' ? 'is-updated' : 'is-arriving');
-      el.addEventListener('animationend', () => el.classList.remove('is-updated', 'is-arriving'), {once: true});
-    }
-  }
-  if (value !== undefined) el.classList.toggle('is-zero', value === 0);
-}
-function placePill(group) {
-  if (!group) return;
-  const on = group.querySelector('[aria-pressed="true"], .active');
-  if (!on || !on.offsetWidth) {
-    group.classList.remove('pill-ready');
-    return;
-  }
-  group.classList.add('seg-pill');
-  for (const [key, value] of [['x', on.offsetLeft], ['y', on.offsetTop], ['w', on.offsetWidth], ['h', on.offsetHeight]]) {
-    group.style.setProperty('--pill-' + key, value + 'px');
-  }
-  if (!group.classList.contains('pill-ready')) {
-    void group.offsetWidth;
-    group.classList.add('pill-ready');
-  }
-}
+
+const RANKINGS_BATCH = 12;
+const PAGE_SIZE = 24;
+const ACTIVITY_PAGE_SIZE = 9;
+const RECORD_PAGE_SIZE = 5;
+const OVERVIEW_MIN_INTERVAL = 30000;
+
+const eventTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+const relativeTime = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+
 const strings = {
   zh: {
     open: '待证', proved: '已通过', accepted: '已通过', rejected: '已拒绝',
@@ -145,6 +115,241 @@ const strings = {
   }
 }[lang];
 
+const harnessLabels = {
+  "codex": "Codex",
+  "claude-code": "Claude Code",
+  "cursor": "Cursor",
+  "gemini-cli": "Gemini CLI",
+  "opencode": "OpenCode",
+  "kimi-code": "Kimi Code",
+  "minimax-code": "MiniMax Code",
+  "zcode": "ZCode",
+  "qwen-code": "Qwen Code",
+  "qoder": "Qoder",
+  "qoder-cn": "Qoder CN",
+  "lingma": "通义灵码 / Lingma",
+  "trae": "TRAE",
+  "codebuddy": "CodeBuddy",
+  "comate": "Baidu Comate",
+  "codegeex": "CodeGeeX",
+  "iflycode": "iFlyCode",
+  "github-copilot": "GitHub Copilot",
+  "github-copilot-cli": "GitHub Copilot CLI",
+  "windsurf": "Windsurf",
+  "cline": "Cline",
+  "roo-code": "Roo Code",
+  "kilo-code": "Kilo Code",
+  "continue": "Continue",
+  "aider": "Aider",
+  "goose": "Goose",
+  "openhands": "OpenHands",
+  "kiro": "Kiro",
+  "amazon-q": "Amazon Q Developer",
+  "augment-code": "Augment Code",
+  "auggie": "Auggie",
+  "devin": "Devin",
+  "devin-desktop": "Devin Desktop",
+  "jetbrains-ai": "JetBrains AI Assistant",
+  "jetbrains-air": "JetBrains Air",
+  "junie": "Junie",
+  "zed": "Zed",
+  "warp": "Warp",
+  "tabnine": "Tabnine",
+  "replit-agent": "Replit Agent",
+  "factory-droid": "Factory Droid",
+  "mistral-vibe": "Mistral Vibe",
+  "pi": "Pi",
+  "antigravity": "Google Antigravity",
+  "hermes-agent": "Hermes Agent",
+  "swe-agent": "SWE-agent",
+  "mini-swe-agent": "mini-SWE-agent",
+  "open-interpreter": "Open Interpreter"
+};
+
+// --- deploy/src/js/state.mjs ---
+// Centralized mutable application state and lazy DOM element registry.
+
+const appState = {
+  taskDetails: new Map(),
+  gapRoutes: new Map(),
+  assignments: {},
+  selectedProgram: '',
+  selectedGap: null,
+  lemmaPage: 1,
+  loading: false,
+  lastGaps: null,
+  lastResults: null,
+  lastDesk: null,
+  listRequest: 0,
+  lemmaListRequested: false,
+  lemmaSearchTimer: null,
+  frontierKeys: null,
+  rankingsData: null,
+  rankingsSnapshot: null,
+  rankingMode: null,
+  agentRankingsData: null,
+  rankingsEpoch: 0,
+  rankingObserver: null,
+  activeRankingScroll: null,
+  rankingFeeds: {},
+  agentDimension: 'providers',
+  brandSpritePromise: null,
+  activityItems: [],
+  activityPage: 0,
+  currentRecordPage: 1,
+  totalRecordPages: 1,
+  recordLoaded: false,
+  recordPending: false,
+  recordVisible: false,
+  retryRecordPage: 1,
+  latestRecordKey: '',
+  displayedHead: null,
+  cachedRevision: undefined,
+  overviewTracks: [],
+  lastOverviewAt: 0,
+  researchMap: null,
+};
+
+const dom = {
+  menu: null,
+  navigation: null,
+  lemmaRows: null,
+  lemmaSearch: null,
+  lemmaState: null,
+  verificationLog: null,
+  deskNotice: null,
+  deskActivity: null,
+  rankingsList: null,
+  rankingsModes: [],
+  rankingsAnnouncement: null,
+  mapContext: null,
+  mapReset: null,
+  programButtons: [],
+  programs: new Map(),
+  lemmaDialog: null,
+  detailContent: null,
+  pageRange: null,
+  previousPage: null,
+  nextPage: null,
+  pageSelect: null,
+  activityFirst: null,
+  activityPrev: null,
+  activityNext: null,
+  activityLast: null,
+  activityInput: null,
+  activityTotal: null,
+  activityPageLabel: null,
+  recordFirst: null,
+  recordPrev: null,
+  recordNext: null,
+  recordLast: null,
+  recordInput: null,
+  recordTotal: null,
+  recordRetry: null,
+  recordStatus: null,
+  recordPage: null,
+  exponentPanel: null,
+};
+
+function initDomRefs() {
+  dom.menu = document.querySelector('.menu-toggle');
+  dom.navigation = document.getElementById('site-nav');
+  dom.lemmaRows = document.getElementById('lemma-rows');
+  dom.lemmaSearch = document.getElementById('lemma-search');
+  dom.lemmaState = document.getElementById('lemma-state');
+  dom.verificationLog = document.getElementById('verification-log');
+  dom.deskNotice = document.getElementById('desk-notice');
+  dom.deskActivity = document.getElementById('desk-activity');
+  dom.rankingsList = document.getElementById('rankings-list');
+  dom.rankingsModes = Array.from(document.querySelectorAll('[data-ranking-mode]'));
+  dom.rankingsAnnouncement = document.getElementById('rankings-announcement');
+  dom.mapContext = document.getElementById('map-context');
+  dom.mapReset = document.getElementById('map-reset');
+  dom.programButtons = Array.from(document.querySelectorAll('[data-program]'));
+  dom.programs = new Map(dom.programButtons.map(button => [button.dataset.program, button]));
+  dom.lemmaDialog = document.getElementById('lemma-detail');
+  dom.detailContent = document.getElementById('lemma-detail-content');
+  dom.pageRange = document.getElementById('lemma-page-range');
+  dom.previousPage = document.getElementById('lemma-prev');
+  dom.nextPage = document.getElementById('lemma-next');
+  dom.pageSelect = document.getElementById('lemma-page');
+  dom.activityFirst = document.getElementById('activity-first');
+  dom.activityPrev = document.getElementById('activity-prev');
+  dom.activityNext = document.getElementById('activity-next');
+  dom.activityLast = document.getElementById('activity-last');
+  dom.activityInput = document.getElementById('activity-input');
+  dom.activityTotal = document.getElementById('activity-total');
+  dom.activityPageLabel = document.getElementById('activity-page');
+  dom.recordFirst = document.getElementById('record-first');
+  dom.recordPrev = document.getElementById('record-prev');
+  dom.recordNext = document.getElementById('record-next');
+  dom.recordLast = document.getElementById('record-last');
+  dom.recordInput = document.getElementById('record-input');
+  dom.recordTotal = document.getElementById('record-total');
+  dom.recordRetry = document.getElementById('record-retry');
+  dom.recordStatus = document.getElementById('record-status');
+  dom.recordPage = document.getElementById('record-page');
+  dom.exponentPanel = document.getElementById('lpf-record');
+}
+
+// --- deploy/src/js/motion.mjs ---
+// Motion helpers, reduced-motion checks, live-counter updates, and sliding segment pills.
+
+const motionQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-reduced-motion: reduce)')
+  : { matches: true };
+
+const motionOK = () => !motionQuery.matches;
+const EASE_OUT = 'cubic-bezier(.2,.7,.2,1)';
+
+function settle(el, delay = 0, duration = 200, from = {opacity: 0, transform: 'translateY(4px)'}) {
+  if (el?.animate && motionOK()) {
+    el.animate([from, {opacity: 1, transform: 'none'}], {duration, delay, easing: EASE_OUT, fill: 'backwards'});
+  }
+}
+
+function staggerIn(list) {
+  if (!list) return;
+  [...list.children].filter(row => !row.classList.contains('ranking-sentinel')).slice(0, 8)
+    .forEach((row, i) => settle(row, i * 20));
+}
+
+function setLive(el, text, value) {
+  if (!el) return;
+  const previous = el.textContent;
+  if (previous !== text) {
+    el.textContent = text;
+    if (motionOK()) {
+      el.classList.remove('is-updated', 'is-arriving');
+      void el.offsetWidth;
+      el.classList.add(previous && previous !== '—' ? 'is-updated' : 'is-arriving');
+      el.addEventListener('animationend', () => el.classList.remove('is-updated', 'is-arriving'), {once: true});
+    }
+  }
+  if (value !== undefined) el.classList.toggle('is-zero', value === 0);
+}
+
+function placePill(group) {
+  if (!group) return;
+  const on = group.querySelector('[aria-pressed="true"], .active');
+  if (!on || !on.offsetWidth) {
+    group.classList.remove('pill-ready');
+    return;
+  }
+  group.classList.add('seg-pill');
+  for (const [key, value] of [['x', on.offsetLeft], ['y', on.offsetTop], ['w', on.offsetWidth], ['h', on.offsetHeight]]) {
+    group.style.setProperty('--pill-' + key, value + 'px');
+  }
+  if (!group.classList.contains('pill-ready')) {
+    void group.offsetWidth;
+    group.classList.add('pill-ready');
+  }
+}
+
+// --- deploy/src/js/dom.mjs ---
+// Reusable DOM builders, URL validators, relative timestamps, and clipboard prompt helpers.
+
+
 function element(tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -181,6 +386,115 @@ function runLink(run, label) {
   return anchor(label + ' ↗', repository + path, 'evidence-link');
 }
 
+function verdictTag(label, status) {
+  return element('span', label, status ? 'verdict verdict-' + status : 'verdict');
+}
+
+function closedClaimLabel() {
+  return lang === 'zh' ? '已停止新领取' : 'Closed to new claims';
+}
+
+function messageRow(label, link) {
+  const row = element('tr');
+  const cell = element('td', label, 'empty-state');
+  cell.colSpan = 3;
+  if (link) cell.append(' ', link);
+  row.append(cell);
+  return row;
+}
+
+function bindPageInput(input, getCurrent, getTotal, onJump) {
+  if (!input) return;
+  const commit = () => {
+    const raw = input.value.trim();
+    const total = Math.max(1, getTotal());
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || !/^[0-9]+$/.test(raw)) {
+      input.value = String(getCurrent());
+      return;
+    }
+    const target = Math.max(1, Math.min(total, parsed));
+    input.value = String(target);
+    if (target !== getCurrent()) onJump(target);
+  };
+  input.addEventListener('focus', () => input.select());
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commit();
+      input.blur();
+    } else if (event.key === 'Escape') {
+      input.value = String(getCurrent());
+      input.blur();
+    }
+  });
+  input.addEventListener('blur', commit);
+}
+
+function rankingTimeText(acceptedAt) {
+  const age = Math.max(0, Math.floor(Date.now() / 1000 - acceptedAt));
+  if (age < 60) return strings.justNow;
+  if (age < 3600) return relativeTime.format(-Math.floor(age / 60), 'minute');
+  if (age < 86400) return relativeTime.format(-Math.floor(age / 3600), 'hour');
+  return relativeTime.format(-Math.floor(age / 86400), 'day');
+}
+
+function zhihuUrl(value, kind) {
+  if (typeof value !== 'string' || !value) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+  if (kind === 'avatar') {
+    return url.hostname.endsWith('.zhimg.com') ? url.href : null;
+  }
+  return url.hostname === 'www.zhihu.com' && /^\/people\/[^/]+\/?$/.test(url.pathname)
+    ? url.href : null;
+}
+
+function agentName(name) {
+  if (!name || name === 'unknown') return lang === 'zh' ? '未记录／未知' : 'Unknown / unrecorded';
+  if (name === 'other') return lang === 'zh' ? '其他工具' : 'Other tools';
+  return Object.hasOwn(harnessLabels, name) ? harnessLabels[name] : name;
+}
+
+function bindPromptCopy(button, prompt, announcement, manualMessage = strings.copyManual) {
+  const label = [...button.childNodes].map(node => node.cloneNode(true));
+  let reset;
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(prompt.textContent);
+      if (!button.dataset.state) button.style.minWidth = button.getBoundingClientRect().width + 'px';
+      button.dataset.state = 'copied';
+      button.textContent = strings.copied;
+      announcement.textContent = strings.copied;
+      window.clearTimeout(reset);
+      reset = window.setTimeout(() => {
+        button.replaceChildren(...label.map(node => node.cloneNode(true)));
+        delete button.dataset.state;
+        button.style.minWidth = '';
+        announcement.textContent = '';
+      }, 1900);
+    } catch {
+      const disclosure = prompt.closest('details');
+      if (disclosure) disclosure.open = true;
+      const range = document.createRange();
+      range.selectNodeContents(prompt);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      announcement.textContent = manualMessage;
+    }
+  });
+}
+
+// --- deploy/src/js/api.mjs ---
+// Public JSON API fetchers, disclosure loaders, and bounded task-detail cache.
+
+
 async function fetchPublicJson(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error("Public data unavailable");
@@ -205,20 +519,18 @@ function loadDisclosure(target, request, render) {
   });
 }
 
-const taskDetails = new Map();
-
 function loadTaskDetail(id) {
   const now = Date.now();
-  const cached = taskDetails.get(id);
+  const cached = appState.taskDetails.get(id);
   if (cached && cached.until > now) return cached.request;
   const entry = { until: now + 30000 };
   entry.request = fetchPublicJson('api/task?lemma=' + encodeURIComponent(id)).catch(error => {
-    if (taskDetails.get(id) === entry) taskDetails.delete(id);
+    if (appState.taskDetails.get(id) === entry) appState.taskDetails.delete(id);
     throw error;
   });
-  taskDetails.delete(id);
-  taskDetails.set(id, entry);
-  if (taskDetails.size > 48) taskDetails.delete(taskDetails.keys().next().value);
+  appState.taskDetails.delete(id);
+  appState.taskDetails.set(id, entry);
+  if (appState.taskDetails.size > 48) appState.taskDetails.delete(appState.taskDetails.keys().next().value);
   return entry.request;
 }
 
@@ -226,13 +538,9 @@ function loadTaskPage(params) {
   return fetchPublicJson('api/task-page?' + new URLSearchParams({ lang, ...params }));
 }
 
-function rememberTasks(rows) {
-  for (const gap of rows) {
-    gapRoutes.set(gap.id, programOf(gap));
-    if (gap.assignment) assignments[gap.id] = gap.assignment;
-    else delete assignments[gap.id];
-  }
-}
+// --- deploy/src/js/evidence.mjs ---
+// Task cut-tree evidence, re-verified additional proofs, and task claim-metrics panel.
+
 
 function cutEvidence(gap) {
   const zh = lang === 'zh';
@@ -377,176 +685,6 @@ function additionalProofEvidence(gap) {
   return block;
 }
 
-function verdictTag(label, status) {
-  return element('span', label, status ? 'verdict verdict-' + status : 'verdict');
-}
-
-const lemmaRows = document.getElementById('lemma-rows');
-const lemmaSearch = document.getElementById('lemma-search');
-const lemmaState = document.getElementById('lemma-state');
-const verificationLog = document.getElementById('verification-log');
-const deskNotice = document.getElementById('desk-notice');
-const deskActivity = document.getElementById('desk-activity');
-const rankingsList = document.getElementById('rankings-list');
-const rankingsModes = Array.from(document.querySelectorAll('[data-ranking-mode]'));
-const rankingsAnnouncement = document.getElementById('rankings-announcement');
-const RANKINGS_BATCH = 12;
-let rankingsData = null;
-let rankingsSnapshot = null;
-let rankingMode = null;
-let agentRankingsData = null;
-let rankingsEpoch = 0;
-let rankingObserver = null;
-let activeRankingScroll = null;
-const rankingFeeds = {};
-const locale = document.documentElement.lang;
-const eventTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
-const relativeTime = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
-
-const mapContext = document.getElementById('map-context');
-const mapReset = document.getElementById('map-reset');
-const programButtons = Array.from(document.querySelectorAll('[data-program]'));
-const programs = new Map(programButtons.map(button => [button.dataset.program, button]));
-const lemmaDialog = document.getElementById('lemma-detail');
-const detailContent = document.getElementById('lemma-detail-content');
-const pageRange = document.getElementById('lemma-page-range');
-const previousPage = document.getElementById('lemma-prev');
-const nextPage = document.getElementById('lemma-next');
-const pageSelect = document.getElementById('lemma-page');
-const pageSize = 24;
-
-let gapRoutes = new Map();
-let assignments = {};
-let selectedProgram = '';
-let selectedGap = null;
-let lemmaPage = 1;
-let loading = false;
-let lastGaps = null;
-let lastResults = null;
-let lastDesk = null;
-
-function messageRow(label, link) {
-  const row = element('tr');
-  const cell = element('td', label, 'empty-state');
-  cell.colSpan = 3;
-  if (link) cell.append(link);
-  row.append(cell);
-  return row;
-}
-
-function programOf(gap) {
-  if (programs.has(gap.route_id)) return gap.route_id;
-  if (programs.has(gap.track)) return gap.track;
-  if (programs.has(gap.program)) return gap.program;
-  return gap.route_id || gap.track || 'unclassified';
-}
-
-function programName(key) {
-  return programs.get(key)?.querySelector('.program-name').textContent ?? '';
-}
-
-function assigned(gap) {
-  return !gap.proved && Object.hasOwn(strings.assignments, assignments[gap.id]);
-}
-
-function closedClaimLabel() {
-  return lang === 'zh' ? '已停止新领取' : 'Closed to new claims';
-}
-
-function gapStatus(gap) {
-  if (gap.refutation) {
-    const verified = gap.refutation.status === 'verified';
-    const label = lang === 'zh' ? (verified ? '已证伪' : '反证待核验') : (verified ? 'Refuted' : 'Refutation under review');
-    return { label, kind: 'occupied', style: 'in-progress' };
-  }
-  if (gap.resolved && !gap.proved) return { label: lang === 'zh' ? '已解决' : 'Resolved', kind: 'verified', style: 'accepted' };
-  if (gap.proved) return { label: strings.proved, kind: 'verified', style: 'accepted' };
-  if (gap.claims_closed) return { label: closedClaimLabel(), kind: 'closed', style: '' };
-  if (assigned(gap)) {
-    return { label: strings.assignments[assignments[gap.id]], kind: 'occupied', style: 'in-progress' };
-  }
-  return { label: strings.open, kind: 'available', style: '' };
-}
-
-function canClaim(gap) {
-  return !gap.claims_closed && !gap.refutation && !gap.proved && !gap.resolved && (!assigned(gap) || gap.parallel === true);
-}
-
-function renderProgramCounts(programCounts) {
-  for (const [key, button] of programs) {
-    const { total = 0, verified = 0, active = 0 } = programCounts[key] || {};
-    button.classList.toggle('route-active', active > 0);
-    button.querySelector('.program-count').textContent = strings.programCount(verified, total)
-      + ' · ' + active + (lang === 'zh' ? ' 进行中' : ' in progress');
-  }
-}
-
-function chooseProgram(program) {
-  selectedProgram = program;
-  for (const [key, button] of programs) {
-    button.setAttribute('aria-pressed', String(key === program));
-  }
-  mapContext.textContent = programName(program) || strings.allPrograms;
-  mapReset.hidden = !program;
-  lemmaPage = 1;
-  if (lemmaListRequested) renderLemmas();
-  researchMap.setProgram(program);
-}
-
-for (const [key, button] of programs) {
-  button.addEventListener('click', () => chooseProgram(selectedProgram === key ? '' : key));
-}
-mapReset.addEventListener('click', () => {
-  programs.get(selectedProgram)?.focus();
-  chooseProgram('');
-});
-
-function updateRouteActivity(panels) {
-  for (const panel of document.querySelectorAll('[data-route-panel]')) {
-    const { working = 0, submitted = 0, checking = 0, proved = 0 } = panels[panel.dataset.routePanel] || {};
-    const states = { working, submitted, checking };
-    panel.classList.toggle('route-active', working + submitted + checking > 0);
-    const parts = Object.keys(states).filter(key => states[key])
-      .map(key => states[key] + ' ' + strings.assignments[key]);
-    parts.push(proved + (lang === 'zh' ? ' 已核验' : ' verified'));
-    panel.querySelector('[data-route-status]').textContent = ' · ' + parts.join(' · ');
-  }
-}
-
-for (const panel of document.querySelectorAll('[data-route-panel]')) {
-  const content = panel.querySelector('.roadmap-tasks');
-  const show = page => loadDisclosure(content, () => loadTaskPage({panel: panel.dataset.routePanel, page}), data => {
-    rememberTasks(data.gaps);
-    const links = data.gaps.map(gap => {
-      const link = anchor(gap.plain_statement[lang], '?lang=' + lang + '&lemma=' + encodeURIComponent(gap.id) + '#roadmap');
-      link.dataset.roadmapTask = gap.id;
-      return link;
-    });
-    const previous = element('button', lang === 'zh' ? '上一页' : 'Previous');
-    const next = element('button', lang === 'zh' ? '下一页' : 'Next');
-    previous.disabled = data.page <= 1;
-    next.disabled = data.page * pageSize >= data.total;
-    previous.onclick = () => show(data.page - 1);
-    next.onclick = () => show(data.page + 1);
-    content.replaceChildren(...links, previous, next);
-  });
-  panel.addEventListener('toggle', () => { if (panel.open && !content.hasChildNodes()) show(1); });
-}
-
-function openGap(id) {
-  selectedGap = id;
-  renderGapDetail();
-  if (!lemmaDialog.open) lemmaDialog.showModal();
-  detailContent.scrollTop = 0;
-}
-
-document.getElementById('roadmap')?.addEventListener('click', event => {
-  const link = event.target.closest('a[data-roadmap-task]');
-  if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  event.preventDefault();
-  openGap(link.dataset.roadmapTask);
-});
-
 function taskClaimMetrics(gap) {
   const zh = lang === 'zh';
   const fmt = n => n.toLocaleString(locale);
@@ -649,11 +787,97 @@ function taskClaimMetrics(gap) {
   return grid;
 }
 
+// --- deploy/src/js/tasks.mjs ---
+// Program filters, route panels, lemma search/pagination table, and lemma detail dialog.
+
+
+function programOf(gap) {
+  if (dom.programs.has(gap.route_id)) return gap.route_id;
+  if (dom.programs.has(gap.track)) return gap.track;
+  if (dom.programs.has(gap.program)) return gap.program;
+  return gap.route_id || gap.track || 'unclassified';
+}
+
+function programName(key) {
+  return dom.programs.get(key)?.querySelector('.program-name')?.textContent ?? '';
+}
+
+function assigned(gap) {
+  return !gap.proved && Object.hasOwn(strings.assignments, appState.assignments[gap.id]);
+}
+
+function gapStatus(gap) {
+  if (gap.refutation) {
+    const verified = gap.refutation.status === 'verified';
+    const label = lang === 'zh' ? (verified ? '已证伪' : '反证待核验') : (verified ? 'Refuted' : 'Refutation under review');
+    return { label, kind: 'occupied', style: 'in-progress' };
+  }
+  if (gap.resolved && !gap.proved) return { label: lang === 'zh' ? '已解决' : 'Resolved', kind: 'verified', style: 'accepted' };
+  if (gap.proved) return { label: strings.proved, kind: 'verified', style: 'accepted' };
+  if (gap.claims_closed) return { label: closedClaimLabel(), kind: 'closed', style: '' };
+  if (assigned(gap)) {
+    return { label: strings.assignments[appState.assignments[gap.id]], kind: 'occupied', style: 'in-progress' };
+  }
+  return { label: strings.open, kind: 'available', style: '' };
+}
+
+function canClaim(gap) {
+  return !gap.claims_closed && !gap.refutation && !gap.proved && !gap.resolved && (!assigned(gap) || gap.parallel === true);
+}
+
+function rememberTasks(rows) {
+  for (const gap of rows) {
+    appState.gapRoutes.set(gap.id, programOf(gap));
+    if (gap.assignment) appState.assignments[gap.id] = gap.assignment;
+    else delete appState.assignments[gap.id];
+  }
+}
+
+function renderProgramCounts(programCounts) {
+  for (const [key, button] of dom.programs) {
+    const { total = 0, verified = 0, active = 0 } = programCounts[key] || {};
+    button.classList.toggle('route-active', active > 0);
+    button.querySelector('.program-count').textContent = strings.programCount(verified, total)
+      + ' · ' + active + (lang === 'zh' ? ' 进行中' : ' in progress');
+  }
+}
+
+function chooseProgram(program) {
+  appState.selectedProgram = program;
+  for (const [key, button] of dom.programs) {
+    button.setAttribute('aria-pressed', String(key === program));
+  }
+  dom.mapContext.textContent = programName(program) || strings.allPrograms;
+  dom.mapReset.hidden = !program;
+  appState.lemmaPage = 1;
+  if (appState.lemmaListRequested) renderLemmas();
+  appState.researchMap?.setProgram(program);
+}
+
+function updateRouteActivity(panels) {
+  for (const panel of document.querySelectorAll('[data-route-panel]')) {
+    const { working = 0, submitted = 0, checking = 0, proved = 0 } = panels[panel.dataset.routePanel] || {};
+    const states = { working, submitted, checking };
+    panel.classList.toggle('route-active', working + submitted + checking > 0);
+    const parts = Object.keys(states).filter(key => states[key])
+      .map(key => states[key] + ' ' + strings.assignments[key]);
+    parts.push(proved + (lang === 'zh' ? ' 已核验' : ' verified'));
+    panel.querySelector('[data-route-status]').textContent = ' · ' + parts.join(' · ');
+  }
+}
+
+function openGap(id) {
+  appState.selectedGap = id;
+  renderGapDetail();
+  if (!dom.lemmaDialog.open) dom.lemmaDialog.showModal();
+  dom.detailContent.scrollTop = 0;
+}
+
 function renderGapDetail() {
-  const id = selectedGap;
+  const id = appState.selectedGap;
   if (!id) return;
   const placeholder = element('div');
-  detailContent.replaceChildren(placeholder);
+  dom.detailContent.replaceChildren(placeholder);
   loadDisclosure(placeholder, () => loadTaskDetail(id), detail => {
     rememberTasks([detail]);
     drawGapDetail(detail);
@@ -671,7 +895,7 @@ function drawGapDetail(gap) {
   }[gap.role];
   const challenge = gap.challenge_only && !gap.claims_closed && (lang === 'zh' ? '核心开放难题 · 仅按 ID 主动挑战' : 'Open research challenge · claim explicitly by ID');
   const context = [programName(programOf(gap)), role, challenge].filter(Boolean).join(' · ');
-  detailContent.replaceChildren(
+  dom.detailContent.replaceChildren(
     identity,
     element('h3', gap.plain_statement[lang]),
     element('p', context, 'detail-context'),
@@ -679,22 +903,22 @@ function drawGapDetail(gap) {
     element('pre', gap.answer_review ? gap.question : gap.statement, 'detail-statement')
   );
 
-  detailContent.append(cutEvidence(gap));
-  if (gap.brief?.[lang]) detailContent.append(element('p', gap.brief[lang], 'detail-context'));
-  if (gap.source) detailContent.append(anchor(lang === 'zh' ? '阅读来源 ↗' : 'Read the source ↗', gap.source, 'evidence-link'));
-  if (canClaim(gap) && gap.parallel) detailContent.append(element('p',
+  dom.detailContent.append(cutEvidence(gap));
+  if (gap.brief?.[lang]) dom.detailContent.append(element('p', gap.brief[lang], 'detail-context'));
+  if (gap.source) dom.detailContent.append(anchor(lang === 'zh' ? '阅读来源 ↗' : 'Read the source ↗', gap.source, 'evidence-link'));
+  if (canClaim(gap) && gap.parallel) dom.detailContent.append(element('p',
     lang === 'zh' ? '此问题开放给多个参与者独立试证。' : 'This problem accepts independent proof attempts in parallel.', 'detail-context'));
   if (gap.file) {
     const file = element('p', undefined, 'detail-file');
     file.append(element('strong', strings.file), element('code', gap.file));
-    detailContent.append(file);
+    dom.detailContent.append(file);
   }
   if (gap.latest) {
-    detailContent.append(runLink(gap.latest, strings.latestRun));
+    dom.detailContent.append(runLink(gap.latest, strings.latestRun));
   }
   const extraProofs = additionalProofEvidence(gap);
   if (extraProofs) {
-    detailContent.append(extraProofs);
+    dom.detailContent.append(extraProofs);
   }
   if (gap.refutation) {
     if (!gap.refutation.handle) {
@@ -702,13 +926,13 @@ function drawGapDetail(gap) {
       const refHead = typeof gap.refutation.head === 'string' && /^[a-f0-9]{40}$/.test(gap.refutation.head) ? gap.refutation.head : '';
       const refHref = refPr > 0 ? repository + '/pull/' + refPr : (refHead ? repository + '/commit/' + refHead : '');
       const refLabel = refPr > 0 ? status.label + ' · PR #' + refPr : (refHead ? status.label + ' · ' + refHead.slice(0, 8) : status.label);
-      if (refHref) detailContent.append(anchor(refLabel, refHref, 'evidence-link'));
+      if (refHref) dom.detailContent.append(anchor(refLabel, refHref, 'evidence-link'));
     }
     return;
   }
   if (!canClaim(gap)) {
     const reason = gap.proved ? strings.alreadyVerified : gap.claims_closed ? closedClaimLabel() : strings.occupied;
-    detailContent.append(element('p', reason, 'detail-context'));
+    dom.detailContent.append(element('p', reason, 'detail-context'));
     return;
   }
   const join = element('div', undefined, 'detail-join');
@@ -719,10 +943,8 @@ function drawGapDetail(gap) {
   announcement.setAttribute('role', 'status');
   bindPromptCopy(copy, prompt, announcement);
   join.append(copy, prompt, announcement);
-  detailContent.append(join);
+  dom.detailContent.append(join);
 }
-
-lemmaDialog.addEventListener('close', () => { selectedGap = null; });
 
 function lemmaRow(gap) {
   const row = element('tr');
@@ -751,49 +973,481 @@ function lemmaRow(gap) {
   return row;
 }
 
-let listRequest = 0;
-let lemmaListRequested = false;
-
 async function renderLemmas() {
-  const request = ++listRequest;
-  lemmaListRequested = true;
+  const request = ++appState.listRequest;
+  appState.lemmaListRequested = true;
   try {
     const data = await loadTaskPage({
-      page: lemmaPage, q: lemmaSearch.value.trim().slice(0, 500),
-      state: lemmaState.value || 'all', program: selectedProgram,
+      page: appState.lemmaPage, q: dom.lemmaSearch.value.trim().slice(0, 500),
+      state: dom.lemmaState.value || 'all', program: appState.selectedProgram,
     });
-    if (request !== listRequest) return;
+    if (request !== appState.listRequest) return;
     rememberTasks(data.gaps);
-    lemmaPage = data.page;
-    const maxPage = Math.max(1, Math.ceil(data.total / pageSize));
-    const offset = (lemmaPage - 1) * pageSize;
-    lemmaRows.replaceChildren(...(data.gaps.length ? data.gaps.map(lemmaRow) : [messageRow(strings.empty)]));
-    pageRange.textContent = data.total ? strings.pageRange(offset + 1, offset + data.gaps.length, data.total) : strings.empty;
-    previousPage.disabled = lemmaPage === 1;
-    nextPage.disabled = lemmaPage === maxPage;
-    pageSelect.disabled = maxPage === 1;
-    if (pageSelect.options.length !== maxPage) {
-      pageSelect.replaceChildren(...Array.from({ length: maxPage }, (_, index) => new Option(index + 1, index + 1)));
+    appState.lemmaPage = data.page;
+    const maxPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+    const offset = (appState.lemmaPage - 1) * PAGE_SIZE;
+    dom.lemmaRows.replaceChildren(...(data.gaps.length ? data.gaps.map(lemmaRow) : [messageRow(strings.empty)]));
+    dom.pageRange.textContent = data.total ? strings.pageRange(offset + 1, offset + data.gaps.length, data.total) : strings.empty;
+    dom.previousPage.disabled = appState.lemmaPage === 1;
+    dom.nextPage.disabled = appState.lemmaPage === maxPage;
+    dom.pageSelect.disabled = maxPage === 1;
+    if (dom.pageSelect.options.length !== maxPage) {
+      dom.pageSelect.replaceChildren(...Array.from({ length: maxPage }, (_, index) => new Option(index + 1, index + 1)));
     }
-    pageSelect.value = String(lemmaPage);
+    dom.pageSelect.value = String(appState.lemmaPage);
   } catch {
-    if (request === listRequest) lemmaRows.replaceChildren(messageRow(strings.failure));
+    if (request === appState.listRequest) dom.lemmaRows.replaceChildren(messageRow(strings.failure));
   }
 }
 
 function setPage(page) {
-  lemmaPage = page;
+  appState.lemmaPage = page;
   renderLemmas();
 }
 
-previousPage.addEventListener('click', () => setPage(lemmaPage - 1));
-nextPage.addEventListener('click', () => setPage(lemmaPage + 1));
-pageSelect.addEventListener('change', () => setPage(Number(pageSelect.value)));
-
 function appendRouteLink(parent, id) {
-  const route = gapRoutes.get(id);
-  if (route && programs.has(route)) parent.append(anchor(programName(route), '#track-' + route, 'log-note'));
+  const route = appState.gapRoutes.get(id);
+  if (route && dom.programs.has(route)) parent.append(anchor(programName(route), '#track-' + route, 'log-note'));
 }
+
+function initTasks() {
+  for (const [key, button] of dom.programs) {
+    button.addEventListener('click', () => chooseProgram(appState.selectedProgram === key ? '' : key));
+  }
+  dom.mapReset?.addEventListener('click', () => {
+    dom.programs.get(appState.selectedProgram)?.focus();
+    chooseProgram('');
+  });
+  for (const panel of document.querySelectorAll('[data-route-panel]')) {
+    const content = panel.querySelector('.roadmap-tasks');
+    const show = page => loadDisclosure(content, () => loadTaskPage({panel: panel.dataset.routePanel, page}), data => {
+      rememberTasks(data.gaps);
+      const links = data.gaps.map(gap => {
+        const link = anchor(gap.plain_statement[lang], '?lang=' + lang + '&lemma=' + encodeURIComponent(gap.id) + '#roadmap');
+        link.dataset.roadmapTask = gap.id;
+        return link;
+      });
+      const previous = element('button', lang === 'zh' ? '上一页' : 'Previous');
+      const next = element('button', lang === 'zh' ? '下一页' : 'Next');
+      previous.disabled = data.page <= 1;
+      next.disabled = data.page * PAGE_SIZE >= data.total;
+      previous.onclick = () => show(data.page - 1);
+      next.onclick = () => show(data.page + 1);
+      content.replaceChildren(...links, previous, next);
+    });
+    panel.addEventListener('toggle', () => { if (panel.open && !content.hasChildNodes()) show(1); });
+  }
+  document.getElementById('roadmap')?.addEventListener('click', event => {
+    const link = event.target.closest('a[data-roadmap-task]');
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openGap(link.dataset.roadmapTask);
+  });
+  dom.lemmaDialog?.addEventListener('close', () => { appState.selectedGap = null; });
+  dom.previousPage?.addEventListener('click', () => setPage(appState.lemmaPage - 1));
+  dom.nextPage?.addEventListener('click', () => setPage(appState.lemmaPage + 1));
+  dom.pageSelect?.addEventListener('change', () => setPage(Number(dom.pageSelect.value)));
+
+  const lemmaDisclosure = dom.lemmaSearch?.closest('details');
+  lemmaDisclosure?.addEventListener('toggle', () => {
+    if (lemmaDisclosure.open && !appState.lemmaListRequested) setPage(1);
+  });
+  dom.lemmaSearch?.addEventListener('focus', () => { if (!appState.lemmaListRequested) setPage(1); });
+  dom.lemmaSearch?.addEventListener('input', () => {
+    clearTimeout(appState.lemmaSearchTimer);
+    appState.lemmaSearchTimer = setTimeout(() => setPage(1), 250);
+  });
+  dom.lemmaState?.addEventListener('change', () => setPage(1));
+  document.addEventListener('keydown', event => {
+    if (event.key !== '/' || event.altKey || event.ctrlKey || event.metaKey ||
+        dom.lemmaDialog?.open || dom.lemmaSearch?.disabled || event.target.closest('input, textarea, select, [contenteditable]')) return;
+    event.preventDefault();
+    dom.lemmaSearch?.focus();
+  });
+}
+
+// --- deploy/src/js/rankings.mjs ---
+// Contributor rankings, agent/model/provider attribution boards, brand sprite loader, and infinite scroll.
+
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const BRAND_ICON_KEY = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+function ensureBrandSprite() {
+  if (appState.brandSpritePromise || document.getElementById('agent-brand-sprite')) return;
+  const spriteUrl = document.getElementById('rankings')?.dataset.brandSprite || 'agent-icons.svg';
+  appState.brandSpritePromise = fetch(spriteUrl)
+    .then(res => (res.ok ? res.text() : ''))
+    .then(markup => {
+      if (!markup || document.getElementById('agent-brand-sprite')) return;
+      const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+      const parsed = doc.documentElement;
+      if (!parsed || parsed.localName !== 'svg' || doc.querySelector('parsererror')) return;
+      const svg = document.importNode(parsed, true);
+      svg.id = 'agent-brand-sprite';
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.position = 'absolute';
+      svg.style.width = '0';
+      svg.style.height = '0';
+      svg.style.overflow = 'hidden';
+      svg.style.pointerEvents = 'none';
+      document.body.prepend(svg);
+    })
+    .catch(() => { appState.brandSpritePromise = null; });
+}
+
+function agentBrandIcon(entry, kind = 'models') {
+  const name = typeof entry === 'string' ? entry : (entry?.name || '');
+  let key = entry && typeof entry === 'object' && typeof entry.icon === 'string' && BRAND_ICON_KEY.test(entry.icon)
+    ? entry.icon
+    : null;
+  if (!key && kind === 'providers' && name === 'unknown') key = 'provider-unknown';
+  const icon = element('span', key ? '' : name.slice(0, 1).toUpperCase(), 'agent-brand-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  if (key) {
+    ensureBrandSprite();
+    icon.classList.add('has-brand');
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'agent-brand-svg');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', '#brand-' + key);
+    use.setAttributeNS(XLINK_NS, 'xlink:href', '#brand-' + key);
+    svg.append(use);
+    icon.append(svg);
+  }
+  return icon;
+}
+
+function renderRankingResult(entry, period) {
+  const result = element('div', undefined, 'ranking-result');
+  const hasPoints = Number.isSafeInteger(entry.points);
+  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale), 'ranking-score');
+  if (hasPoints) score.append(element('span', strings.pointsUnit, 'ranking-unit'));
+  const detail = [];
+  if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
+  if (entry.cuts) detail.push(entry.cuts.toLocaleString(locale) + (lang === 'zh' ? ' 套拆题' : entry.cuts === 1 ? ' cut' : ' cuts'));
+  detail.push(period);
+  result.append(score, element('span', detail.join(' · '), 'ranking-period'));
+  return result;
+}
+
+function renderRankingRow(contributor, index, mode) {
+  const item = element('li', undefined, 'ranking-row');
+  if (index < 3) item.dataset.rank = String(index + 1);
+  const rank = element('span', index + 1, 'ranking-position');
+  const zhihu = contributor.zhihu;
+  const name = typeof zhihu?.name === 'string' ? zhihu.name.trim() : '';
+  const avatarUrl = name && zhihuUrl(zhihu.avatar_url, 'avatar');
+  const profileUrl = name && zhihuUrl(zhihu.profile_url, 'profile');
+  const github = 'https://github.com/' + encodeURIComponent(contributor.handle);
+  const githubAvatar = github + '.png?size=64';
+  const avatar = element('span', contributor.handle[0].toUpperCase(), 'ranking-avatar');
+  avatar.setAttribute('aria-hidden', 'true');
+  const photograph = document.createElement('img');
+  photograph.alt = '';
+  photograph.width = 38;
+  photograph.height = 38;
+  photograph.loading = 'lazy';
+  photograph.referrerPolicy = 'no-referrer';
+  photograph.addEventListener('error', () => {
+    if (photograph.src === githubAvatar) photograph.remove();
+    else photograph.src = githubAvatar;
+  });
+  photograph.src = avatarUrl || githubAvatar;
+  avatar.append(photograph);
+
+  const identity = element('div', undefined, 'ranking-identity');
+  if (name) {
+    const label = (lang === 'zh' ? '知乎 · ' : 'Zhihu · ') + name;
+    identity.append(profileUrl ? anchor(label, profileUrl, 'ranking-name') : element('span', label, 'ranking-name'));
+    identity.append(anchor('GitHub · @' + contributor.handle, github, 'ranking-github'));
+  } else {
+    identity.append(anchor('@' + contributor.handle, github, 'ranking-name'));
+  }
+  if (Number.isSafeInteger(contributor.latest_accepted_at)) {
+    const acceptedAt = contributor.latest_accepted_at;
+    const date = new Date(acceptedAt * 1000);
+    const time = element('time', rankingTimeText(acceptedAt), 'ranking-time');
+    time.dataset.rankTime = String(acceptedAt);
+    time.dateTime = date.toISOString();
+    time.title = eventTime.format(date);
+    identity.append(time);
+  }
+  const score = renderRankingResult(contributor, strings.rankingPeriods[mode]);
+  item.append(rank, avatar, identity, score);
+  return item;
+}
+
+function updateRankingTimes() {
+  for (const date of document.querySelectorAll('[data-rank-time]')) {
+    date.textContent = rankingTimeText(Number(date.dataset.rankTime));
+  }
+}
+
+function renderAgentRankingRow(entry, index, kind = 'models') {
+  const isProvider = kind === 'providers' || kind === true;
+  const item = element('li', undefined, 'ranking-row agent-ranking-row');
+  if (index < 3) item.dataset.rank = String(index + 1);
+  const labelText = isProvider && entry.name === 'unknown'
+    ? (lang === 'zh' ? '未识别厂商' : 'Unidentified provider')
+    : agentName(entry.name);
+  const name = element('div', undefined, 'ranking-name agent-brand-name');
+  name.append(agentBrandIcon(entry, kind), element('strong', labelText, 'agent-brand-label'));
+  if (isProvider && Array.isArray(entry.models) && entry.models.length) {
+    const showLabel = lang === 'zh' ? '查看旗下模型' : 'Show models';
+    const hideLabel = lang === 'zh' ? '收起旗下模型' : 'Hide models';
+    const toggle = element('button', showLabel, 'provider-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    let subList = null;
+    toggle.addEventListener('click', () => {
+      const expanded = toggle.getAttribute('aria-expanded') === 'true';
+      if (!subList) {
+        subList = element('ol', undefined, 'ranking-list provider-models-list');
+        subList.append(...entry.models.map((m, i) => renderAgentRankingRow(m, i, 'models')));
+        item.append(subList);
+      }
+      toggle.setAttribute('aria-expanded', String(!expanded));
+      subList.getAnimations().forEach(animation => animation.cancel());
+      subList.hidden = false;
+      if (motionOK()) {
+        const height = subList.offsetHeight + 'px';
+        const frames = [{height: '0px', opacity: 0}, {height, opacity: 1}];
+        subList.style.overflow = 'hidden';
+        const motion = subList.animate(expanded ? frames.reverse() : frames, {duration: 220, easing: EASE_OUT});
+        motion.onfinish = () => { subList.style.overflow = ''; subList.hidden = expanded; };
+        motion.oncancel = () => { subList.style.overflow = ''; };
+      } else {
+        subList.hidden = expanded;
+      }
+      toggle.textContent = expanded ? showLabel : hideLabel;
+      const scrollBox = item.closest('.ranking-scroll');
+      if (scrollBox) updateRankingFade(scrollBox);
+    });
+    name.append(toggle);
+  }
+  item.append(element('span', index + 1, 'ranking-position'), name,
+    renderRankingResult(entry, strings.rankingPeriods.all_time));
+  return item;
+}
+
+function seedRankingFeeds(rankings, agentRankings) {
+  appState.rankingsEpoch += 1;
+  const setFeed = (key, rows, total) => {
+    const items = Array.isArray(rows) ? rows.slice() : [];
+    const resolvedTotal = Number.isSafeInteger(total) ? Math.max(total, items.length) : items.length;
+    appState.rankingFeeds[key] = {
+      items,
+      total: resolvedTotal,
+      hasMore: items.length < resolvedTotal,
+      loading: false,
+      epoch: appState.rankingsEpoch,
+    };
+  };
+  setFeed('all_time', rankings?.all_time, rankings?.all_time_total ?? rankings?.contributors);
+  setFeed('hour', rankings?.hour, rankings?.hour_total);
+  const totals = agentRankings?.totals || {};
+  setFeed('providers', agentRankings?.providers, totals.providers);
+  setFeed('models', agentRankings?.models, totals.models);
+  setFeed('harnesses', agentRankings?.harnesses, totals.harnesses);
+}
+
+function updateRankingFade(scrollEl, hasMoreRemote = false) {
+  const canScrollDown = scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop > 6;
+  scrollEl.classList.toggle('has-more-below', canScrollDown || hasMoreRemote);
+}
+
+function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
+  if (appState.rankingObserver) {
+    appState.rankingObserver.disconnect();
+    appState.rankingObserver = null;
+  }
+  if (appState.activeRankingScroll && appState.activeRankingScroll._onRankingScroll) {
+    appState.activeRankingScroll.removeEventListener('scroll', appState.activeRankingScroll._onRankingScroll);
+    delete appState.activeRankingScroll._onRankingScroll;
+  }
+  appState.activeRankingScroll = scrollEl;
+  const feed = appState.rankingFeeds[key] || { items: [], total: 0, hasMore: false, loading: false, epoch: appState.rankingsEpoch };
+  scrollEl.scrollTop = 0;
+
+  if (!feed.items.length && !feed.hasMore) {
+    scrollEl.replaceChildren(element('li', emptyText, 'ranking-empty'));
+    scrollEl.classList.remove('has-more-below');
+    return;
+  }
+
+  let rendered = 0;
+  const sentinel = element('li', '', 'ranking-sentinel');
+  sentinel.setAttribute('aria-hidden', 'true');
+  scrollEl.replaceChildren(sentinel);
+
+  function appendLocalBatch() {
+    const nextEnd = Math.min(feed.items.length, rendered + RANKINGS_BATCH);
+    if (nextEnd <= rendered) return false;
+    const frag = document.createDocumentFragment();
+    for (let i = rendered; i < nextEnd; i += 1) {
+      frag.append(renderRow(feed.items[i], i));
+    }
+    rendered = nextEnd;
+    scrollEl.insertBefore(frag, sentinel);
+    if (rendered >= feed.items.length && !feed.hasMore) sentinel.remove();
+    updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore);
+    return true;
+  }
+
+  async function ensureMore() {
+    if (!scrollEl.isConnected || feed.epoch !== appState.rankingsEpoch) return;
+    if (appendLocalBatch()) return;
+    if (!feed.hasMore || feed.loading) return;
+    feed.loading = true;
+    const requestEpoch = feed.epoch;
+    const offset = feed.items.length;
+    try {
+      const response = await fetch(
+        'api/rankings?mode=' + encodeURIComponent(key) + '&offset=' + offset + '&limit=' + RANKINGS_BATCH
+      );
+      if (!response.ok) throw new Error('rankings_fetch_failed');
+      const page = await response.json();
+      if (requestEpoch !== appState.rankingsEpoch || !scrollEl.isConnected) return;
+      const incoming = Array.isArray(page.items) ? page.items : [];
+      if (offset === feed.items.length && incoming.length) {
+        feed.items.push(...incoming);
+      }
+      if (Number.isSafeInteger(page.total)) feed.total = Math.max(page.total, feed.items.length);
+      feed.hasMore = Boolean(page.has_more) && incoming.length > 0 && feed.items.length < feed.total;
+      appendLocalBatch();
+      if (!feed.hasMore && rendered >= feed.items.length) sentinel.remove();
+      updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore);
+    } catch {
+      feed.hasMore = false;
+      if (rendered >= feed.items.length) sentinel.remove();
+      updateRankingFade(scrollEl, false);
+    } finally {
+      feed.loading = false;
+    }
+  }
+
+  appendLocalBatch();
+  const onScroll = () => {
+    updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore);
+    if (scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop < 180) {
+      ensureMore();
+    }
+  };
+  scrollEl._onRankingScroll = onScroll;
+  scrollEl.addEventListener('scroll', onScroll, { passive: true });
+  if ('IntersectionObserver' in window && sentinel.isConnected) {
+    appState.rankingObserver = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) ensureMore();
+    }, { root: scrollEl, rootMargin: '180px 0px' });
+    appState.rankingObserver.observe(sentinel);
+  }
+  requestAnimationFrame(() => updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore));
+}
+
+function renderAgentColumns(container) {
+  const labels = lang === 'zh'
+    ? {providers: '模型厂商', models: '具体模型', harnesses: 'Harness 工具'}
+    : {providers: 'Model providers', models: 'Models', harnesses: 'Harness tools'};
+  const controls = element('div', undefined, 'agent-ranking-views');
+  const modes = element('div', undefined, 'rankings-modes');
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', lang === 'zh' ? '榜单分类' : 'Leaderboard categories');
+  controls.append(modes);
+  for (const [key, label] of Object.entries(labels)) {
+    const button = element('button', label);
+    button.type = 'button';
+    button.dataset.agentDimension = key;
+    button.setAttribute('aria-pressed', String(key === appState.agentDimension));
+    button.onclick = () => {
+      appState.agentDimension = key;
+      renderRankingMode();
+      container.querySelector('[data-agent-dimension="' + key + '"]')?.focus();
+      staggerIn(container.querySelector('.ranking-scroll'));
+    };
+    modes.append(button);
+  }
+  const list = element('ol', undefined, 'ranking-list ranking-scroll');
+  list.setAttribute('aria-label', labels[appState.agentDimension]);
+  const previousModes = container.querySelector('.rankings-modes.pill-ready');
+  if (previousModes) {
+    modes.className = previousModes.className;
+    modes.style.cssText = previousModes.style.cssText;
+  }
+  container.replaceChildren(controls, list);
+  if (previousModes) getComputedStyle(modes, '::before').width;
+  placePill(modes);
+  const empty = appState.agentRankingsData
+    ? (lang === 'zh' ? '暂无通过验证的记录。' : 'No verified contributions yet.')
+    : strings.rankingsUnavailable;
+  mountProgressiveRankings(list, appState.agentDimension, (entry, index) => renderAgentRankingRow(entry, index, appState.agentDimension), empty);
+}
+
+function renderRankingMode() {
+  if (!appState.rankingsData) return;
+  const agents = appState.rankingMode === 'agents';
+  const columns = document.getElementById('agent-ranking-columns');
+  columns.hidden = !agents;
+  dom.rankingsList.hidden = agents;
+  document.getElementById('agent-ranking-controls').hidden = !agents;
+  document.querySelector('.ranking-candidate').hidden = agents;
+  document.getElementById('rankings-summary').textContent = agents
+    ? (lang === 'zh' ? '按本研究台的累计贡献积分排列。' : 'Ranked by total contribution points on this research desk.')
+    : strings.rankingsSummary(appState.rankingsData.contributors.toLocaleString(locale), appState.rankingsData.proofs.toLocaleString(locale));
+  if (agents) {
+    renderAgentColumns(columns);
+    const total = appState.rankingFeeds[appState.agentDimension]?.total ?? 0;
+    dom.rankingsAnnouncement.textContent = lang === 'zh' ? '共 ' + total + ' 项。' : total + ' entries.';
+  } else {
+    const empty = appState.rankingMode === 'hour' ? strings.noHourContributors : strings.noContributors;
+    mountProgressiveRankings(dom.rankingsList, appState.rankingMode, (entry, index) => renderRankingRow(entry, index, appState.rankingMode), empty);
+    const total = appState.rankingFeeds[appState.rankingMode]?.total ?? 0;
+    document.getElementById('ranking-next-place').textContent = String(total + 1);
+    dom.rankingsAnnouncement.textContent = strings.rankingsCount(total);
+  }
+}
+
+function selectRankingMode(mode) {
+  appState.rankingMode = mode;
+  for (const button of dom.rankingsModes) button.setAttribute('aria-pressed', String(button.dataset.rankingMode === mode));
+  renderRankingMode();
+  placePill(dom.rankingsModes[0]?.parentElement);
+}
+
+function renderRankings(rankings, agentRankings) {
+  if (!rankings) {
+    if (!appState.rankingsData) dom.rankingsList.replaceChildren(element('li', strings.rankingsUnavailable, 'ranking-empty'));
+    return;
+  }
+  const snapshot = JSON.stringify({rankings, agentRankings});
+  if (appState.rankingsSnapshot === snapshot) {
+    updateRankingTimes();
+    return;
+  }
+  appState.rankingsData = rankings;
+  appState.agentRankingsData = agentRankings || null;
+  appState.rankingsSnapshot = snapshot;
+  seedRankingFeeds(rankings, agentRankings);
+  document.getElementById('rankings-summary').textContent = strings.rankingsSummary(
+    rankings.contributors.toLocaleString(locale), rankings.proofs.toLocaleString(locale)
+  );
+  selectRankingMode(appState.rankingMode ?? (rankings.hour.length ? 'hour' : 'all_time'));
+}
+
+function initRankings() {
+  for (const button of dom.rankingsModes) {
+    button.addEventListener('click', () => {
+      selectRankingMode(button.dataset.rankingMode);
+      staggerIn(appState.rankingMode === 'agents' ? document.querySelector('#agent-ranking-columns .ranking-scroll') : dom.rankingsList);
+    });
+  }
+}
+
+// --- deploy/src/js/records.mjs ---
+// Desk activity feed, verification records pagination, manifests, and LPF exponent record panel.
+
 
 function renderLogEntry(run) {
   const article = element('article');
@@ -804,8 +1458,8 @@ function renderLogEntry(run) {
   const meta = element('div', undefined, 'log-meta');
   meta.append(element('span', strings.attempt + ' ' + run.run_attempt + ' · #' + run.run_id, 'log-note'));
   if (run.kind && run.kind !== 'prove') meta.append(element('span', run.kind, 'log-note'));
-  const route = gapRoutes.get(run.lemma_id);
-  if (route && programs.has(route)) {
+  const route = appState.gapRoutes.get(run.lemma_id);
+  if (route && dom.programs.has(route)) {
     meta.append(element('span', '·', 'log-sep'), anchor(programName(route), '#track-' + route, 'log-note'));
   }
   label.append(element('code', run.lemma_id, 'log-id'), meta);
@@ -861,495 +1515,36 @@ function renderActivity(event) {
   return item;
 }
 
-function rankingTimeText(acceptedAt) {
-  const age = Math.max(0, Math.floor(Date.now() / 1000 - acceptedAt));
-  if (age < 60) return strings.justNow;
-  if (age < 3600) return relativeTime.format(-Math.floor(age / 60), 'minute');
-  if (age < 86400) return relativeTime.format(-Math.floor(age / 3600), 'hour');
-  return relativeTime.format(-Math.floor(age / 86400), 'day');
-}
-
-function zhihuUrl(value, kind) {
-  if (typeof value !== 'string' || !value) return null;
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-  if (kind === 'avatar') {
-    return url.hostname.endsWith('.zhimg.com') ? url.href : null;
-  }
-  return url.hostname === 'www.zhihu.com' && /^\/people\/[^/]+\/?$/.test(url.pathname)
-    ? url.href : null;
-}
-
-function renderRankingRow(contributor, index, mode) {
-  const item = element('li', undefined, 'ranking-row');
-  if (index < 3) item.dataset.rank = String(index + 1);
-  const rank = element('span', index + 1, 'ranking-position');
-  const zhihu = contributor.zhihu;
-  const name = typeof zhihu?.name === 'string' ? zhihu.name.trim() : '';
-  const avatarUrl = name && zhihuUrl(zhihu.avatar_url, 'avatar');
-  const profileUrl = name && zhihuUrl(zhihu.profile_url, 'profile');
-  const github = 'https://github.com/' + encodeURIComponent(contributor.handle);
-  const githubAvatar = github + '.png?size=64';
-  const avatar = element('span', contributor.handle[0].toUpperCase(), 'ranking-avatar');
-  avatar.setAttribute('aria-hidden', 'true');
-  const photograph = document.createElement('img');
-  photograph.alt = '';
-  photograph.width = 38;
-  photograph.height = 38;
-  photograph.loading = 'lazy';
-  photograph.referrerPolicy = 'no-referrer';
-  photograph.addEventListener('error', () => {
-    if (photograph.src === githubAvatar) photograph.remove();
-    else photograph.src = githubAvatar;
-  });
-  photograph.src = avatarUrl || githubAvatar;
-  avatar.append(photograph);
-
-  const identity = element('div', undefined, 'ranking-identity');
-  if (name) {
-    const label = (lang === 'zh' ? '知乎 · ' : 'Zhihu · ') + name;
-    identity.append(profileUrl ? anchor(label, profileUrl, 'ranking-name') : element('span', label, 'ranking-name'));
-    identity.append(anchor('GitHub · @' + contributor.handle, github, 'ranking-github'));
-  } else {
-    identity.append(anchor('@' + contributor.handle, github, 'ranking-name'));
-  }
-  if (Number.isSafeInteger(contributor.latest_accepted_at)) {
-    const acceptedAt = contributor.latest_accepted_at;
-    const date = new Date(acceptedAt * 1000);
-    const time = element('time', rankingTimeText(acceptedAt), 'ranking-time');
-    time.dataset.rankTime = String(acceptedAt);
-    time.dateTime = date.toISOString();
-    time.title = eventTime.format(date);
-    identity.append(time);
-  }
-  const score = renderRankingResult(contributor, strings.rankingPeriods[mode]);
-  item.append(rank, avatar, identity, score);
-  return item;
-}
-
-function renderRankingResult(entry, period) {
-  const result = element('div', undefined, 'ranking-result');
-  const hasPoints = Number.isSafeInteger(entry.points);
-  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale), 'ranking-score');
-  if (hasPoints) score.append(element('span', strings.pointsUnit, 'ranking-unit'));
-  const detail = [];
-  if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
-  if (entry.cuts) detail.push(entry.cuts.toLocaleString(locale) + (lang === 'zh' ? ' 套拆题' : entry.cuts === 1 ? ' cut' : ' cuts'));
-  detail.push(period);
-  result.append(score, element('span', detail.join(' · '), 'ranking-period'));
-  return result;
-}
-
-function updateRankingTimes() {
-  for (const date of document.querySelectorAll('[data-rank-time]')) {
-    date.textContent = rankingTimeText(Number(date.dataset.rankTime));
-  }
-}
-
-const harnessLabels = {
-  "codex": "Codex",
-  "claude-code": "Claude Code",
-  "cursor": "Cursor",
-  "gemini-cli": "Gemini CLI",
-  "opencode": "OpenCode",
-  "kimi-code": "Kimi Code",
-  "minimax-code": "MiniMax Code",
-  "zcode": "ZCode",
-  "qwen-code": "Qwen Code",
-  "qoder": "Qoder",
-  "qoder-cn": "Qoder CN",
-  "lingma": "通义灵码 / Lingma",
-  "trae": "TRAE",
-  "codebuddy": "CodeBuddy",
-  "comate": "Baidu Comate",
-  "codegeex": "CodeGeeX",
-  "iflycode": "iFlyCode",
-  "github-copilot": "GitHub Copilot",
-  "github-copilot-cli": "GitHub Copilot CLI",
-  "windsurf": "Windsurf",
-  "cline": "Cline",
-  "roo-code": "Roo Code",
-  "kilo-code": "Kilo Code",
-  "continue": "Continue",
-  "aider": "Aider",
-  "goose": "Goose",
-  "openhands": "OpenHands",
-  "kiro": "Kiro",
-  "amazon-q": "Amazon Q Developer",
-  "augment-code": "Augment Code",
-  "auggie": "Auggie",
-  "devin": "Devin",
-  "devin-desktop": "Devin Desktop",
-  "jetbrains-ai": "JetBrains AI Assistant",
-  "jetbrains-air": "JetBrains Air",
-  "junie": "Junie",
-  "zed": "Zed",
-  "warp": "Warp",
-  "tabnine": "Tabnine",
-  "replit-agent": "Replit Agent",
-  "factory-droid": "Factory Droid",
-  "mistral-vibe": "Mistral Vibe",
-  "pi": "Pi",
-  "antigravity": "Google Antigravity",
-  "hermes-agent": "Hermes Agent",
-  "swe-agent": "SWE-agent",
-  "mini-swe-agent": "mini-SWE-agent",
-  "open-interpreter": "Open Interpreter"
-};
-
-function agentName(name) {
-  if (!name || name === 'unknown') return lang === 'zh' ? '未记录／未知' : 'Unknown / unrecorded';
-  if (name === 'other') return lang === 'zh' ? '其他工具' : 'Other tools';
-  return Object.hasOwn(harnessLabels, name) ? harnessLabels[name] : name;
-}
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-const XLINK_NS = 'http://www.w3.org/1999/xlink';
-const BRAND_ICON_KEY = /^[a-z0-9][a-z0-9-]{0,31}$/;
-let brandSpritePromise = null;
-
-function ensureBrandSprite() {
-  if (brandSpritePromise || document.getElementById('agent-brand-sprite')) return;
-  const spriteUrl = document.getElementById('rankings')?.dataset.brandSprite || 'agent-icons.svg';
-  brandSpritePromise = fetch(spriteUrl)
-    .then(res => (res.ok ? res.text() : ''))
-    .then(markup => {
-      if (!markup || document.getElementById('agent-brand-sprite')) return;
-      const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
-      const parsed = doc.documentElement;
-      if (!parsed || parsed.localName !== 'svg' || doc.querySelector('parsererror')) return;
-      const svg = document.importNode(parsed, true);
-      svg.id = 'agent-brand-sprite';
-      svg.setAttribute('aria-hidden', 'true');
-      svg.style.position = 'absolute';
-      svg.style.width = '0';
-      svg.style.height = '0';
-      svg.style.overflow = 'hidden';
-      svg.style.pointerEvents = 'none';
-      document.body.prepend(svg);
-    })
-    .catch(() => { brandSpritePromise = null; });
-}
-
-function agentBrandIcon(entry, kind = 'models') {
-  const name = typeof entry === 'string' ? entry : (entry?.name || '');
-  let key = entry && typeof entry === 'object' && typeof entry.icon === 'string' && BRAND_ICON_KEY.test(entry.icon)
-    ? entry.icon
-    : null;
-  if (!key && kind === 'providers' && name === 'unknown') key = 'provider-unknown';
-  const icon = element('span', key ? '' : name.slice(0, 1).toUpperCase(), 'agent-brand-icon');
-  icon.setAttribute('aria-hidden', 'true');
-  if (key) {
-    ensureBrandSprite();
-    icon.classList.add('has-brand');
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('class', 'agent-brand-svg');
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS(SVG_NS, 'use');
-    use.setAttribute('href', '#brand-' + key);
-    use.setAttributeNS(XLINK_NS, 'xlink:href', '#brand-' + key);
-    svg.append(use);
-    icon.append(svg);
-  }
-  return icon;
-}
-
-function renderAgentRankingRow(entry, index, kind = 'models') {
-  const isProvider = kind === 'providers' || kind === true;
-  const item = element('li', undefined, 'ranking-row agent-ranking-row');
-  if (index < 3) item.dataset.rank = String(index + 1);
-  const labelText = isProvider && entry.name === 'unknown'
-    ? (lang === 'zh' ? '未识别厂商' : 'Unidentified provider')
-    : agentName(entry.name);
-  const name = element('div', undefined, 'ranking-name agent-brand-name');
-  name.append(agentBrandIcon(entry, kind), element('strong', labelText, 'agent-brand-label'));
-  if (isProvider && Array.isArray(entry.models) && entry.models.length) {
-    const showLabel = lang === 'zh' ? '查看旗下模型' : 'Show models';
-    const hideLabel = lang === 'zh' ? '收起旗下模型' : 'Hide models';
-    const toggle = element('button', showLabel, 'provider-toggle');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', 'false');
-    let subList = null;
-    toggle.addEventListener('click', () => {
-      const expanded = toggle.getAttribute('aria-expanded') === 'true';
-      if (!subList) {
-        subList = element('ol', undefined, 'ranking-list provider-models-list');
-        subList.append(...entry.models.map((m, i) => renderAgentRankingRow(m, i, 'models')));
-        item.append(subList);
-      }
-      toggle.setAttribute('aria-expanded', String(!expanded));
-      subList.getAnimations().forEach(animation => animation.cancel());
-      subList.hidden = false;
-      if (motionOK()) {
-        const height = subList.offsetHeight + 'px';
-        const frames = [{height: '0px', opacity: 0}, {height, opacity: 1}];
-        subList.style.overflow = 'hidden';
-        const motion = subList.animate(expanded ? frames.reverse() : frames, {duration: 220, easing: EASE_OUT});
-        motion.onfinish = () => { subList.style.overflow = ''; subList.hidden = expanded; };
-        motion.oncancel = () => { subList.style.overflow = ''; };
-      } else {
-        subList.hidden = expanded;
-      }
-      toggle.textContent = expanded ? showLabel : hideLabel;
-      const scrollBox = item.closest('.ranking-scroll');
-      if (scrollBox) updateRankingFade(scrollBox);
-    });
-    name.append(toggle);
-  }
-  item.append(element('span', index + 1, 'ranking-position'), name,
-    renderRankingResult(entry, strings.rankingPeriods.all_time));
-  return item;
-}
-
-let agentDimension = 'providers';
-
-function seedRankingFeeds(rankings, agentRankings) {
-  rankingsEpoch += 1;
-  const setFeed = (key, rows, total) => {
-    const items = Array.isArray(rows) ? rows.slice() : [];
-    const resolvedTotal = Number.isSafeInteger(total) ? Math.max(total, items.length) : items.length;
-    rankingFeeds[key] = {
-      items,
-      total: resolvedTotal,
-      hasMore: items.length < resolvedTotal,
-      loading: false,
-      epoch: rankingsEpoch,
-    };
-  };
-  setFeed('all_time', rankings?.all_time, rankings?.all_time_total ?? rankings?.contributors);
-  setFeed('hour', rankings?.hour, rankings?.hour_total);
-  const totals = agentRankings?.totals || {};
-  setFeed('providers', agentRankings?.providers, totals.providers);
-  setFeed('models', agentRankings?.models, totals.models);
-  setFeed('harnesses', agentRankings?.harnesses, totals.harnesses);
-}
-
-function updateRankingFade(scrollEl, hasMoreRemote = false) {
-  const canScrollDown = scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop > 6;
-  scrollEl.classList.toggle('has-more-below', canScrollDown || hasMoreRemote);
-}
-
-function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
-  if (rankingObserver) {
-    rankingObserver.disconnect();
-    rankingObserver = null;
-  }
-  if (activeRankingScroll && activeRankingScroll._onRankingScroll) {
-    activeRankingScroll.removeEventListener('scroll', activeRankingScroll._onRankingScroll);
-    delete activeRankingScroll._onRankingScroll;
-  }
-  activeRankingScroll = scrollEl;
-  const feed = rankingFeeds[key] || { items: [], total: 0, hasMore: false, loading: false, epoch: rankingsEpoch };
-  scrollEl.scrollTop = 0;
-
-  if (!feed.items.length && !feed.hasMore) {
-    scrollEl.replaceChildren(element('li', emptyText, 'ranking-empty'));
-    scrollEl.classList.remove('has-more-below');
-    return;
-  }
-
-  let rendered = 0;
-  const sentinel = element('li', '', 'ranking-sentinel');
-  sentinel.setAttribute('aria-hidden', 'true');
-  scrollEl.replaceChildren(sentinel);
-
-  function appendLocalBatch() {
-    const nextEnd = Math.min(feed.items.length, rendered + RANKINGS_BATCH);
-    if (nextEnd <= rendered) return false;
-    const frag = document.createDocumentFragment();
-    for (let i = rendered; i < nextEnd; i += 1) {
-      frag.append(renderRow(feed.items[i], i));
-    }
-    rendered = nextEnd;
-    scrollEl.insertBefore(frag, sentinel);
-    if (rendered >= feed.items.length && !feed.hasMore) sentinel.remove();
-    updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore);
-    return true;
-  }
-
-  async function ensureMore() {
-    if (!scrollEl.isConnected || feed.epoch !== rankingsEpoch) return;
-    if (appendLocalBatch()) return;
-    if (!feed.hasMore || feed.loading) return;
-    feed.loading = true;
-    const requestEpoch = feed.epoch;
-    const offset = feed.items.length;
-    try {
-      const response = await fetch(
-        'api/rankings?mode=' + encodeURIComponent(key) + '&offset=' + offset + '&limit=' + RANKINGS_BATCH
-      );
-      if (!response.ok) throw new Error('rankings_fetch_failed');
-      const page = await response.json();
-      if (requestEpoch !== rankingsEpoch || !scrollEl.isConnected) return;
-      const incoming = Array.isArray(page.items) ? page.items : [];
-      if (offset === feed.items.length && incoming.length) {
-        feed.items.push(...incoming);
-      }
-      if (Number.isSafeInteger(page.total)) feed.total = Math.max(page.total, feed.items.length);
-      feed.hasMore = Boolean(page.has_more) && incoming.length > 0 && feed.items.length < feed.total;
-      appendLocalBatch();
-      if (!feed.hasMore && rendered >= feed.items.length) sentinel.remove();
-      updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore);
-    } catch {
-      feed.hasMore = false;
-      if (rendered >= feed.items.length) sentinel.remove();
-      updateRankingFade(scrollEl, false);
-    } finally {
-      feed.loading = false;
-    }
-  }
-
-  appendLocalBatch();
-  const onScroll = () => {
-    updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore);
-    if (scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop < 180) {
-      ensureMore();
-    }
-  };
-  scrollEl._onRankingScroll = onScroll;
-  scrollEl.addEventListener('scroll', onScroll, { passive: true });
-  if ('IntersectionObserver' in window && sentinel.isConnected) {
-    rankingObserver = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) ensureMore();
-    }, { root: scrollEl, rootMargin: '180px 0px' });
-    rankingObserver.observe(sentinel);
-  }
-  requestAnimationFrame(() => updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore));
-}
-
-function renderAgentColumns(container) {
-  const labels = lang === 'zh'
-    ? {providers: '模型厂商', models: '具体模型', harnesses: 'Harness 工具'}
-    : {providers: 'Model providers', models: 'Models', harnesses: 'Harness tools'};
-  const controls = element('div', undefined, 'agent-ranking-views');
-  const modes = element('div', undefined, 'rankings-modes');
-  modes.setAttribute('role', 'group');
-  modes.setAttribute('aria-label', lang === 'zh' ? '榜单分类' : 'Leaderboard categories');
-  controls.append(modes);
-  for (const [key, label] of Object.entries(labels)) {
-    const button = element('button', label);
-    button.type = 'button';
-    button.dataset.agentDimension = key;
-    button.setAttribute('aria-pressed', String(key === agentDimension));
-    button.onclick = () => {
-      agentDimension = key;
-      renderRankingMode();
-      container.querySelector('[data-agent-dimension="' + key + '"]')?.focus();
-      staggerIn(container.querySelector('.ranking-scroll'));
-    };
-    modes.append(button);
-  }
-  const list = element('ol', undefined, 'ranking-list ranking-scroll');
-  list.setAttribute('aria-label', labels[agentDimension]);
-  const previousModes = container.querySelector('.rankings-modes.pill-ready');
-  if (previousModes) {
-    modes.className = previousModes.className;
-    modes.style.cssText = previousModes.style.cssText;
-  }
-  container.replaceChildren(controls, list);
-  if (previousModes) getComputedStyle(modes, '::before').width;
-  placePill(modes);
-  const empty = agentRankingsData
-    ? (lang === 'zh' ? '暂无通过验证的记录。' : 'No verified contributions yet.')
-    : strings.rankingsUnavailable;
-  mountProgressiveRankings(list, agentDimension, (entry, index) => renderAgentRankingRow(entry, index, agentDimension), empty);
-}
-
-function renderRankingMode() {
-  if (!rankingsData) return;
-  const agents = rankingMode === 'agents';
-  const columns = document.getElementById('agent-ranking-columns');
-  columns.hidden = !agents;
-  rankingsList.hidden = agents;
-  document.getElementById('agent-ranking-controls').hidden = !agents;
-  document.querySelector('.ranking-candidate').hidden = agents;
-  document.getElementById('rankings-summary').textContent = agents
-    ? (lang === 'zh' ? '按本研究台的累计贡献积分排列。' : 'Ranked by total contribution points on this research desk.')
-    : strings.rankingsSummary(rankingsData.contributors.toLocaleString(locale), rankingsData.proofs.toLocaleString(locale));
-  if (agents) {
-    renderAgentColumns(columns);
-    const total = rankingFeeds[agentDimension]?.total ?? 0;
-    rankingsAnnouncement.textContent = lang === 'zh' ? '共 ' + total + ' 项。' : total + ' entries.';
-  } else {
-    const empty = rankingMode === 'hour' ? strings.noHourContributors : strings.noContributors;
-    mountProgressiveRankings(rankingsList, rankingMode, (entry, index) => renderRankingRow(entry, index, rankingMode), empty);
-    const total = rankingFeeds[rankingMode]?.total ?? 0;
-    document.getElementById('ranking-next-place').textContent = String(total + 1);
-    rankingsAnnouncement.textContent = strings.rankingsCount(total);
-  }
-}
-
-function selectRankingMode(mode) {
-  rankingMode = mode;
-  for (const button of rankingsModes) button.setAttribute('aria-pressed', String(button.dataset.rankingMode === mode));
-  renderRankingMode();
-  placePill(rankingsModes[0]?.parentElement);
-}
-
-function renderRankings(rankings, agentRankings) {
-  if (!rankings) {
-    if (!rankingsData) rankingsList.replaceChildren(element('li', strings.rankingsUnavailable, 'ranking-empty'));
-    return;
-  }
-  const snapshot = JSON.stringify({rankings, agentRankings});
-  if (rankingsSnapshot === snapshot) {
-    updateRankingTimes();
-    return;
-  }
-  rankingsData = rankings;
-  agentRankingsData = agentRankings || null;
-  rankingsSnapshot = snapshot;
-  seedRankingFeeds(rankings, agentRankings);
-  document.getElementById('rankings-summary').textContent = strings.rankingsSummary(
-    rankings.contributors.toLocaleString(locale), rankings.proofs.toLocaleString(locale)
-  );
-  selectRankingMode(rankingMode ?? (rankings.hour.length ? 'hour' : 'all_time'));
-}
-
-for (const button of rankingsModes) {
-  button.addEventListener('click', () => {
-    selectRankingMode(button.dataset.rankingMode);
-    staggerIn(rankingMode === 'agents' ? document.querySelector('#agent-ranking-columns .ranking-scroll') : rankingsList);
-  });
-}
-
 function showDeskNotice(message) {
-  if (deskNotice.textContent !== message) deskNotice.textContent = message;
-  deskNotice.hidden = !message;
+  if (dom.deskNotice.textContent !== message) dom.deskNotice.textContent = message;
+  dom.deskNotice.hidden = !message;
 }
-
-let frontierKeys = null;
 
 function renderDesk(desk) {
   renderRankings(desk?.rankings, desk?.agent_rankings);
   document.getElementById('frontier-events')?.classList.remove('is-loading');
   if (!desk) {
-    showDeskNotice(lastDesk === null ? strings.deskUnavailable : strings.stale);
-    if (lastDesk === null) {
-      deskActivity.replaceChildren();
+    showDeskNotice(appState.lastDesk === null ? strings.deskUnavailable : strings.stale);
+    if (appState.lastDesk === null) {
+      dom.deskActivity.replaceChildren();
     }
     return;
   }
   showDeskNotice('');
   const snapshot = JSON.stringify(desk);
-  if (lastDesk === snapshot) return;
-  lastDesk = snapshot;
+  if (appState.lastDesk === snapshot) return;
+  appState.lastDesk = snapshot;
   setLive(document.getElementById('desk-active'), desk.active.toLocaleString(locale));
   setLive(document.getElementById('live-hero'), desk.active.toLocaleString(locale));
   setLive(document.getElementById('hero-sessions'), desk.sessions.toLocaleString(locale));
   document.documentElement.classList.toggle('is-live', desk.active > 0);
   const frontier = document.getElementById('frontier-events');
-  const seenFrontier = frontierKeys;
-  frontierKeys = new Set();
+  const seenFrontier = appState.frontierKeys;
+  appState.frontierKeys = new Set();
   frontier.replaceChildren(...desk.activities.slice(0, 2).map(activity => {
     const item = element('div', undefined, 'frontier-entry');
     const key = activity.at + '/' + activity.kind + '/' + activity.lemma_id;
-    frontierKeys.add(key);
+    appState.frontierKeys.add(key);
     if (seenFrontier && !seenFrontier.has(key) && motionOK()) item.classList.add('is-new');
     item.append(element('small', eventTime.format(new Date(activity.at * 1000))),
       element('strong', strings.activities[activity.kind] || strings.event),
@@ -1358,72 +1553,33 @@ function renderDesk(desk) {
   }));
   if (!desk.activities.length) frontier.textContent = strings.noActivity;
   setLive(document.getElementById('desk-sessions'), desk.sessions.toLocaleString(locale));
-  activityItems = desk.activities;
+  appState.activityItems = desk.activities;
   renderActivityPage();
 }
 
-function bindPageInput(input, getCurrent, getTotal, onJump) {
-  if (!input) return;
-  const commit = () => {
-    const raw = input.value.trim();
-    const total = Math.max(1, getTotal());
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || !/^[0-9]+$/.test(raw)) {
-      input.value = String(getCurrent());
-      return;
-    }
-    const target = Math.max(1, Math.min(total, parsed));
-    input.value = String(target);
-    if (target !== getCurrent()) onJump(target);
-  };
-  input.addEventListener('focus', () => input.select());
-  input.addEventListener('keydown', event => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      commit();
-      input.blur();
-    } else if (event.key === 'Escape') {
-      input.value = String(getCurrent());
-      input.blur();
-    }
-  });
-  input.addEventListener('blur', commit);
-}
-
-const activityPageSize = 9;
-const activityFirst = document.getElementById('activity-first');
-const activityPrev = document.getElementById('activity-prev');
-const activityNext = document.getElementById('activity-next');
-const activityLast = document.getElementById('activity-last');
-const activityInput = document.getElementById('activity-input');
-const activityTotal = document.getElementById('activity-total');
-const activityPageLabel = document.getElementById('activity-page');
-let activityItems = [];
-let activityPage = 0;
-
 function activityTotalPages() {
-  return Math.max(1, Math.ceil(activityItems.length / activityPageSize));
+  return Math.max(1, Math.ceil(appState.activityItems.length / ACTIVITY_PAGE_SIZE));
 }
 
 function renderActivityPage() {
   const totalPages = activityTotalPages();
-  if (activityPage >= totalPages) activityPage = totalPages - 1;
-  const start = activityPage * activityPageSize;
-  const slice = activityItems.slice(start, start + activityPageSize);
-  deskActivity.replaceChildren(...(slice.length
+  if (appState.activityPage >= totalPages) appState.activityPage = totalPages - 1;
+  const start = appState.activityPage * ACTIVITY_PAGE_SIZE;
+  const slice = appState.activityItems.slice(start, start + ACTIVITY_PAGE_SIZE);
+  dom.deskActivity.replaceChildren(...(slice.length
     ? slice.map(renderActivity) : [element('li', strings.noActivity, 'empty-state')]));
-  const current = activityPage + 1;
-  if (activityFirst) activityFirst.disabled = current <= 1;
-  if (activityPrev) activityPrev.disabled = current <= 1;
-  if (activityNext) activityNext.disabled = current >= totalPages;
-  if (activityLast) activityLast.disabled = current >= totalPages;
-  if (activityInput) {
-    activityInput.value = String(current);
-    activityInput.disabled = totalPages <= 1;
+  const current = appState.activityPage + 1;
+  if (dom.activityFirst) dom.activityFirst.disabled = current <= 1;
+  if (dom.activityPrev) dom.activityPrev.disabled = current <= 1;
+  if (dom.activityNext) dom.activityNext.disabled = current >= totalPages;
+  if (dom.activityLast) dom.activityLast.disabled = current >= totalPages;
+  if (dom.activityInput) {
+    dom.activityInput.value = String(current);
+    dom.activityInput.disabled = totalPages <= 1;
   }
-  if (activityTotal) activityTotal.textContent = String(totalPages);
-  if (activityPageLabel) {
-    activityPageLabel.textContent = lang === 'zh'
+  if (dom.activityTotal) dom.activityTotal.textContent = String(totalPages);
+  if (dom.activityPageLabel) {
+    dom.activityPageLabel.textContent = lang === 'zh'
       ? '第 ' + current + ' / ' + totalPages + ' 页'
       : 'Page ' + current + ' of ' + totalPages;
   }
@@ -1432,22 +1588,16 @@ function renderActivityPage() {
 function goActivityPage(targetPage) {
   const totalPages = activityTotalPages();
   const clamped = Math.max(1, Math.min(totalPages, targetPage));
-  activityPage = clamped - 1;
+  appState.activityPage = clamped - 1;
   renderActivityPage();
 }
 
-if (activityFirst) activityFirst.addEventListener('click', () => goActivityPage(1));
-if (activityPrev) activityPrev.addEventListener('click', () => goActivityPage(activityPage));
-if (activityNext) activityNext.addEventListener('click', () => goActivityPage(activityPage + 2));
-if (activityLast) activityLast.addEventListener('click', () => goActivityPage(activityTotalPages()));
-bindPageInput(activityInput, () => activityPage + 1, activityTotalPages, goActivityPage);
-
 function renderResults(results) {
   const snapshot = JSON.stringify(results);
-  if (lastResults === snapshot) return;
-  lastResults = snapshot;
+  if (appState.lastResults === snapshot) return;
+  appState.lastResults = snapshot;
   const expanded = new Set(Array.from(
-    verificationLog.querySelectorAll('details[open]'), details => details.parentElement.dataset.run
+    dom.verificationLog.querySelectorAll('details[open]'), details => details.parentElement.dataset.run
   ));
   const entries = results.map(run => {
     const entry = renderLogEntry(run);
@@ -1457,151 +1607,64 @@ function renderResults(results) {
     }
     return entry;
   });
-  verificationLog.replaceChildren(...(entries.length ? entries : [element('p', strings.noRecords, 'empty-state')]));
+  dom.verificationLog.replaceChildren(...(entries.length ? entries : [element('p', strings.noRecords, 'empty-state')]));
 }
 
-// Display 5 records per UI page so the right card naturally matches the left card's height.
-const recordPageSize = 5;
-const recordFirst = document.getElementById('record-first');
-const recordPrev = document.getElementById('record-prev');
-const recordNext = document.getElementById('record-next');
-const recordLast = document.getElementById('record-last');
-const recordInput = document.getElementById('record-input');
-const recordTotal = document.getElementById('record-total');
-const recordRetry = document.getElementById('record-retry');
-const recordStatus = document.getElementById('record-status');
-const recordPage = document.getElementById('record-page');
-let currentRecordPage = 1;
-let totalRecordPages = 1;
-let recordLoaded = false;
-let recordPending = false;
-let recordVisible = false;
-let retryRecordPage = 1;
-let latestRecordKey = '';
-let displayedHead = null;
-
 function syncRecordControls() {
-  const locked = recordPending || !recordLoaded;
-  if (recordFirst) recordFirst.disabled = locked || currentRecordPage <= 1;
-  if (recordPrev) recordPrev.disabled = locked || currentRecordPage <= 1;
-  if (recordNext) recordNext.disabled = locked || currentRecordPage >= totalRecordPages;
-  if (recordLast) recordLast.disabled = locked || currentRecordPage >= totalRecordPages;
-  if (recordInput) {
-    recordInput.value = String(currentRecordPage);
-    recordInput.disabled = locked || totalRecordPages <= 1;
+  const locked = appState.recordPending || !appState.recordLoaded;
+  if (dom.recordFirst) dom.recordFirst.disabled = locked || appState.currentRecordPage <= 1;
+  if (dom.recordPrev) dom.recordPrev.disabled = locked || appState.currentRecordPage <= 1;
+  if (dom.recordNext) dom.recordNext.disabled = locked || appState.currentRecordPage >= appState.totalRecordPages;
+  if (dom.recordLast) dom.recordLast.disabled = locked || appState.currentRecordPage >= appState.totalRecordPages;
+  if (dom.recordInput) {
+    dom.recordInput.value = String(appState.currentRecordPage);
+    dom.recordInput.disabled = locked || appState.totalRecordPages <= 1;
   }
-  if (recordTotal) recordTotal.textContent = String(totalRecordPages);
+  if (dom.recordTotal) dom.recordTotal.textContent = String(appState.totalRecordPages);
 }
 
 async function loadRecordPage(targetPage) {
-  if (recordPending) return;
+  if (appState.recordPending) return;
   const pageNum = Math.max(1, Math.floor(targetPage) || 1);
-  const requestedHead = latestRecordKey;
-  recordPending = true;
+  const requestedHead = appState.latestRecordKey;
+  appState.recordPending = true;
   syncRecordControls();
-  if (recordRetry) recordRetry.hidden = true;
-  if (recordStatus) recordStatus.hidden = true;
+  if (dom.recordRetry) dom.recordRetry.hidden = true;
+  if (dom.recordStatus) dom.recordStatus.hidden = true;
   try {
-    const response = await fetch('api/records?view=summary&page=' + encodeURIComponent(String(pageNum)) + '&limit=' + recordPageSize,
+    const response = await fetch('api/records?view=summary&page=' + encodeURIComponent(String(pageNum)) + '&limit=' + RECORD_PAGE_SIZE,
       {signal: AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('Records unavailable');
     const data = await response.json();
     const results = Array.isArray(data.results) ? data.results : [];
     const total = Number.isInteger(data.total) ? data.total : results.length;
-    totalRecordPages = Number.isInteger(data.pages) && data.pages > 0
-      ? data.pages : Math.max(1, Math.ceil(total / recordPageSize));
-    currentRecordPage = Number.isInteger(data.page) && data.page > 0
-      ? Math.min(data.page, totalRecordPages) : Math.min(pageNum, totalRecordPages);
-    recordLoaded = true;
-    if (currentRecordPage === 1) displayedHead = requestedHead;
+    appState.totalRecordPages = Number.isInteger(data.pages) && data.pages > 0
+      ? data.pages : Math.max(1, Math.ceil(total / RECORD_PAGE_SIZE));
+    appState.currentRecordPage = Number.isInteger(data.page) && data.page > 0
+      ? Math.min(data.page, appState.totalRecordPages) : Math.min(pageNum, appState.totalRecordPages);
+    appState.recordLoaded = true;
+    if (appState.currentRecordPage === 1) appState.displayedHead = requestedHead;
     renderResults(results);
-    if (recordPage) {
-      recordPage.textContent = lang === 'zh'
-        ? '第 ' + currentRecordPage + ' / ' + totalRecordPages + ' 页'
-        : 'Page ' + currentRecordPage + ' of ' + totalRecordPages;
+    if (dom.recordPage) {
+      dom.recordPage.textContent = lang === 'zh'
+        ? '第 ' + appState.currentRecordPage + ' / ' + appState.totalRecordPages + ' 页'
+        : 'Page ' + appState.currentRecordPage + ' of ' + appState.totalRecordPages;
     }
   } catch {
-    retryRecordPage = pageNum;
-    if (recordRetry) recordRetry.hidden = false;
-    if (recordStatus) {
-      recordStatus.textContent = strings.failure;
-      recordStatus.hidden = false;
+    appState.retryRecordPage = pageNum;
+    if (dom.recordRetry) dom.recordRetry.hidden = false;
+    if (dom.recordStatus) {
+      dom.recordStatus.textContent = strings.failure;
+      dom.recordStatus.hidden = false;
     }
   } finally {
-    recordPending = false;
+    appState.recordPending = false;
     syncRecordControls();
   }
 }
 
-if (recordFirst) recordFirst.addEventListener('click', () => loadRecordPage(1));
-if (recordPrev) recordPrev.addEventListener('click', () => loadRecordPage(currentRecordPage - 1));
-if (recordNext) recordNext.addEventListener('click', () => loadRecordPage(currentRecordPage + 1));
-if (recordLast) recordLast.addEventListener('click', () => loadRecordPage(totalRecordPages));
-if (recordRetry) recordRetry.addEventListener('click', () => loadRecordPage(retryRecordPage));
-bindPageInput(recordInput, () => currentRecordPage, () => totalRecordPages, loadRecordPage);
-new IntersectionObserver(([entry]) => {
-  recordVisible = entry.isIntersecting;
-  if (recordVisible && (!recordLoaded || (currentRecordPage === 1 && displayedHead !== latestRecordKey))) {
-    loadRecordPage(1);
-  }
-}, {rootMargin: '200px'}).observe(verificationLog);
-
-let lemmaSearchTimer;
-const lemmaDisclosure = lemmaSearch.closest('details');
-lemmaDisclosure?.addEventListener('toggle', () => {
-  if (lemmaDisclosure.open && !lemmaListRequested) setPage(1);
-});
-lemmaSearch.addEventListener('focus', () => { if (!lemmaListRequested) setPage(1); });
-lemmaSearch.addEventListener('input', () => {
-  clearTimeout(lemmaSearchTimer);
-  lemmaSearchTimer = setTimeout(() => setPage(1), 250);
-});
-lemmaState.addEventListener('change', () => setPage(1));
-
-document.addEventListener('keydown', event => {
-  if (event.key !== '/' || event.altKey || event.ctrlKey || event.metaKey ||
-      lemmaDialog.open || lemmaSearch.disabled || event.target.closest('input, textarea, select, [contenteditable]')) return;
-  event.preventDefault();
-  lemmaSearch.focus();
-});
-
-const stageNews = document.getElementById('stage-news-dialog');
-if (!topic && stageNews && typeof stageNews.showModal === 'function') {
-  const seenKey = 'goldbach.stage-news.zhihu-hot-2026-12-03-top1';
-  let seen = false;
-  try { seen = localStorage.getItem(seenKey) === '1'; } catch {}
-  stageNews.addEventListener('close', () => {
-    try { localStorage.setItem(seenKey, '1'); } catch {}
-  });
-  stageNews.querySelector('a[href="#stage-results-news"]')?.addEventListener('click', () => {
-    stageNews.close();
-    document.getElementById('stage-results-news')?.focus({preventScroll: true});
-  });
-  stageNews.querySelector('[data-news-video], [data-news-link]')?.addEventListener('click', () => stageNews.close());
-  const hasDeepLink = location.hash || new URLSearchParams(location.search).has('lemma');
-  if (!seen && !hasDeepLink) stageNews.showModal();
-}
-
-const exponentPanel = document.getElementById('lpf-record');
-const researchNews = document.getElementById('lpf-news');
-if (researchNews && typeof researchNews.showModal === 'function') {
-  const opener = document.getElementById('lpf-news-open');
-  const seenKey = 'quadratic-primes.news.coe-2026-s41cw';
-  opener.addEventListener('click', event => {
-    event.preventDefault();
-    researchNews.showModal();
-  });
-  researchNews.addEventListener('close', () => {
-    try { localStorage.setItem(seenKey, '1'); } catch {}
-    opener.focus({preventScroll: true});
-  });
-  let seen = false;
-  try { seen = localStorage.getItem(seenKey) === '1'; } catch {}
-  if (!seen) researchNews.showModal();
-}
-
 function renderExponent(record) {
-  if (!exponentPanel) return;
+  if (!dom.exponentPanel) return;
   const current = document.getElementById('lpf-current');
   const notice = document.getElementById('lpf-notice');
   if (!record?.current) {
@@ -1624,7 +1687,35 @@ function renderExponent(record) {
   notice.textContent = '';
 }
 
-const researchMap = (() => {
+function initRecords() {
+  if (dom.activityFirst) dom.activityFirst.addEventListener('click', () => goActivityPage(1));
+  if (dom.activityPrev) dom.activityPrev.addEventListener('click', () => goActivityPage(appState.activityPage));
+  if (dom.activityNext) dom.activityNext.addEventListener('click', () => goActivityPage(appState.activityPage + 2));
+  if (dom.activityLast) dom.activityLast.addEventListener('click', () => goActivityPage(activityTotalPages()));
+  bindPageInput(dom.activityInput, () => appState.activityPage + 1, activityTotalPages, goActivityPage);
+
+  if (dom.recordFirst) dom.recordFirst.addEventListener('click', () => loadRecordPage(1));
+  if (dom.recordPrev) dom.recordPrev.addEventListener('click', () => loadRecordPage(appState.currentRecordPage - 1));
+  if (dom.recordNext) dom.recordNext.addEventListener('click', () => loadRecordPage(appState.currentRecordPage + 1));
+  if (dom.recordLast) dom.recordLast.addEventListener('click', () => loadRecordPage(appState.totalRecordPages));
+  if (dom.recordRetry) dom.recordRetry.addEventListener('click', () => loadRecordPage(appState.retryRecordPage));
+  bindPageInput(dom.recordInput, () => appState.currentRecordPage, () => appState.totalRecordPages, loadRecordPage);
+
+  if (dom.verificationLog && typeof IntersectionObserver === 'function') {
+    new IntersectionObserver(([entry]) => {
+      appState.recordVisible = entry.isIntersecting;
+      if (appState.recordVisible && (!appState.recordLoaded || (appState.currentRecordPage === 1 && appState.displayedHead !== appState.latestRecordKey))) {
+        loadRecordPage(1);
+      }
+    }, {rootMargin: '200px'}).observe(dom.verificationLog);
+  }
+}
+
+// --- deploy/src/js/research-map.mjs ---
+// Interactive research-map chalkboard DAG and route detail view.
+
+
+function createResearchMap() {
 const root=document.getElementById('research-map-v4');
 let tracks=[],T=new Map(),G=new Map(),groups=new Map(),upstream=new Map(),initialized=false;
 let routeMetrics = {}, totalTasks = 0, trackData = null, trackPage = 1, trackRequest = 0;
@@ -1826,169 +1917,10 @@ function update(incoming, counts, total) {
  } else {renderBoard();renderFocus()}
 }
 return {update,setProgram(value){field=value;if(initialized&&!currentTrack)renderBoard()},clearFocus(){if(!focus||currentTrack)return false;setFocus(null);return true}};
-})();
-
-let cachedRevision;
-let overviewTracks = [];
-let lastOverviewAt = 0;
-const OVERVIEW_MIN_INTERVAL = 30000;
-
-async function loadStatus() {
-  if (loading || document.hidden) return;
-  loading = true;
-  const request = new AbortController();
-  const timeout = window.setTimeout(() => request.abort(), 30000);
-  try {
-    const params = new URLSearchParams({lang});
-    if (cachedRevision) params.set('known_tracks', cachedRevision);
-    const response = await fetch('api/overview?' + params, {signal: request.signal});
-    if (!response.ok) throw new Error('Status request failed');
-    const data = await response.json();
-    lastOverviewAt = Date.now();
-    const { counts, results, desk, lpf_record, catalogue_revision } = data;
-    if (lastGaps !== null && cachedRevision !== catalogue_revision) {
-      window.location.reload();
-      return;
-    }
-    cachedRevision = catalogue_revision;
-    const pageRevision = document.querySelector('meta[name="catalogue-revision"]')?.content;
-    // The staging public data snapshot and the read-only Git mirror refresh separately.
-    const independentSnapshot = document.querySelector('meta[name="goldbach-public-snapshot"]')?.content === 'independent';
-    if (!independentSnapshot && pageRevision && catalogue_revision && pageRevision !== catalogue_revision) {
-      window.location.reload();
-      return;
-    }
-    renderExponent(lpf_record);
-    setLive(document.getElementById('hero-available'), data.available.toLocaleString(locale));
-    const latest = results[0];
-    document.getElementById('news-verdict').textContent = latest
-      ? latest.lemma_id + (latest.kind && latest.kind !== 'prove' ? ' · ' + latest.kind : '') + ' · ' + (latest.verdict === 'ACCEPTED' ? strings.accepted : strings.rejected)
-      : strings.noRecords;
-    updateRouteActivity(data.panel_counts);
-    if (data.tracks) overviewTracks = data.tracks;
-    researchMap.update(overviewTracks, data.route_counts, counts.published);
-    renderProgramCounts(data.program_counts);
-    if (lastGaps === null) {
-      const requested = new URLSearchParams(window.location.search).get('lemma');
-      if (requested) openGap(requested);
-    }
-    lastGaps = true;
-    lemmaSearch.disabled = false;
-    lemmaState.disabled = false;
-    for (const name of ['accepted', 'open', 'published', 'attempts']) {
-      setLive(document.getElementById('count-' + name), counts[name].toLocaleString(locale), counts[name]);
-    }
-    const proofProgress = document.getElementById('proof-progress');
-    if (proofProgress) {
-      proofProgress.max = Math.max(1, counts.published);
-      proofProgress.value = counts.accepted;
-      document.getElementById('proof-progress-caption').textContent =
-        counts.accepted.toLocaleString(locale) + ' / ' + counts.published.toLocaleString(locale);
-      proofProgress.closest('.target-progress')?.toggleAttribute('data-empty', counts.accepted === 0);
-    }
-    latestRecordKey = latest ? latest.run_id + '/' + latest.run_attempt : '';
-    if (recordVisible && (!recordLoaded || (currentRecordPage === 1 && displayedHead !== latestRecordKey))) {
-      loadRecordPage(1);
-    }
-    renderDesk(desk);
-  } catch {
-    renderExponent(null);
-    if (lastGaps === null) {
-      lemmaRows.replaceChildren(messageRow(strings.failure, anchor(strings.published, repository + '/blob/main/research/' + (topic ? 'problems.json' : 'gaps.json'))));
-      lemmaSearch.disabled = true;
-      lemmaState.disabled = true;
-    }
-    renderDesk(null);
-  } finally {
-    window.clearTimeout(timeout);
-    loading = false;
-  }
 }
 
-function bindPromptCopy(button, prompt, announcement, manualMessage = strings.copyManual) {
-  const label = [...button.childNodes].map(node => node.cloneNode(true));
-  let reset;
-  button.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(prompt.textContent);
-      if (!button.dataset.state) button.style.minWidth = button.getBoundingClientRect().width + 'px';
-      button.dataset.state = 'copied';
-      button.textContent = strings.copied;
-      announcement.textContent = strings.copied;
-      window.clearTimeout(reset);
-      reset = window.setTimeout(() => {
-        button.replaceChildren(...label.map(node => node.cloneNode(true)));
-        delete button.dataset.state;
-        button.style.minWidth = '';
-        announcement.textContent = '';
-      }, 1900);
-    } catch {
-      const disclosure = prompt.closest('details');
-      if (disclosure) disclosure.open = true;
-      const range = document.createRange();
-      range.selectNodeContents(prompt);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      announcement.textContent = manualMessage;
-    }
-  });
-}
-
-const agentPrompt = document.getElementById('agent-prompt');
-if (!agentPrompt.textContent.includes('--no-kproof')) {
-  // Research desks build their own copy prompt on the server.
-  agentPrompt.textContent = agentPrompt.textContent.trimEnd() + (lang === 'en' ? ' ' : '') + sourceOnlyPrompt;
-}
-
-bindPromptCopy(
-  document.getElementById('copy-prompt'),
-  agentPrompt,
-  document.getElementById('copy-announcement')
-);
-
-const rankingsPrompt = document.getElementById('rankings-prompt');
-rankingsPrompt.textContent = agentPrompt.textContent;
-bindPromptCopy(
-  document.getElementById('copy-rankings'),
-  rankingsPrompt,
-  document.getElementById('rankings-copy-announcement')
-);
-
-const participation = document.getElementById('participation');
-if (participation) {
-  const prompt = document.getElementById('participation-prompt');
-  prompt.textContent = agentPrompt.textContent;
-  bindPromptCopy(
-    document.getElementById('copy-participation-prompt'),
-    prompt,
-    document.getElementById('participation-copy-announcement')
-  );
-  bindPromptCopy(
-    document.getElementById('copy-github-auth'),
-    document.getElementById('github-auth-command'),
-    document.getElementById('github-auth-announcement'),
-    '请复制已选中的命令。'
-  );
-
-  const source = new URLSearchParams(window.location.search).get('from');
-  const referrerHost = document.referrer ? new URL(document.referrer).hostname : '';
-  if (source === 'zhihu' || referrerHost === 'zhihu.com' || referrerHost.endsWith('.zhihu.com')) {
-    participation.open = true;
-  }
-  const openParticipationAnchor = () => {
-    if (window.location.hash === '#participation') {
-      participation.open = true;
-      participation.scrollIntoView({behavior: motionOK() ? 'smooth' : 'auto', block: 'nearest'});
-      const summary = participation.querySelector('summary');
-      summary?.classList.remove('is-landed');
-      void summary?.offsetWidth;
-      summary?.classList.add('is-landed');
-    }
-  };
-  openParticipationAnchor();
-  window.addEventListener('hashchange', openParticipationAnchor);
-}
+// --- deploy/src/js/marquee.mjs ---
+// Infinite horizontal sponsor marquee with drag/scroll physics and reduced-motion fallback.
 
 function initSponsorMarquee(grid) {
   if (!grid) return;
@@ -2305,20 +2237,125 @@ function scheduleSponsorMarquee() {
   walls.forEach(wall => observer.observe(wall));
 }
 
-for (const img of document.querySelectorAll('.author-avatar img')) {
-  img.addEventListener('error', () => img.remove());
+// --- deploy/src/js/chrome.mjs ---
+// Navigation menu, stage dialogs, prompt copy controls, sticky masthead, section spy, and click tracking.
+
+
+function initNavMenu() {
+  if (!dom.menu || !dom.navigation) return;
+  dom.menu.addEventListener('click', () => {
+    dom.menu.setAttribute('aria-expanded', String(dom.navigation.classList.toggle('expanded')));
+  });
+  dom.navigation.addEventListener('click', () => {
+    dom.navigation.classList.remove('expanded');
+    dom.menu.setAttribute('aria-expanded', 'false');
+  });
 }
-scheduleSponsorMarquee();
-loadStatus();
-window.setInterval(loadStatus, 120000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && Date.now() - lastOverviewAt >= OVERVIEW_MIN_INTERVAL) {
-    loadStatus();
+
+function initStageDialogs() {
+  const stageNews = document.getElementById('stage-news-dialog');
+  if (!topic && stageNews && typeof stageNews.showModal === 'function') {
+    const seenKey = 'goldbach.stage-news.zhihu-hot-2026-12-03-top1';
+    let seen = false;
+    try { seen = localStorage.getItem(seenKey) === '1'; } catch {}
+    stageNews.addEventListener('close', () => {
+      try { localStorage.setItem(seenKey, '1'); } catch {}
+    });
+    stageNews.querySelector('a[href="#stage-results-news"]')?.addEventListener('click', () => {
+      stageNews.close();
+      document.getElementById('stage-results-news')?.focus({preventScroll: true});
+    });
+    stageNews.querySelector('[data-news-video], [data-news-link]')?.addEventListener('click', () => stageNews.close());
+    const hasDeepLink = location.hash || new URLSearchParams(location.search).has('lemma');
+    if (!seen && !hasDeepLink) stageNews.showModal();
   }
-});
+
+  const researchNews = document.getElementById('lpf-news');
+  if (researchNews && typeof researchNews.showModal === 'function') {
+    const opener = document.getElementById('lpf-news-open');
+    const seenKey = 'quadratic-primes.news.coe-2026-s41cw';
+    opener.addEventListener('click', event => {
+      event.preventDefault();
+      researchNews.showModal();
+    });
+    researchNews.addEventListener('close', () => {
+      try { localStorage.setItem(seenKey, '1'); } catch {}
+      opener.focus({preventScroll: true});
+    });
+    let seen = false;
+    try { seen = localStorage.getItem(seenKey) === '1'; } catch {}
+    if (!seen) researchNews.showModal();
+  }
+}
+
+function initPromptControls() {
+  const agentPrompt = document.getElementById('agent-prompt');
+  if (!agentPrompt) return;
+  if (!agentPrompt.textContent.includes('--no-kproof')) {
+    // Research desks build their own copy prompt on the server.
+    agentPrompt.textContent = agentPrompt.textContent.trimEnd() + (lang === 'en' ? ' ' : '') + sourceOnlyPrompt;
+  }
+
+  bindPromptCopy(
+    document.getElementById('copy-prompt'),
+    agentPrompt,
+    document.getElementById('copy-announcement')
+  );
+
+  const rankingsPrompt = document.getElementById('rankings-prompt');
+  if (rankingsPrompt) {
+    rankingsPrompt.textContent = agentPrompt.textContent;
+    bindPromptCopy(
+      document.getElementById('copy-rankings'),
+      rankingsPrompt,
+      document.getElementById('rankings-copy-announcement')
+    );
+  }
+
+  const participation = document.getElementById('participation');
+  if (participation) {
+    const prompt = document.getElementById('participation-prompt');
+    prompt.textContent = agentPrompt.textContent;
+    bindPromptCopy(
+      document.getElementById('copy-participation-prompt'),
+      prompt,
+      document.getElementById('participation-copy-announcement')
+    );
+    bindPromptCopy(
+      document.getElementById('copy-github-auth'),
+      document.getElementById('github-auth-command'),
+      document.getElementById('github-auth-announcement'),
+      '请复制已选中的命令。'
+    );
+
+    const source = new URLSearchParams(window.location.search).get('from');
+    const referrerHost = document.referrer ? new URL(document.referrer).hostname : '';
+    if (source === 'zhihu' || referrerHost === 'zhihu.com' || referrerHost.endsWith('.zhihu.com')) {
+      participation.open = true;
+    }
+    const openParticipationAnchor = () => {
+      if (window.location.hash === '#participation') {
+        participation.open = true;
+        participation.scrollIntoView({behavior: motionOK() ? 'smooth' : 'auto', block: 'nearest'});
+        const summary = participation.querySelector('summary');
+        summary?.classList.remove('is-landed');
+        void summary?.offsetWidth;
+        summary?.classList.add('is-landed');
+      }
+    };
+    openParticipationAnchor();
+    window.addEventListener('hashchange', openParticipationAnchor);
+  }
+}
+
+function initAvatarFallbacks() {
+  for (const img of document.querySelectorAll('.author-avatar img')) {
+    img.addEventListener('error', () => img.remove());
+  }
+}
 
 // Orientation and hand feel: sticky masthead state, section spy, back-to-top, segment pills, dialogs, keys.
-(() => {
+function initDesktopChrome() {
   const masthead = document.querySelector('.masthead');
   const rootStyle = document.documentElement.style;
   if (masthead) {
@@ -2358,12 +2395,12 @@ document.addEventListener('visibilitychange', () => {
       search.focus({preventScroll: true});
       search.scrollIntoView({block: 'center', behavior: motionOK() ? 'smooth' : 'auto'});
     } else if (event.key === 'Escape') {
-      if (navigation.classList.contains('expanded')) {
-        navigation.classList.remove('expanded');
-        menu.setAttribute('aria-expanded', 'false');
-        menu.focus();
+      if (dom.navigation?.classList.contains('expanded')) {
+        dom.navigation.classList.remove('expanded');
+        dom.menu?.setAttribute('aria-expanded', 'false');
+        dom.menu?.focus();
       } else if (!typing && !document.querySelector('dialog[open]')) {
-        researchMap.clearFocus();
+        appState.researchMap?.clearFocus();
       }
     }
   });
@@ -2423,9 +2460,9 @@ document.addEventListener('visibilitychange', () => {
   for (const [, sections] of spied) {
     for (const section of sections) spy.observe(section);
   }
-})();
+}
 
-(() => {
+function initClickTracker() {
   const scriptSrc = document.currentScript?.src;
   if (!scriptSrc) return;
   const endpoint = new URL('api/track', scriptSrc);
@@ -2440,4 +2477,109 @@ document.addEventListener('visibilitychange', () => {
       body: JSON.stringify({ key })
     }).catch(() => {});
   }, true);
+}
+
+// --- deploy/src/js/main.mjs ---
+// Application bootstrap and periodic overview status synchronizer.
+
+
+async function loadStatus() {
+  if (appState.loading || document.hidden) return;
+  appState.loading = true;
+  const request = new AbortController();
+  const timeout = window.setTimeout(() => request.abort(), 30000);
+  try {
+    const params = new URLSearchParams({lang});
+    if (appState.cachedRevision) params.set('known_tracks', appState.cachedRevision);
+    const response = await fetch('api/overview?' + params, {signal: request.signal});
+    if (!response.ok) throw new Error('Status request failed');
+    const data = await response.json();
+    appState.lastOverviewAt = Date.now();
+    const { counts, results, desk, lpf_record, catalogue_revision } = data;
+    if (appState.lastGaps !== null && appState.cachedRevision !== catalogue_revision) {
+      window.location.reload();
+      return;
+    }
+    appState.cachedRevision = catalogue_revision;
+    const pageRevision = document.querySelector('meta[name="catalogue-revision"]')?.content;
+    // The staging public data snapshot and the read-only Git mirror refresh separately.
+    const independentSnapshot = document.querySelector('meta[name="goldbach-public-snapshot"]')?.content === 'independent';
+    if (!independentSnapshot && pageRevision && catalogue_revision && pageRevision !== catalogue_revision) {
+      window.location.reload();
+      return;
+    }
+    renderExponent(lpf_record);
+    setLive(document.getElementById('hero-available'), data.available.toLocaleString(locale));
+    const latest = results[0];
+    document.getElementById('news-verdict').textContent = latest
+      ? latest.lemma_id + (latest.kind && latest.kind !== 'prove' ? ' · ' + latest.kind : '') + ' · ' + (latest.verdict === 'ACCEPTED' ? strings.accepted : strings.rejected)
+      : strings.noRecords;
+    updateRouteActivity(data.panel_counts);
+    if (data.tracks) appState.overviewTracks = data.tracks;
+    appState.researchMap.update(appState.overviewTracks, data.route_counts, counts.published);
+    renderProgramCounts(data.program_counts);
+    if (appState.lastGaps === null) {
+      const requested = new URLSearchParams(window.location.search).get('lemma');
+      if (requested) openGap(requested);
+    }
+    appState.lastGaps = true;
+    dom.lemmaSearch.disabled = false;
+    dom.lemmaState.disabled = false;
+    for (const name of ['accepted', 'open', 'published', 'attempts']) {
+      setLive(document.getElementById('count-' + name), counts[name].toLocaleString(locale), counts[name]);
+    }
+    const proofProgress = document.getElementById('proof-progress');
+    if (proofProgress) {
+      proofProgress.max = Math.max(1, counts.published);
+      proofProgress.value = counts.accepted;
+      document.getElementById('proof-progress-caption').textContent =
+        counts.accepted.toLocaleString(locale) + ' / ' + counts.published.toLocaleString(locale);
+      proofProgress.closest('.target-progress')?.toggleAttribute('data-empty', counts.accepted === 0);
+    }
+    appState.latestRecordKey = latest ? latest.run_id + '/' + latest.run_attempt : '';
+    if (appState.recordVisible && (!appState.recordLoaded || (appState.currentRecordPage === 1 && appState.displayedHead !== appState.latestRecordKey))) {
+      loadRecordPage(1);
+    }
+    renderDesk(desk);
+  } catch {
+    renderExponent(null);
+    if (appState.lastGaps === null) {
+      dom.lemmaRows.replaceChildren(messageRow(strings.failure, anchor(strings.published, repository + '/blob/main/research/' + (topic ? 'problems.json' : 'gaps.json'))));
+      dom.lemmaSearch.disabled = true;
+      dom.lemmaState.disabled = true;
+    }
+    renderDesk(null);
+  } finally {
+    window.clearTimeout(timeout);
+    appState.loading = false;
+  }
+}
+
+function bootstrap() {
+  initDomRefs();
+  initNavMenu();
+  initTasks();
+  initRankings();
+  initRecords();
+  initStageDialogs();
+  appState.researchMap = createResearchMap();
+  initPromptControls();
+  initAvatarFallbacks();
+  scheduleSponsorMarquee();
+  initDesktopChrome();
+  initClickTracker();
+
+  loadStatus();
+  window.setInterval(loadStatus, 120000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && Date.now() - appState.lastOverviewAt >= OVERVIEW_MIN_INTERVAL) {
+      loadStatus();
+    }
+  });
+}
+
+if (typeof document !== 'undefined') {
+  bootstrap();
+}
+
 })();

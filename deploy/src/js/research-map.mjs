@@ -1,4 +1,12 @@
-const researchMap = (() => {
+// Interactive research-map chalkboard DAG and route detail view.
+
+import { loadTaskDetail, loadTaskPage } from './api.mjs';
+import { lang, locale, strings } from './config.mjs';
+import { element, routeDescription } from './dom.mjs';
+import { motionOK, settle } from './motion.mjs';
+import { openGap, rememberTasks } from './tasks.mjs';
+
+export function createResearchMap() {
 const root=document.getElementById('research-map-v4');
 let tracks=[],T=new Map(),G=new Map(),groups=new Map(),upstream=new Map(),initialized=false;
 let routeMetrics = {}, totalTasks = 0, trackData = null, trackPage = 1, trackRequest = 0;
@@ -200,5 +208,4 @@ function update(incoming, counts, total) {
  } else {renderBoard();renderFocus()}
 }
 return {update,setProgram(value){field=value;if(initialized&&!currentTrack)renderBoard()},clearFocus(){if(!focus||currentTrack)return false;setFocus(null);return true}};
-})();
-
+}

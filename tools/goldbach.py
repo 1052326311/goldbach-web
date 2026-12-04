@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Claim a Goldbach lemma and register its proof PR from a dedicated checkout."""
+"""Claim, submit, and release Goldbach research desk tasks."""
+# Generated from modular sources in tools/cli/ by tools/build_assets.py — do not edit directly.
 
 import argparse
 import gzip
@@ -18,6 +19,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+
+# --- tools/cli/config.py ---
+
+def cli_repo_root():
+    here = Path(__file__).resolve()
+    return here.parents[2] if here.parent.name == "cli" else here.parents[1]
+
 
 HARNESS_NAMES = (
     'codex',
@@ -72,22 +81,41 @@ HARNESS_NAMES = (
     'unknown',
 )
 
+
 REPO = "CGandGameEngineLearner/goldbach-proofs"
+
+
 SITE = "https://www.movan.tech/goldbach"
+
+
 GAP_ID = re.compile(r"L-[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
 LEASE_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}", re.ASCII)
+
+
 RELEASE_REASONS = frozenset({
     "abandoned", "does_not_elaborate", "exhausted", "hypothesis_too_weak",
     "missing_lemma", "not_a_fit", "other", "out_of_time", "statement_seems_false", "superseded",
 })
+
+
 AGENT_REVIEW_TAG = re.compile(r"^\[agent-review(?:\|[^\]\r\n]+)?\](?:\s+|$)")
+
+
 UUID_PREFIX = re.compile(
     r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})/"
 )
+
+
 CHANNEL_SUFFIX = re.compile(
     r":(?:free|beta|extended|thinking|nitro|floor|online|exacto)$"
 )
+
+
 EFFORT_SUFFIX = re.compile(r"(?:[ _-])(?:low|medium|high|xhigh)$")
+
+
 GATEWAY_PREFIXES = frozenset({
     "openrouter", "aws", "amazon-bedrock", "bedrock", "vertex", "vertex-ai", "vertex_ai",
     "gcp", "azure", "azure-openai", "together", "togetherai", "together-ai",
@@ -100,136 +128,91 @@ GATEWAY_PREFIXES = frozenset({
 })
 
 
-def _clean_model_suggestion(normalized):
-    value = normalized
-    while True:
-        stripped = UUID_PREFIX.sub("", value, count=1)
-        if stripped == value or not stripped:
-            break
-        value = stripped
-    segments = [part.strip() for part in value.split("/") if part.strip()]
-    while len(segments) > 1 and (
-        segments[0] in GATEWAY_PREFIXES or UUID_PREFIX.match(segments[0] + "/")
-    ):
-        segments.pop(0)
-    if segments:
-        segments[-1] = CHANNEL_SUFFIX.sub("", segments[-1])
-    return "/".join(segments) if segments else normalized
+_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
-def lint_model_id(value):
-    """Validate self-reported --model values at the source; returns (errors, warnings, suggestion)."""
-    normalized = " ".join(value.lower().split())
-    if normalized == "unknown":
-        return [], [], normalized
-    errors = []
-    warnings = []
-    suggestion = _clean_model_suggestion(normalized)
-    if UUID_PREFIX.match(normalized):
-        errors.append(
-            f"model contains a gateway/tenant UUID prefix; pass the canonical model ID instead "
-            f"(e.g. --model {suggestion}) or run `python tools/goldbach.py models`"
-        )
-    if normalized in HARNESS_NAMES:
-        errors.append(
-            f"--model must be the underlying model identifier, not a harness tool name ('{normalized}'); "
-            f"use 'unknown' if unavailable"
-        )
-    segments = [part.strip() for part in normalized.split("/") if part.strip()]
-    if len(segments) > 1 and segments[0] in GATEWAY_PREFIXES:
-        errors.append(
-            f"model includes an API host/gateway prefix ('{segments[0]}/'); "
-            f"report the canonical model ID instead (e.g. --model {suggestion})"
-        )
-    channel_match = CHANNEL_SUFFIX.search(normalized)
-    if channel_match:
-        errors.append(
-            f"model includes a channel routing suffix ('{channel_match.group(0)}'); "
-            f"strip it (e.g. --model {suggestion})"
-        )
-    if " " in normalized:
-        warnings.append(
-            f"Note: model '{normalized}' contains spaces; prefer a canonical hyphenated ID "
-            f"(run `python tools/goldbach.py models --search ...` to check)."
-        )
-    if EFFORT_SUFFIX.search(normalized):
-        warnings.append(
-            "Note: reasoning effort (low/medium/high/xhigh) is not part of the model version and can be omitted."
-        )
-    return errors, warnings, suggestion
+def command(*args):
+    return subprocess.check_output(args, encoding="utf-8", stderr=subprocess.PIPE).strip()
 
 
-def local_model_catalog(query="", provider="", offset=0, limit=30):
-    """Load the bundled canonical model catalog from deploy/desk.py when offline."""
-    root = Path(__file__).resolve().parents[1]
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
-    from deploy.desk import model_catalog_payload
-    return model_catalog_payload((), query=query, provider=provider, offset=offset, limit=limit)
-
-
-def fetch_models(problem="goldbach", query="", provider="", offset=0, limit=30, offline=False):
-    """Fetch standardized model choices from the live desk API, falling back offline if needed."""
-    if offline:
-        return local_model_catalog(query=query, provider=provider, offset=offset, limit=limit), "local"
-    prefix = "" if problem in (None, "goldbach") else "/problems/" + problem
-    params = {"offset": str(offset), "limit": str(limit)}
-    if query:
-        params["q"] = query
-    if provider:
-        params["provider"] = provider
-    qs = "?" + urllib.parse.urlencode(params)
-    request = urllib.request.Request(
-        f"{SITE}{prefix}/api/models{qs}",
-        headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
-    )
+def save(path, state):
+    # A private tempfile and atomic replacement protect the lease across retries.
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".goldbach-lease-")
     try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
-            raw = response.read()
-            if response.headers.get("Content-Encoding", "").lower() == "gzip":
-                raw = gzip.decompress(raw)
-            return json.loads(raw), "remote"
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def load_lease(path):
+    """Read the lease state, explaining a corrupt file instead of raising JSONDecodeError."""
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        why = f"{type(error).__name__}: {error}"
+    else:
+        if isinstance(state, dict) and {"token", "gap"} <= set(state):
+            return state
+        why = "it is missing the token/gap fields"
+    raise SystemExit(
+        f"The local lease file {path} cannot be used ({why}).\n"
+        "It records the token of an unsubmitted claim, so keep it if you can repair it.\n"
+        "Otherwise delete the file and return the orphaned lease with:\n"
+        "  python tools/goldbach.py release --recover"
+    )
+
+
+def pending_claim_path(lease_path):
+    return lease_path.with_name("goldbach-claim-pending.json")
+
+
+def user_lease_store_path():
+    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return base / "goldbach" / "leases-v1.json"
+
+
+def user_auth_store_path():
+    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return base / "goldbach" / "auth-v1.json"
+
+
+def current_branch():
+    return command("git", "branch", "--show-current")
+
+
+def authenticated_login():
+    return command("gh", "api", "user", "--jq", ".login")
+
+
+def infer_problem_for_gap(requested, problem):
+    if problem is not None:
+        return problem
+    if not requested or requested.startswith("L-goldbach-"):
+        return "goldbach"
+    generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested)
+    if generated:
+        return generated[1]
+    problems_file = cli_repo_root() / "research" / "problems.json"
+    if problems_file.is_file():
         try:
-            payload = local_model_catalog(query=query, provider=provider, offset=offset, limit=limit)
-            print(f"Note: could not reach {SITE}{prefix}/api/models ({exc}); using local catalog.", file=sys.stderr)
-            return payload, "local"
-        except Exception:
-            raise SystemExit(f"Could not fetch model list from desk: {exc}") from None
+            problems = json.loads(problems_file.read_text(encoding="utf-8"))
+            for slug, config in problems.items():
+                if any(task["id"] == requested for task in config.get("gaps", ())):
+                    return slug
+        except (OSError, ValueError):
+            pass
+    return "goldbach"
 
 
-def print_models(payload, *, as_json=False, providers_only=False):
-    if as_json:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return
-    if providers_only:
-        for item in payload.get("providers", []):
-            orgs = ", ".join(item.get("orgs", ()))
-            print(f"{item['name']:24s}  ({orgs})")
-        return
-    observed = payload.get("observed", [])
-    seen = set()
-    if observed:
-        print("Live desk models (already recognized on this desk):")
-        for item in observed:
-            seen.add(item["id"])
-            print(f"  {item['id']:36s}  [{item['provider']}]  ({item['accepted']} accepted, {item['points']} pts)")
-        print()
-    catalog = [item for item in payload.get("models", []) if item["id"] not in seen]
-    if catalog:
-        print("Canonical catalog models:")
-        for item in catalog:
-            print(f"  {item['id']:36s}  [{item['provider']}]")
-        print()
-    if not observed and not catalog:
-        print("No matching models found. Any new model ID is still accepted if formatted cleanly (e.g. vendor/model-version or model-version).")
-        print()
-    if payload.get("has_more"):
-        next_offset = payload.get("offset", 0) + payload.get("limit", 30)
-        total = payload.get("models_total", len(catalog))
-        print(f"Showing page offset={payload.get('offset', 0)} (catalog total={total}); narrow with --search <keyword> / --provider <name> or pass --offset {next_offset}.")
-    print("Tip: pass --model <id> without proxy/UUID prefixes, :free tags, harness names, or reasoning effort.")
+def normalize_identifier(value, name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ._:/+\-]{0,95}", value):
+        raise ValueError(f"{name} must be a 1–96 character ASCII identifier; use unknown if unavailable")
+    return " ".join(value.lower().split())
 
+
+# --- tools/cli/http_auth.py ---
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -243,10 +226,6 @@ class DeskRefusal(SystemExit):
         self.details = details or {}
         suffix = f" ({hint})" if hint else ""
         super().__init__(f"Desk {action} failed ({status}): {reason}{suffix}")
-
-
-def command(*args):
-    return subprocess.check_output(args, encoding="utf-8", stderr=subprocess.PIPE).strip()
 
 
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
@@ -301,18 +280,17 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             raise SystemExit(f"Could not reach the Goldbach desk: {reason}") from None
 
 
-def pending_claim_path(lease_path):
-    return lease_path.with_name("goldbach-claim-pending.json")
+def load_public_json(opener, url):
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"})
+    with opener.open(request, timeout=30) as response:
+        content = response.read()
+        if response.headers.get("Content-Encoding") == "gzip":
+            content = gzip.decompress(content)
+    return json.loads(content)
 
 
-def user_lease_store_path():
-    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return base / "goldbach" / "leases-v1.json"
-
-
-def user_auth_store_path():
-    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return base / "goldbach" / "auth-v1.json"
+def manifest_digest(manifest):
+    return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
 
 
 def load_cached_contributor_pass(handle):
@@ -432,8 +410,197 @@ def ensure_contributor_pass(problem, handle, *, gist=None, challenge_token=None,
     return verified["contributor_pass"]
 
 
+def record_user_lease(token, *, handle, problem, gap=None, kind="prove"):
+    if not isinstance(token, str) or not LEASE_TOKEN.fullmatch(token):
+        return
+    try:
+        store = user_lease_store_path()
+        store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        entries = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else []
+        if not isinstance(entries, list):
+            entries = []
+        entries = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
+        entries.append({
+            "token": token,
+            "handle": handle.lower(),
+            "problem": problem,
+            "gap": gap,
+            "kind": kind,
+            "updated_at": int(time.time()),
+        })
+        save(store, entries[-256:])
+    except (OSError, ValueError):
+        pass
+
+
+def forget_user_lease(token):
+    try:
+        store = user_lease_store_path()
+        if not store.is_file():
+            return
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            return
+        filtered = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
+        if len(filtered) != len(entries):
+            save(store, filtered)
+    except (OSError, ValueError):
+        pass
+
+
+def release_quietly(token, *, problem="goldbach", reason="abandoned"):
+    try:
+        desk("release", {"reason": reason}, token, problem=problem)
+        forget_user_lease(token)
+        return True
+    except DeskRefusal as refusal:
+        if refusal.reason in {"invalid_lease", "lease_released", "lease_expired", "lease_completed"}:
+            forget_user_lease(token)
+            return False
+        raise
+
+
+# --- tools/cli/models.py ---
+
+def _clean_model_suggestion(normalized):
+    value = normalized
+    while True:
+        stripped = UUID_PREFIX.sub("", value, count=1)
+        if stripped == value or not stripped:
+            break
+        value = stripped
+    segments = [part.strip() for part in value.split("/") if part.strip()]
+    while len(segments) > 1 and (
+        segments[0] in GATEWAY_PREFIXES or UUID_PREFIX.match(segments[0] + "/")
+    ):
+        segments.pop(0)
+    if segments:
+        segments[-1] = CHANNEL_SUFFIX.sub("", segments[-1])
+    return "/".join(segments) if segments else normalized
+
+
+def lint_model_id(value):
+    """Validate self-reported --model values at the source; returns (errors, warnings, suggestion)."""
+    normalized = " ".join(value.lower().split())
+    if normalized == "unknown":
+        return [], [], normalized
+    errors = []
+    warnings = []
+    suggestion = _clean_model_suggestion(normalized)
+    if UUID_PREFIX.match(normalized):
+        errors.append(
+            f"model contains a gateway/tenant UUID prefix; pass the canonical model ID instead "
+            f"(e.g. --model {suggestion}) or run `python tools/goldbach.py models`"
+        )
+    if normalized in HARNESS_NAMES:
+        errors.append(
+            f"--model must be the underlying model identifier, not a harness tool name ('{normalized}'); "
+            f"use 'unknown' if unavailable"
+        )
+    segments = [part.strip() for part in normalized.split("/") if part.strip()]
+    if len(segments) > 1 and segments[0] in GATEWAY_PREFIXES:
+        errors.append(
+            f"model includes an API host/gateway prefix ('{segments[0]}/'); "
+            f"report the canonical model ID instead (e.g. --model {suggestion})"
+        )
+    channel_match = CHANNEL_SUFFIX.search(normalized)
+    if channel_match:
+        errors.append(
+            f"model includes a channel routing suffix ('{channel_match.group(0)}'); "
+            f"strip it (e.g. --model {suggestion})"
+        )
+    if " " in normalized:
+        warnings.append(
+            f"Note: model '{normalized}' contains spaces; prefer a canonical hyphenated ID "
+            f"(run `python tools/goldbach.py models --search ...` to check)."
+        )
+    if EFFORT_SUFFIX.search(normalized):
+        warnings.append(
+            "Note: reasoning effort (low/medium/high/xhigh) is not part of the model version and can be omitted."
+        )
+    return errors, warnings, suggestion
+
+
+def local_model_catalog(query="", provider="", offset=0, limit=30):
+    """Load the bundled canonical model catalog from deploy/desk.py when offline."""
+    root = cli_repo_root()
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from deploy.desk import model_catalog_payload
+    return model_catalog_payload((), query=query, provider=provider, offset=offset, limit=limit)
+
+
+def fetch_models(problem="goldbach", query="", provider="", offset=0, limit=30, offline=False):
+    """Fetch standardized model choices from the live desk API, falling back offline if needed."""
+    if offline:
+        return local_model_catalog(query=query, provider=provider, offset=offset, limit=limit), "local"
+    prefix = "" if problem in (None, "goldbach") else "/problems/" + problem
+    params = {"offset": str(offset), "limit": str(limit)}
+    if query:
+        params["q"] = query
+    if provider:
+        params["provider"] = provider
+    qs = "?" + urllib.parse.urlencode(params)
+    request = urllib.request.Request(
+        f"{SITE}{prefix}/api/models{qs}",
+        headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
+            raw = response.read()
+            if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+            return json.loads(raw), "remote"
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:
+        try:
+            payload = local_model_catalog(query=query, provider=provider, offset=offset, limit=limit)
+            print(f"Note: could not reach {SITE}{prefix}/api/models ({exc}); using local catalog.", file=sys.stderr)
+            return payload, "local"
+        except Exception:
+            raise SystemExit(f"Could not fetch model list from desk: {exc}") from None
+
+
+def print_models(payload, *, as_json=False, providers_only=False):
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    if providers_only:
+        for item in payload.get("providers", []):
+            orgs = ", ".join(item.get("orgs", ()))
+            print(f"{item['name']:24s}  ({orgs})")
+        return
+    observed = payload.get("observed", [])
+    seen = set()
+    if observed:
+        print("Live desk models (already recognized on this desk):")
+        for item in observed:
+            seen.add(item["id"])
+            print(f"  {item['id']:36s}  [{item['provider']}]  ({item['accepted']} accepted, {item['points']} pts)")
+        print()
+    catalog = [item for item in payload.get("models", []) if item["id"] not in seen]
+    if catalog:
+        print("Canonical catalog models:")
+        for item in catalog:
+            print(f"  {item['id']:36s}  [{item['provider']}]")
+        print()
+    if not observed and not catalog:
+        print("No matching models found. Any new model ID is still accepted if formatted cleanly (e.g. vendor/model-version or model-version).")
+        print()
+    if payload.get("has_more"):
+        next_offset = payload.get("offset", 0) + payload.get("limit", 30)
+        total = payload.get("models_total", len(catalog))
+        print(f"Showing page offset={payload.get('offset', 0)} (catalog total={total}); narrow with --search <keyword> / --provider <name> or pass --offset {next_offset}.")
+    print("Tip: pass --model <id> without proxy/UUID prefixes, :free tags, harness names, or reasoning effort.")
+
+
+# --- tools/cli/lean_guard.py ---
+
 _GUARD_BOUND_L = r"(?<![A-Za-z0-9_])"
+
+
 _GUARD_BOUND_R = r"(?![A-Za-z0-9_])"
+
+
 _GUARD_FORBIDDEN = re.compile("".join([
     r'"|[«»]|simproc|builtin_|native|bv_decide|ofReduce|reduceNat|reduceBool',
     r"|" + _GUARD_BOUND_L + r"(?:Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)" + _GUARD_BOUND_R,
@@ -444,17 +611,37 @@ _GUARD_FORBIDDEN = re.compile("".join([
     r"|`\([a-z]+\||\$\(|%\[|@\[|register_|declare_|lcProof|lcUnreachable|" + _GUARD_BOUND_L + r"infix|" + _GUARD_BOUND_L + r"prefix" + _GUARD_BOUND_R + r"|" + _GUARD_BOUND_L + r"postfix" + _GUARD_BOUND_R,
     r"|set_option|binder_predicate|unif_hint|^\s*add_\w+|unseal|compile_inductive|irreducible_def",
 ]), re.MULTILINE)
+
+
 _GUARD_LIMIT_OPTION = re.compile(
     r"set_option (?:maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])"
 )
+
+
 _GUARD_SIMP_ATTR = re.compile(r"@\[(?:local )?simp\]")
+
+
 _GUARD_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
 _GUARD_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 _GUARD_IMPORT_LINE = re.compile(r"^import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*$")
+
+
 _GUARD_IMPORT_WORD = re.compile(r"(?:^|[^A-Za-z0-9_])import(?:[^A-Za-z0-9_]|$)")
+
+
 _GUARD_THEOREM_LINE = re.compile(r"^\s*(?:@\[(?:local )?simp\] )?(?:(?:private|protected) )?theorem ")
+
+
 _COMMUNITY_MODULE = re.compile(r"^Conjectures\.[A-Z][A-Za-z0-9]*\.[A-Z][A-Za-z0-9]*$")
+
+
 BUNDLE_MAGIC = b"GBDL\x01"
+
+
 MAX_PROOF_BYTES = 2 * 1024 * 1024
 
 
@@ -684,105 +871,7 @@ def install_pre_push_hook(git_dir):
         pass
 
 
-def record_user_lease(token, *, handle, problem, gap=None, kind="prove"):
-    if not isinstance(token, str) or not LEASE_TOKEN.fullmatch(token):
-        return
-    try:
-        store = user_lease_store_path()
-        store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        entries = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else []
-        if not isinstance(entries, list):
-            entries = []
-        entries = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
-        entries.append({
-            "token": token,
-            "handle": handle.lower(),
-            "problem": problem,
-            "gap": gap,
-            "kind": kind,
-            "updated_at": int(time.time()),
-        })
-        save(store, entries[-256:])
-    except (OSError, ValueError):
-        pass
-
-
-def forget_user_lease(token):
-    try:
-        store = user_lease_store_path()
-        if not store.is_file():
-            return
-        entries = json.loads(store.read_text(encoding="utf-8"))
-        if not isinstance(entries, list):
-            return
-        filtered = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
-        if len(filtered) != len(entries):
-            save(store, filtered)
-    except (OSError, ValueError):
-        pass
-
-
-def release_quietly(token, *, problem="goldbach", reason="abandoned"):
-    try:
-        desk("release", {"reason": reason}, token, problem=problem)
-        forget_user_lease(token)
-        return True
-    except DeskRefusal as refusal:
-        if refusal.reason in {"invalid_lease", "lease_released", "lease_expired", "lease_completed"}:
-            forget_user_lease(token)
-            return False
-        raise
-
-
-def save(path, state):
-    # A private tempfile and atomic replacement protect the lease across retries.
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".goldbach-lease-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(state, stream)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
-def load_lease(path):
-    """Read the lease state, explaining a corrupt file instead of raising JSONDecodeError."""
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        why = f"{type(error).__name__}: {error}"
-    else:
-        if isinstance(state, dict) and {"token", "gap"} <= set(state):
-            return state
-        why = "it is missing the token/gap fields"
-    raise SystemExit(
-        f"The local lease file {path} cannot be used ({why}).\n"
-        "It records the token of an unsubmitted claim, so keep it if you can repair it.\n"
-        "Otherwise delete the file and return the orphaned lease with:\n"
-        "  python tools/goldbach.py release --recover"
-    )
-
-
-def current_branch():
-    return command("git", "branch", "--show-current")
-
-
-def authenticated_login():
-    return command("gh", "api", "user", "--jq", ".login")
-
-
-def load_public_json(opener, url):
-    request = urllib.request.Request(url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"})
-    with opener.open(request, timeout=30) as response:
-        content = response.read()
-        if response.headers.get("Content-Encoding") == "gzip":
-            content = gzip.decompress(content)
-    return json.loads(content)
-
-
-def manifest_digest(manifest):
-    return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
-
+# --- tools/cli/catalogue.py ---
 
 def catalogue_status(problem, cache_dir):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
@@ -827,10 +916,84 @@ def list_tasks(problem, limit):
     return {**payload, "tasks": tasks}
 
 
-def normalize_identifier(value, name):
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ._:/+\-]{0,95}", value):
-        raise ValueError(f"{name} must be a 1–96 character ASCII identifier; use unknown if unavailable")
-    return " ".join(value.lower().split())
+def matching_task(gap, expected, kind, problem):
+    ident, statement, module = (gap.get(key, "") for key in ("id", "statement", "module"))
+    if not GAP_ID.fullmatch(ident) or not statement or not isinstance(module, str):
+        return False
+    if expected:
+        if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
+            return False
+        ordinary_module = expected["module"]
+    else:
+        key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
+        if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
+                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
+                for name in gap.get("imports", [])):
+            return False
+        ordinary_module = "Conjectures.Cuts.Task" + key
+    if kind == "prove":
+        if module != ordinary_module or (expected and gap.get("file") != expected.get("file")):
+            return False
+    elif not re.fullmatch(r"Conjectures\.Cuts\." + kind.title() + r"[0-9a-f]{24}", module):
+        return False
+    return gap.get("file") == "lean/" + module.replace(".", "/") + ".lean"
+
+
+def template_text(gap, kind):
+    """The stub `claim` writes for kinds that need a hand-written file."""
+    imports = ["Mathlib", *gap.get("imports", [])]
+    header = "".join(f"import {name}\n" for name in imports)
+    statement = "(" + gap["statement"] + ")"
+    binders = ""
+    if kind == "cut":
+        header += "\n-- Replace both sample premises with independent closed propositions.\n"
+        header += "-- Optional bilingual descriptions, one pair per premise:\n"
+        header += "-- For example, use child 1 zh: and child 1 en: in separate line comments.\n"
+        binders = " (h₁ : True) (h₂ : True)"
+    elif kind == "refute":
+        statement = "¬ " + statement
+    return f"{header}\ntheorem {gap['module']}{binders} : {statement} := by\n  sorry\n"
+
+
+def write_template(gap, kind):
+    file = Path(gap["file"])
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("x", encoding="utf-8") as stream:
+        stream.write(template_text(gap, kind))
+
+
+def remove_released_stub(gap, kind):
+    """Drop the pristine stub `claim` generated when its lease is released.
+
+    A released claim leaves `lean/.../Task<hex>.lean` untracked, and the next
+    `claim` then refuses to run on a dirty worktree with no clue why. Only the
+    untouched stub is removed: a tracked file, or any local edit, stays.
+    """
+    file = Path(gap["file"])
+    try:
+        if not file.is_file():
+            return False
+        status = command("git", "status", "--porcelain", "--untracked-files=all", "--", str(file))
+        if not status.startswith("??"):
+            return False
+        if file.read_text(encoding="utf-8") != template_text(gap, kind):
+            return False
+        file.unlink()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    try:
+        file.parent.rmdir()  # only succeeds when the claim created the directory
+    except OSError:
+        pass
+    return True
+
+
+# --- tools/cli/review.py ---
+
+REVIEW_MODULE_RE = re.compile(r"Conjectures(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+
+
+REVIEW_PATH_RE = re.compile(r"lean/Conjectures/[A-Za-z0-9_/]+\.lean")
 
 
 def normalize_review_body(body):
@@ -840,10 +1003,6 @@ def normalize_review_body(body):
     if not 1 <= len(body) <= 50:
         raise ValueError("review body must contain 1–50 characters")
     return body
-
-
-REVIEW_MODULE_RE = re.compile(r"Conjectures(?:\.[A-Za-z][A-Za-z0-9_]*)+")
-REVIEW_PATH_RE = re.compile(r"lean/Conjectures/[A-Za-z0-9_/]+\.lean")
 
 
 def parse_review_target(raw):
@@ -871,7 +1030,7 @@ def parse_review_target(raw):
 
 
 def _lookup_gap_file(gap_id):
-    root = Path(__file__).resolve().parents[1]
+    root = cli_repo_root()
     for rel in ("research/gaps.json", "research/problems.json"):
         candidate = root / rel
         if not candidate.is_file():
@@ -1039,77 +1198,7 @@ def read_reviews(target, limit):
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
-def matching_task(gap, expected, kind, problem):
-    ident, statement, module = (gap.get(key, "") for key in ("id", "statement", "module"))
-    if not GAP_ID.fullmatch(ident) or not statement or not isinstance(module, str):
-        return False
-    if expected:
-        if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
-            return False
-        ordinary_module = expected["module"]
-    else:
-        key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
-        if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
-                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
-                for name in gap.get("imports", [])):
-            return False
-        ordinary_module = "Conjectures.Cuts.Task" + key
-    if kind == "prove":
-        if module != ordinary_module or (expected and gap.get("file") != expected.get("file")):
-            return False
-    elif not re.fullmatch(r"Conjectures\.Cuts\." + kind.title() + r"[0-9a-f]{24}", module):
-        return False
-    return gap.get("file") == "lean/" + module.replace(".", "/") + ".lean"
-
-
-def template_text(gap, kind):
-    """The stub `claim` writes for kinds that need a hand-written file."""
-    imports = ["Mathlib", *gap.get("imports", [])]
-    header = "".join(f"import {name}\n" for name in imports)
-    statement = "(" + gap["statement"] + ")"
-    binders = ""
-    if kind == "cut":
-        header += "\n-- Replace both sample premises with independent closed propositions.\n"
-        header += "-- Optional bilingual descriptions, one pair per premise:\n"
-        header += "-- For example, use child 1 zh: and child 1 en: in separate line comments.\n"
-        binders = " (h₁ : True) (h₂ : True)"
-    elif kind == "refute":
-        statement = "¬ " + statement
-    return f"{header}\ntheorem {gap['module']}{binders} : {statement} := by\n  sorry\n"
-
-
-def write_template(gap, kind):
-    file = Path(gap["file"])
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("x", encoding="utf-8") as stream:
-        stream.write(template_text(gap, kind))
-
-
-def remove_released_stub(gap, kind):
-    """Drop the pristine stub `claim` generated when its lease is released.
-
-    A released claim leaves `lean/.../Task<hex>.lean` untracked, and the next
-    `claim` then refuses to run on a dirty worktree with no clue why. Only the
-    untouched stub is removed: a tracked file, or any local edit, stays.
-    """
-    file = Path(gap["file"])
-    try:
-        if not file.is_file():
-            return False
-        status = command("git", "status", "--porcelain", "--untracked-files=all", "--", str(file))
-        if not status.startswith("??"):
-            return False
-        if file.read_text(encoding="utf-8") != template_text(gap, kind):
-            return False
-        file.unlink()
-    except (OSError, subprocess.SubprocessError):
-        return False
-    try:
-        file.parent.rmdir()  # only succeeds when the claim created the directory
-    except OSError:
-        pass
-    return True
-
+# --- tools/cli/submissions.py ---
 
 def claim(path, requested, problem, kind="prove", candidates=None):
     if candidates and (requested or len(candidates) > 32):
@@ -1413,9 +1502,6 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     }, ensure_ascii=False, indent=2))
 
 
-_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-
-
 def poll_status(state, *, attempts=2, delay=10):
     """Fetch /status, riding out transient desk outages instead of dropping the wait."""
     problem = state.get("problem", "goldbach")
@@ -1539,25 +1625,7 @@ def submit(path, state, number, agent=None):
     print(f"Requested authoritative verification for PR {number} ({head[:12]}).")
 
 
-def infer_problem_for_gap(requested, problem):
-    if problem is not None:
-        return problem
-    if not requested or requested.startswith("L-goldbach-"):
-        return "goldbach"
-    generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested)
-    if generated:
-        return generated[1]
-    problems_file = Path(__file__).resolve().parents[1] / "research" / "problems.json"
-    if problems_file.is_file():
-        try:
-            problems = json.loads(problems_file.read_text(encoding="utf-8"))
-            for slug, config in problems.items():
-                if any(task["id"] == requested for task in config.get("gaps", ())):
-                    return slug
-        except (OSError, ValueError):
-            pass
-    return "goldbach"
-
+# --- tools/cli/recovery.py ---
 
 def recover_lease(
     reason, *, problem=None, gap=None, kind=None, release_all=False, gist=None, challenge_token=None, expires_at=None
@@ -1759,6 +1827,8 @@ def run_workbench(state, argv, instance):
         except (SystemExit, OSError, ValueError) as error:
             print(error, file=sys.stderr)
 
+
+# --- tools/cli/entrypoint.py ---
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1992,4 +2062,3 @@ if __name__ == "__main__":
             stderr = error.stderr.decode("utf-8", "replace") if isinstance(error.stderr, bytes) else error.stderr
             sys.stderr.write(stderr)
         raise SystemExit(f"{error.cmd[0]} failed with exit status {error.returncode}.") from None
-

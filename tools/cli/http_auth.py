@@ -1,3 +1,26 @@
+"""HTTP client (no-redirect), desk RPC calls, contributor device auth, and lease store persistence."""
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from .config import (
+    LEASE_TOKEN,
+    SITE,
+    _RETRYABLE_STATUS,
+    save,
+    user_auth_store_path,
+    user_lease_store_path,
+)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -10,10 +33,6 @@ class DeskRefusal(SystemExit):
         self.details = details or {}
         suffix = f" ({hint})" if hint else ""
         super().__init__(f"Desk {action} failed ({status}): {reason}{suffix}")
-
-
-def command(*args):
-    return subprocess.check_output(args, encoding="utf-8", stderr=subprocess.PIPE).strip()
 
 
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
@@ -68,18 +87,17 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             raise SystemExit(f"Could not reach the Goldbach desk: {reason}") from None
 
 
-def pending_claim_path(lease_path):
-    return lease_path.with_name("goldbach-claim-pending.json")
+def load_public_json(opener, url):
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"})
+    with opener.open(request, timeout=30) as response:
+        content = response.read()
+        if response.headers.get("Content-Encoding") == "gzip":
+            content = gzip.decompress(content)
+    return json.loads(content)
 
 
-def user_lease_store_path():
-    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return base / "goldbach" / "leases-v1.json"
-
-
-def user_auth_store_path():
-    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return base / "goldbach" / "auth-v1.json"
+def manifest_digest(manifest):
+    return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
 
 
 def load_cached_contributor_pass(handle):
@@ -199,3 +217,51 @@ def ensure_contributor_pass(problem, handle, *, gist=None, challenge_token=None,
     return verified["contributor_pass"]
 
 
+def record_user_lease(token, *, handle, problem, gap=None, kind="prove"):
+    if not isinstance(token, str) or not LEASE_TOKEN.fullmatch(token):
+        return
+    try:
+        store = user_lease_store_path()
+        store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        entries = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else []
+        if not isinstance(entries, list):
+            entries = []
+        entries = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
+        entries.append({
+            "token": token,
+            "handle": handle.lower(),
+            "problem": problem,
+            "gap": gap,
+            "kind": kind,
+            "updated_at": int(time.time()),
+        })
+        save(store, entries[-256:])
+    except (OSError, ValueError):
+        pass
+
+
+def forget_user_lease(token):
+    try:
+        store = user_lease_store_path()
+        if not store.is_file():
+            return
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            return
+        filtered = [item for item in entries if isinstance(item, dict) and item.get("token") != token]
+        if len(filtered) != len(entries):
+            save(store, filtered)
+    except (OSError, ValueError):
+        pass
+
+
+def release_quietly(token, *, problem="goldbach", reason="abandoned"):
+    try:
+        desk("release", {"reason": reason}, token, problem=problem)
+        forget_user_lease(token)
+        return True
+    except DeskRefusal as refusal:
+        if refusal.reason in {"invalid_lease", "lease_released", "lease_expired", "lease_completed"}:
+            forget_user_lease(token)
+            return False
+        raise

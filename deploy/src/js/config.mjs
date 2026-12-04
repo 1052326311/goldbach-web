@@ -1,65 +1,30 @@
-'use strict';
+// Shared locale, endpoints, UI copy tables, and harness display labels.
 
-const lang = document.documentElement.lang.startsWith('zh') ? 'zh' : 'en';
-const sourceOnlyPrompt = {
+const docLang = typeof document !== 'undefined' ? (document.documentElement?.lang || 'en') : 'en';
+export const lang = docLang.startsWith('zh') ? 'zh' : 'en';
+export const locale = docLang || (lang === 'zh' ? 'zh-CN' : 'en-US');
+
+export const sourceOnlyPrompt = {
   zh: '如果缺少本地 Lean 或依赖缓存，可用 submit --no-kproof 保密直传完整源码，由标准队列核验。',
   en: 'If local Lean or its dependency cache is unavailable, use submit --no-kproof to upload the complete proof privately for standard verification.'
 }[lang];
-const topic = document.body.dataset.problem;
-const guideUrl = 'https://www.movan.tech/goldbach/' + (topic ? 'problems/' + topic + '/' : '') +
+
+export const topic = typeof document !== 'undefined' ? document.body?.dataset?.problem : undefined;
+export const guideUrl = 'https://www.movan.tech/goldbach/' + (topic ? 'problems/' + topic + '/' : '') +
   (lang === 'zh' ? 'join-zh.txt' : 'join.txt');
-const claimCommand = 'python tools/goldbach.py claim' + (topic ? ' --problem ' + topic : '');
-const repository = 'https://github.com/CGandGameEngineLearner/goldbach-proofs';
-const menu = document.querySelector('.menu-toggle');
-const navigation = document.getElementById('site-nav');
-menu.addEventListener('click', () => {
-  menu.setAttribute('aria-expanded', String(navigation.classList.toggle('expanded')));
-});
-navigation.addEventListener('click', () => {
-  navigation.classList.remove('expanded');
-  menu.setAttribute('aria-expanded', 'false');
-});
-const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-const motionOK = () => !motionQuery.matches;
-const EASE_OUT = 'cubic-bezier(.2,.7,.2,1)';
-function settle(el, delay = 0, duration = 200, from = {opacity: 0, transform: 'translateY(4px)'}) {
-  if (el?.animate && motionOK()) el.animate([from, {opacity: 1, transform: 'none'}], {duration, delay, easing: EASE_OUT, fill: 'backwards'});
-}
-function staggerIn(list) {
-  if (!list) return;
-  [...list.children].filter(row => !row.classList.contains('ranking-sentinel')).slice(0, 8).forEach((row, i) => settle(row, i * 20));
-}
-function setLive(el, text, value) {
-  if (!el) return;
-  const previous = el.textContent;
-  if (previous !== text) {
-    el.textContent = text;
-    if (motionOK()) {
-      el.classList.remove('is-updated', 'is-arriving');
-      void el.offsetWidth;
-      el.classList.add(previous && previous !== '—' ? 'is-updated' : 'is-arriving');
-      el.addEventListener('animationend', () => el.classList.remove('is-updated', 'is-arriving'), {once: true});
-    }
-  }
-  if (value !== undefined) el.classList.toggle('is-zero', value === 0);
-}
-function placePill(group) {
-  if (!group) return;
-  const on = group.querySelector('[aria-pressed="true"], .active');
-  if (!on || !on.offsetWidth) {
-    group.classList.remove('pill-ready');
-    return;
-  }
-  group.classList.add('seg-pill');
-  for (const [key, value] of [['x', on.offsetLeft], ['y', on.offsetTop], ['w', on.offsetWidth], ['h', on.offsetHeight]]) {
-    group.style.setProperty('--pill-' + key, value + 'px');
-  }
-  if (!group.classList.contains('pill-ready')) {
-    void group.offsetWidth;
-    group.classList.add('pill-ready');
-  }
-}
-const strings = {
+export const claimCommand = 'python tools/goldbach.py claim' + (topic ? ' --problem ' + topic : '');
+export const repository = 'https://github.com/CGandGameEngineLearner/goldbach-proofs';
+
+export const RANKINGS_BATCH = 12;
+export const PAGE_SIZE = 24;
+export const ACTIVITY_PAGE_SIZE = 9;
+export const RECORD_PAGE_SIZE = 5;
+export const OVERVIEW_MIN_INTERVAL = 30000;
+
+export const eventTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+export const relativeTime = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+
+export const strings = {
   zh: {
     open: '待证', proved: '已通过', accepted: '已通过', rejected: '已拒绝',
     assignments: { working: '已领取', submitted: '已提交', checking: '验证中' },
@@ -145,3 +110,53 @@ const strings = {
   }
 }[lang];
 
+export const harnessLabels = {
+  "codex": "Codex",
+  "claude-code": "Claude Code",
+  "cursor": "Cursor",
+  "gemini-cli": "Gemini CLI",
+  "opencode": "OpenCode",
+  "kimi-code": "Kimi Code",
+  "minimax-code": "MiniMax Code",
+  "zcode": "ZCode",
+  "qwen-code": "Qwen Code",
+  "qoder": "Qoder",
+  "qoder-cn": "Qoder CN",
+  "lingma": "通义灵码 / Lingma",
+  "trae": "TRAE",
+  "codebuddy": "CodeBuddy",
+  "comate": "Baidu Comate",
+  "codegeex": "CodeGeeX",
+  "iflycode": "iFlyCode",
+  "github-copilot": "GitHub Copilot",
+  "github-copilot-cli": "GitHub Copilot CLI",
+  "windsurf": "Windsurf",
+  "cline": "Cline",
+  "roo-code": "Roo Code",
+  "kilo-code": "Kilo Code",
+  "continue": "Continue",
+  "aider": "Aider",
+  "goose": "Goose",
+  "openhands": "OpenHands",
+  "kiro": "Kiro",
+  "amazon-q": "Amazon Q Developer",
+  "augment-code": "Augment Code",
+  "auggie": "Auggie",
+  "devin": "Devin",
+  "devin-desktop": "Devin Desktop",
+  "jetbrains-ai": "JetBrains AI Assistant",
+  "jetbrains-air": "JetBrains Air",
+  "junie": "Junie",
+  "zed": "Zed",
+  "warp": "Warp",
+  "tabnine": "Tabnine",
+  "replit-agent": "Replit Agent",
+  "factory-droid": "Factory Droid",
+  "mistral-vibe": "Mistral Vibe",
+  "pi": "Pi",
+  "antigravity": "Google Antigravity",
+  "hermes-agent": "Hermes Agent",
+  "swe-agent": "SWE-agent",
+  "mini-swe-agent": "mini-SWE-agent",
+  "open-interpreter": "Open Interpreter"
+};

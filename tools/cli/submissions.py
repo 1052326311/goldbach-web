@@ -1,73 +1,43 @@
-def matching_task(gap, expected, kind, problem):
-    ident, statement, module = (gap.get(key, "") for key in ("id", "statement", "module"))
-    if not GAP_ID.fullmatch(ident) or not statement or not isinstance(module, str):
-        return False
-    if expected:
-        if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
-            return False
-        ordinary_module = expected["module"]
-    else:
-        key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
-        if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
-                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
-                for name in gap.get("imports", [])):
-            return False
-        ordinary_module = "Conjectures.Cuts.Task" + key
-    if kind == "prove":
-        if module != ordinary_module or (expected and gap.get("file") != expected.get("file")):
-            return False
-    elif not re.fullmatch(r"Conjectures\.Cuts\." + kind.title() + r"[0-9a-f]{24}", module):
-        return False
-    return gap.get("file") == "lean/" + module.replace(".", "/") + ".lean"
+"""Task claiming, PR creation, confidential direct submission, status polling, and PR submission."""
 
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
 
-def template_text(gap, kind):
-    """The stub `claim` writes for kinds that need a hand-written file."""
-    imports = ["Mathlib", *gap.get("imports", [])]
-    header = "".join(f"import {name}\n" for name in imports)
-    statement = "(" + gap["statement"] + ")"
-    binders = ""
-    if kind == "cut":
-        header += "\n-- Replace both sample premises with independent closed propositions.\n"
-        header += "-- Optional bilingual descriptions, one pair per premise:\n"
-        header += "-- For example, use child 1 zh: and child 1 en: in separate line comments.\n"
-        binders = " (h₁ : True) (h₂ : True)"
-    elif kind == "refute":
-        statement = "¬ " + statement
-    return f"{header}\ntheorem {gap['module']}{binders} : {statement} := by\n  sorry\n"
-
-
-def write_template(gap, kind):
-    file = Path(gap["file"])
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("x", encoding="utf-8") as stream:
-        stream.write(template_text(gap, kind))
-
-
-def remove_released_stub(gap, kind):
-    """Drop the pristine stub `claim` generated when its lease is released.
-
-    A released claim leaves `lean/.../Task<hex>.lean` untracked, and the next
-    `claim` then refuses to run on a dirty worktree with no clue why. Only the
-    untouched stub is removed: a tracked file, or any local edit, stays.
-    """
-    file = Path(gap["file"])
-    try:
-        if not file.is_file():
-            return False
-        status = command("git", "status", "--porcelain", "--untracked-files=all", "--", str(file))
-        if not status.startswith("??"):
-            return False
-        if file.read_text(encoding="utf-8") != template_text(gap, kind):
-            return False
-        file.unlink()
-    except (OSError, subprocess.SubprocessError):
-        return False
-    try:
-        file.parent.rmdir()  # only succeeds when the claim created the directory
-    except OSError:
-        pass
-    return True
+from .config import (
+    LEASE_TOKEN,
+    REPO,
+    _RETRYABLE_STATUS,
+    authenticated_login,
+    command,
+    current_branch,
+    pending_claim_path,
+    save,
+)
+from .http_auth import (
+    DeskRefusal,
+    desk,
+    ensure_contributor_pass,
+    forget_user_lease,
+    load_cached_contributor_pass,
+    record_user_lease,
+    release_quietly,
+)
+from .lean_guard import (
+    install_pre_push_hook,
+    local_check_proof,
+    try_export_local_kproof,
+    upload_private_bundle,
+    write_bundle_gzip,
+)
+from .catalogue import matching_task, write_template
 
 
 def claim(path, requested, problem, kind="prove", candidates=None):
@@ -372,9 +342,6 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     }, ensure_ascii=False, indent=2))
 
 
-_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-
-
 def poll_status(state, *, attempts=2, delay=10):
     """Fetch /status, riding out transient desk outages instead of dropping the wait."""
     problem = state.get("problem", "goldbach")
@@ -496,5 +463,3 @@ def submit(path, state, number, agent=None):
     state["requested"] = {"pr": number, "head": head}
     save(path, state)
     print(f"Requested authoritative verification for PR {number} ({head[:12]}).")
-
-

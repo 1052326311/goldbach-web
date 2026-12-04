@@ -1,28 +1,74 @@
-function rankingTimeText(acceptedAt) {
-  const age = Math.max(0, Math.floor(Date.now() / 1000 - acceptedAt));
-  if (age < 60) return strings.justNow;
-  if (age < 3600) return relativeTime.format(-Math.floor(age / 60), 'minute');
-  if (age < 86400) return relativeTime.format(-Math.floor(age / 3600), 'hour');
-  return relativeTime.format(-Math.floor(age / 86400), 'day');
+// Contributor rankings, agent/model/provider attribution boards, brand sprite loader, and infinite scroll.
+
+import { RANKINGS_BATCH, eventTime, lang, locale, strings } from './config.mjs';
+import { agentName, anchor, element, rankingTimeText, zhihuUrl } from './dom.mjs';
+import { EASE_OUT, motionOK, placePill, staggerIn } from './motion.mjs';
+import { appState, dom } from './state.mjs';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const BRAND_ICON_KEY = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export function ensureBrandSprite() {
+  if (appState.brandSpritePromise || document.getElementById('agent-brand-sprite')) return;
+  const spriteUrl = document.getElementById('rankings')?.dataset.brandSprite || 'agent-icons.svg';
+  appState.brandSpritePromise = fetch(spriteUrl)
+    .then(res => (res.ok ? res.text() : ''))
+    .then(markup => {
+      if (!markup || document.getElementById('agent-brand-sprite')) return;
+      const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+      const parsed = doc.documentElement;
+      if (!parsed || parsed.localName !== 'svg' || doc.querySelector('parsererror')) return;
+      const svg = document.importNode(parsed, true);
+      svg.id = 'agent-brand-sprite';
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.position = 'absolute';
+      svg.style.width = '0';
+      svg.style.height = '0';
+      svg.style.overflow = 'hidden';
+      svg.style.pointerEvents = 'none';
+      document.body.prepend(svg);
+    })
+    .catch(() => { appState.brandSpritePromise = null; });
 }
 
-function zhihuUrl(value, kind) {
-  if (typeof value !== 'string' || !value) return null;
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
+export function agentBrandIcon(entry, kind = 'models') {
+  const name = typeof entry === 'string' ? entry : (entry?.name || '');
+  let key = entry && typeof entry === 'object' && typeof entry.icon === 'string' && BRAND_ICON_KEY.test(entry.icon)
+    ? entry.icon
+    : null;
+  if (!key && kind === 'providers' && name === 'unknown') key = 'provider-unknown';
+  const icon = element('span', key ? '' : name.slice(0, 1).toUpperCase(), 'agent-brand-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  if (key) {
+    ensureBrandSprite();
+    icon.classList.add('has-brand');
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'agent-brand-svg');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', '#brand-' + key);
+    use.setAttributeNS(XLINK_NS, 'xlink:href', '#brand-' + key);
+    svg.append(use);
+    icon.append(svg);
   }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-  if (kind === 'avatar') {
-    return url.hostname.endsWith('.zhimg.com') ? url.href : null;
-  }
-  return url.hostname === 'www.zhihu.com' && /^\/people\/[^/]+\/?$/.test(url.pathname)
-    ? url.href : null;
+  return icon;
 }
 
-function renderRankingRow(contributor, index, mode) {
+export function renderRankingResult(entry, period) {
+  const result = element('div', undefined, 'ranking-result');
+  const hasPoints = Number.isSafeInteger(entry.points);
+  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale), 'ranking-score');
+  if (hasPoints) score.append(element('span', strings.pointsUnit, 'ranking-unit'));
+  const detail = [];
+  if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
+  if (entry.cuts) detail.push(entry.cuts.toLocaleString(locale) + (lang === 'zh' ? ' 套拆题' : entry.cuts === 1 ? ' cut' : ' cuts'));
+  detail.push(period);
+  result.append(score, element('span', detail.join(' · '), 'ranking-period'));
+  return result;
+}
+
+export function renderRankingRow(contributor, index, mode) {
   const item = element('li', undefined, 'ranking-row');
   if (index < 3) item.dataset.rank = String(index + 1);
   const rank = element('span', index + 1, 'ranking-position');
@@ -69,134 +115,13 @@ function renderRankingRow(contributor, index, mode) {
   return item;
 }
 
-function renderRankingResult(entry, period) {
-  const result = element('div', undefined, 'ranking-result');
-  const hasPoints = Number.isSafeInteger(entry.points);
-  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale), 'ranking-score');
-  if (hasPoints) score.append(element('span', strings.pointsUnit, 'ranking-unit'));
-  const detail = [];
-  if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
-  if (entry.cuts) detail.push(entry.cuts.toLocaleString(locale) + (lang === 'zh' ? ' 套拆题' : entry.cuts === 1 ? ' cut' : ' cuts'));
-  detail.push(period);
-  result.append(score, element('span', detail.join(' · '), 'ranking-period'));
-  return result;
-}
-
-function updateRankingTimes() {
+export function updateRankingTimes() {
   for (const date of document.querySelectorAll('[data-rank-time]')) {
     date.textContent = rankingTimeText(Number(date.dataset.rankTime));
   }
 }
 
-const harnessLabels = {
-  "codex": "Codex",
-  "claude-code": "Claude Code",
-  "cursor": "Cursor",
-  "gemini-cli": "Gemini CLI",
-  "opencode": "OpenCode",
-  "kimi-code": "Kimi Code",
-  "minimax-code": "MiniMax Code",
-  "zcode": "ZCode",
-  "qwen-code": "Qwen Code",
-  "qoder": "Qoder",
-  "qoder-cn": "Qoder CN",
-  "lingma": "通义灵码 / Lingma",
-  "trae": "TRAE",
-  "codebuddy": "CodeBuddy",
-  "comate": "Baidu Comate",
-  "codegeex": "CodeGeeX",
-  "iflycode": "iFlyCode",
-  "github-copilot": "GitHub Copilot",
-  "github-copilot-cli": "GitHub Copilot CLI",
-  "windsurf": "Windsurf",
-  "cline": "Cline",
-  "roo-code": "Roo Code",
-  "kilo-code": "Kilo Code",
-  "continue": "Continue",
-  "aider": "Aider",
-  "goose": "Goose",
-  "openhands": "OpenHands",
-  "kiro": "Kiro",
-  "amazon-q": "Amazon Q Developer",
-  "augment-code": "Augment Code",
-  "auggie": "Auggie",
-  "devin": "Devin",
-  "devin-desktop": "Devin Desktop",
-  "jetbrains-ai": "JetBrains AI Assistant",
-  "jetbrains-air": "JetBrains Air",
-  "junie": "Junie",
-  "zed": "Zed",
-  "warp": "Warp",
-  "tabnine": "Tabnine",
-  "replit-agent": "Replit Agent",
-  "factory-droid": "Factory Droid",
-  "mistral-vibe": "Mistral Vibe",
-  "pi": "Pi",
-  "antigravity": "Google Antigravity",
-  "hermes-agent": "Hermes Agent",
-  "swe-agent": "SWE-agent",
-  "mini-swe-agent": "mini-SWE-agent",
-  "open-interpreter": "Open Interpreter"
-};
-
-function agentName(name) {
-  if (!name || name === 'unknown') return lang === 'zh' ? '未记录／未知' : 'Unknown / unrecorded';
-  if (name === 'other') return lang === 'zh' ? '其他工具' : 'Other tools';
-  return Object.hasOwn(harnessLabels, name) ? harnessLabels[name] : name;
-}
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-const XLINK_NS = 'http://www.w3.org/1999/xlink';
-const BRAND_ICON_KEY = /^[a-z0-9][a-z0-9-]{0,31}$/;
-let brandSpritePromise = null;
-
-function ensureBrandSprite() {
-  if (brandSpritePromise || document.getElementById('agent-brand-sprite')) return;
-  const spriteUrl = document.getElementById('rankings')?.dataset.brandSprite || 'agent-icons.svg';
-  brandSpritePromise = fetch(spriteUrl)
-    .then(res => (res.ok ? res.text() : ''))
-    .then(markup => {
-      if (!markup || document.getElementById('agent-brand-sprite')) return;
-      const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
-      const parsed = doc.documentElement;
-      if (!parsed || parsed.localName !== 'svg' || doc.querySelector('parsererror')) return;
-      const svg = document.importNode(parsed, true);
-      svg.id = 'agent-brand-sprite';
-      svg.setAttribute('aria-hidden', 'true');
-      svg.style.position = 'absolute';
-      svg.style.width = '0';
-      svg.style.height = '0';
-      svg.style.overflow = 'hidden';
-      svg.style.pointerEvents = 'none';
-      document.body.prepend(svg);
-    })
-    .catch(() => { brandSpritePromise = null; });
-}
-
-function agentBrandIcon(entry, kind = 'models') {
-  const name = typeof entry === 'string' ? entry : (entry?.name || '');
-  let key = entry && typeof entry === 'object' && typeof entry.icon === 'string' && BRAND_ICON_KEY.test(entry.icon)
-    ? entry.icon
-    : null;
-  if (!key && kind === 'providers' && name === 'unknown') key = 'provider-unknown';
-  const icon = element('span', key ? '' : name.slice(0, 1).toUpperCase(), 'agent-brand-icon');
-  icon.setAttribute('aria-hidden', 'true');
-  if (key) {
-    ensureBrandSprite();
-    icon.classList.add('has-brand');
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('class', 'agent-brand-svg');
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS(SVG_NS, 'use');
-    use.setAttribute('href', '#brand-' + key);
-    use.setAttributeNS(XLINK_NS, 'xlink:href', '#brand-' + key);
-    svg.append(use);
-    icon.append(svg);
-  }
-  return icon;
-}
-
-function renderAgentRankingRow(entry, index, kind = 'models') {
+export function renderAgentRankingRow(entry, index, kind = 'models') {
   const isProvider = kind === 'providers' || kind === true;
   const item = element('li', undefined, 'ranking-row agent-ranking-row');
   if (index < 3) item.dataset.rank = String(index + 1);
@@ -243,19 +168,17 @@ function renderAgentRankingRow(entry, index, kind = 'models') {
   return item;
 }
 
-let agentDimension = 'providers';
-
-function seedRankingFeeds(rankings, agentRankings) {
-  rankingsEpoch += 1;
+export function seedRankingFeeds(rankings, agentRankings) {
+  appState.rankingsEpoch += 1;
   const setFeed = (key, rows, total) => {
     const items = Array.isArray(rows) ? rows.slice() : [];
     const resolvedTotal = Number.isSafeInteger(total) ? Math.max(total, items.length) : items.length;
-    rankingFeeds[key] = {
+    appState.rankingFeeds[key] = {
       items,
       total: resolvedTotal,
       hasMore: items.length < resolvedTotal,
       loading: false,
-      epoch: rankingsEpoch,
+      epoch: appState.rankingsEpoch,
     };
   };
   setFeed('all_time', rankings?.all_time, rankings?.all_time_total ?? rankings?.contributors);
@@ -266,22 +189,22 @@ function seedRankingFeeds(rankings, agentRankings) {
   setFeed('harnesses', agentRankings?.harnesses, totals.harnesses);
 }
 
-function updateRankingFade(scrollEl, hasMoreRemote = false) {
+export function updateRankingFade(scrollEl, hasMoreRemote = false) {
   const canScrollDown = scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop > 6;
   scrollEl.classList.toggle('has-more-below', canScrollDown || hasMoreRemote);
 }
 
-function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
-  if (rankingObserver) {
-    rankingObserver.disconnect();
-    rankingObserver = null;
+export function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
+  if (appState.rankingObserver) {
+    appState.rankingObserver.disconnect();
+    appState.rankingObserver = null;
   }
-  if (activeRankingScroll && activeRankingScroll._onRankingScroll) {
-    activeRankingScroll.removeEventListener('scroll', activeRankingScroll._onRankingScroll);
-    delete activeRankingScroll._onRankingScroll;
+  if (appState.activeRankingScroll && appState.activeRankingScroll._onRankingScroll) {
+    appState.activeRankingScroll.removeEventListener('scroll', appState.activeRankingScroll._onRankingScroll);
+    delete appState.activeRankingScroll._onRankingScroll;
   }
-  activeRankingScroll = scrollEl;
-  const feed = rankingFeeds[key] || { items: [], total: 0, hasMore: false, loading: false, epoch: rankingsEpoch };
+  appState.activeRankingScroll = scrollEl;
+  const feed = appState.rankingFeeds[key] || { items: [], total: 0, hasMore: false, loading: false, epoch: appState.rankingsEpoch };
   scrollEl.scrollTop = 0;
 
   if (!feed.items.length && !feed.hasMore) {
@@ -310,7 +233,7 @@ function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
   }
 
   async function ensureMore() {
-    if (!scrollEl.isConnected || feed.epoch !== rankingsEpoch) return;
+    if (!scrollEl.isConnected || feed.epoch !== appState.rankingsEpoch) return;
     if (appendLocalBatch()) return;
     if (!feed.hasMore || feed.loading) return;
     feed.loading = true;
@@ -322,7 +245,7 @@ function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
       );
       if (!response.ok) throw new Error('rankings_fetch_failed');
       const page = await response.json();
-      if (requestEpoch !== rankingsEpoch || !scrollEl.isConnected) return;
+      if (requestEpoch !== appState.rankingsEpoch || !scrollEl.isConnected) return;
       const incoming = Array.isArray(page.items) ? page.items : [];
       if (offset === feed.items.length && incoming.length) {
         feed.items.push(...incoming);
@@ -351,15 +274,15 @@ function mountProgressiveRankings(scrollEl, key, renderRow, emptyText) {
   scrollEl._onRankingScroll = onScroll;
   scrollEl.addEventListener('scroll', onScroll, { passive: true });
   if ('IntersectionObserver' in window && sentinel.isConnected) {
-    rankingObserver = new IntersectionObserver(entries => {
+    appState.rankingObserver = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) ensureMore();
     }, { root: scrollEl, rootMargin: '180px 0px' });
-    rankingObserver.observe(sentinel);
+    appState.rankingObserver.observe(sentinel);
   }
   requestAnimationFrame(() => updateRankingFade(scrollEl, rendered < feed.items.length || feed.hasMore));
 }
 
-function renderAgentColumns(container) {
+export function renderAgentColumns(container) {
   const labels = lang === 'zh'
     ? {providers: '模型厂商', models: '具体模型', harnesses: 'Harness 工具'}
     : {providers: 'Model providers', models: 'Models', harnesses: 'Harness tools'};
@@ -372,9 +295,9 @@ function renderAgentColumns(container) {
     const button = element('button', label);
     button.type = 'button';
     button.dataset.agentDimension = key;
-    button.setAttribute('aria-pressed', String(key === agentDimension));
+    button.setAttribute('aria-pressed', String(key === appState.agentDimension));
     button.onclick = () => {
-      agentDimension = key;
+      appState.agentDimension = key;
       renderRankingMode();
       container.querySelector('[data-agent-dimension="' + key + '"]')?.focus();
       staggerIn(container.querySelector('.ranking-scroll'));
@@ -382,7 +305,7 @@ function renderAgentColumns(container) {
     modes.append(button);
   }
   const list = element('ol', undefined, 'ranking-list ranking-scroll');
-  list.setAttribute('aria-label', labels[agentDimension]);
+  list.setAttribute('aria-label', labels[appState.agentDimension]);
   const previousModes = container.querySelector('.rankings-modes.pill-ready');
   if (previousModes) {
     modes.className = previousModes.className;
@@ -391,67 +314,68 @@ function renderAgentColumns(container) {
   container.replaceChildren(controls, list);
   if (previousModes) getComputedStyle(modes, '::before').width;
   placePill(modes);
-  const empty = agentRankingsData
+  const empty = appState.agentRankingsData
     ? (lang === 'zh' ? '暂无通过验证的记录。' : 'No verified contributions yet.')
     : strings.rankingsUnavailable;
-  mountProgressiveRankings(list, agentDimension, (entry, index) => renderAgentRankingRow(entry, index, agentDimension), empty);
+  mountProgressiveRankings(list, appState.agentDimension, (entry, index) => renderAgentRankingRow(entry, index, appState.agentDimension), empty);
 }
 
-function renderRankingMode() {
-  if (!rankingsData) return;
-  const agents = rankingMode === 'agents';
+export function renderRankingMode() {
+  if (!appState.rankingsData) return;
+  const agents = appState.rankingMode === 'agents';
   const columns = document.getElementById('agent-ranking-columns');
   columns.hidden = !agents;
-  rankingsList.hidden = agents;
+  dom.rankingsList.hidden = agents;
   document.getElementById('agent-ranking-controls').hidden = !agents;
   document.querySelector('.ranking-candidate').hidden = agents;
   document.getElementById('rankings-summary').textContent = agents
     ? (lang === 'zh' ? '按本研究台的累计贡献积分排列。' : 'Ranked by total contribution points on this research desk.')
-    : strings.rankingsSummary(rankingsData.contributors.toLocaleString(locale), rankingsData.proofs.toLocaleString(locale));
+    : strings.rankingsSummary(appState.rankingsData.contributors.toLocaleString(locale), appState.rankingsData.proofs.toLocaleString(locale));
   if (agents) {
     renderAgentColumns(columns);
-    const total = rankingFeeds[agentDimension]?.total ?? 0;
-    rankingsAnnouncement.textContent = lang === 'zh' ? '共 ' + total + ' 项。' : total + ' entries.';
+    const total = appState.rankingFeeds[appState.agentDimension]?.total ?? 0;
+    dom.rankingsAnnouncement.textContent = lang === 'zh' ? '共 ' + total + ' 项。' : total + ' entries.';
   } else {
-    const empty = rankingMode === 'hour' ? strings.noHourContributors : strings.noContributors;
-    mountProgressiveRankings(rankingsList, rankingMode, (entry, index) => renderRankingRow(entry, index, rankingMode), empty);
-    const total = rankingFeeds[rankingMode]?.total ?? 0;
+    const empty = appState.rankingMode === 'hour' ? strings.noHourContributors : strings.noContributors;
+    mountProgressiveRankings(dom.rankingsList, appState.rankingMode, (entry, index) => renderRankingRow(entry, index, appState.rankingMode), empty);
+    const total = appState.rankingFeeds[appState.rankingMode]?.total ?? 0;
     document.getElementById('ranking-next-place').textContent = String(total + 1);
-    rankingsAnnouncement.textContent = strings.rankingsCount(total);
+    dom.rankingsAnnouncement.textContent = strings.rankingsCount(total);
   }
 }
 
-function selectRankingMode(mode) {
-  rankingMode = mode;
-  for (const button of rankingsModes) button.setAttribute('aria-pressed', String(button.dataset.rankingMode === mode));
+export function selectRankingMode(mode) {
+  appState.rankingMode = mode;
+  for (const button of dom.rankingsModes) button.setAttribute('aria-pressed', String(button.dataset.rankingMode === mode));
   renderRankingMode();
-  placePill(rankingsModes[0]?.parentElement);
+  placePill(dom.rankingsModes[0]?.parentElement);
 }
 
-function renderRankings(rankings, agentRankings) {
+export function renderRankings(rankings, agentRankings) {
   if (!rankings) {
-    if (!rankingsData) rankingsList.replaceChildren(element('li', strings.rankingsUnavailable, 'ranking-empty'));
+    if (!appState.rankingsData) dom.rankingsList.replaceChildren(element('li', strings.rankingsUnavailable, 'ranking-empty'));
     return;
   }
   const snapshot = JSON.stringify({rankings, agentRankings});
-  if (rankingsSnapshot === snapshot) {
+  if (appState.rankingsSnapshot === snapshot) {
     updateRankingTimes();
     return;
   }
-  rankingsData = rankings;
-  agentRankingsData = agentRankings || null;
-  rankingsSnapshot = snapshot;
+  appState.rankingsData = rankings;
+  appState.agentRankingsData = agentRankings || null;
+  appState.rankingsSnapshot = snapshot;
   seedRankingFeeds(rankings, agentRankings);
   document.getElementById('rankings-summary').textContent = strings.rankingsSummary(
     rankings.contributors.toLocaleString(locale), rankings.proofs.toLocaleString(locale)
   );
-  selectRankingMode(rankingMode ?? (rankings.hour.length ? 'hour' : 'all_time'));
+  selectRankingMode(appState.rankingMode ?? (rankings.hour.length ? 'hour' : 'all_time'));
 }
 
-for (const button of rankingsModes) {
-  button.addEventListener('click', () => {
-    selectRankingMode(button.dataset.rankingMode);
-    staggerIn(rankingMode === 'agents' ? document.querySelector('#agent-ranking-columns .ranking-scroll') : rankingsList);
-  });
+export function initRankings() {
+  for (const button of dom.rankingsModes) {
+    button.addEventListener('click', () => {
+      selectRankingMode(button.dataset.rankingMode);
+      staggerIn(appState.rankingMode === 'agents' ? document.querySelector('#agent-ranking-columns .ranking-scroll') : dom.rankingsList);
+    });
+  }
 }
-
