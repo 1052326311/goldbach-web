@@ -86,13 +86,48 @@ def lint_model_id(value):
     return errors, warnings, suggestion
 
 
+def _filter_embedded_catalog(catalog, query="", provider="", offset=0, limit=30):
+    models = list(catalog.get("models", ()))
+    providers = list(catalog.get("providers", ()))
+    if provider:
+        target = provider.strip().lower()
+        models = [m for m in models if (m.get("provider") or "").lower() == target]
+        providers = [p for p in providers if (p.get("name") or "").lower() == target]
+    if query:
+        needle = query.strip().lower()
+        models = [
+            m for m in models
+            if needle in (m.get("id") or "").lower() or needle in (m.get("provider") or "").lower()
+        ]
+    total = len(models)
+    start = max(0, int(offset))
+    size = max(1, int(limit))
+    page = models[start : start + size]
+    return {
+        **catalog,
+        "observed": [],
+        "providers": providers,
+        "models": page,
+        "models_total": total,
+        "offset": start,
+        "limit": size,
+        "has_more": start + len(page) < total,
+    }
+
+
 def local_model_catalog(query="", provider="", offset=0, limit=30):
-    """Load the bundled canonical model catalog from deploy/desk.py when offline."""
-    root = cli_repo_root()
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
-    from deploy.desk import model_catalog_payload
-    return model_catalog_payload((), query=query, provider=provider, offset=offset, limit=limit)
+    """Load the bundled canonical model catalog when offline (repo deploy.desk or standalone embedded snapshot)."""
+    try:
+        root = cli_repo_root()
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from deploy.desk import model_catalog_payload
+        return model_catalog_payload((), query=query, provider=provider, offset=offset, limit=limit)
+    except ImportError:
+        embedded = globals().get("_EMBEDDED_MODEL_CATALOG")
+        if embedded is not None:
+            return _filter_embedded_catalog(embedded, query=query, provider=provider, offset=offset, limit=limit)
+        raise
 
 
 def fetch_models(problem="goldbach", query="", provider="", offset=0, limit=30, offline=False):

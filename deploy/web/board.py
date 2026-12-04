@@ -55,6 +55,18 @@ class BoardCache:
         self.verdict_cache = {}
         self.verdict_lock = Lock()
         self.rankings_snapshots = {}
+        self.snapshot_hits = 0
+        self.snapshot_misses = 0
+        self.claim_counts_hits = 0
+        self.claim_counts_misses = 0
+
+    def cache_stats(self):
+        return {
+            "snapshot_hits": self.snapshot_hits,
+            "snapshot_misses": self.snapshot_misses,
+            "claim_counts_hits": self.claim_counts_hits,
+            "claim_counts_misses": self.claim_counts_misses,
+        }
 
     def desk_lock(self, desk):
         with self.refresh_lock:
@@ -112,7 +124,9 @@ def desk_claim_counts(cache, desk):
     now_mono = time.monotonic()
     cached = cache.claim_counts.get(desk)
     if cached and cached[0] > now_mono:
+        cache.claim_counts_hits += 1
         return cached[1]
+    cache.claim_counts_misses += 1
     with desk.transaction() as conn:
         counts = desk.claim_counts(conn, int(time.time()))
     cache.claim_counts[desk] = (time.monotonic() + CLAIM_COUNTS_TTL, counts)
@@ -469,15 +483,19 @@ def board_snapshot_bundle(app, desk):
     if cached:
         expires, data, meta = cached
         if expires > now:
+            cache.snapshot_hits += 1
             return data, meta
         if now - expires <= SNAPSHOT_STALE_MAX:
+            cache.snapshot_hits += 1
             trigger_background_refresh(app, desk)
             return data, meta
     with cache.desk_lock(desk):
         now = time.monotonic()
         cached = cache.snapshots.get(desk)
         if cached and cached[0] > now:
+            cache.snapshot_hits += 1
             return cached[1], cached[2]
+        cache.snapshot_misses += 1
         with cache.refresh_lock:
             gen = cache.gen.get(desk, 0)
         with cache.status_build:

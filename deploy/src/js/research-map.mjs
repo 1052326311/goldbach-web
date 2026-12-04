@@ -1,15 +1,18 @@
 /*
  * 【模块职责】交互式黑板研究地图组件（research-map.mjs）
- * 【设计意图】把原内联自执行 IIFE 改造为标准 ES Module 工厂函数 `createResearchMap()`，显式声明外部依赖
- *            （`api` / `config` / `dom` / `motion` / `tasks`），消除隐式全局调用并在启动阶段由 `main.mjs` 显式挂载。
+ * 【设计意图】把原内联自执行 IIFE 改造为标准 ES Module 工厂函数 `createResearchMap()`，显式声明全部外部依赖
+ *            （`api` / `config` / `dom` / `evidence` / `motion` / `state` / `tasks`），消除所有旧闭包隐式全局引用，
+ *            既支持浏览器单包执行也支持原生 Node ESM 单元测试。
  * 【核心实现】导出 `createResearchMap()`，负责路线层级 DAG 渲染、横竖排切换、依赖链高亮、路线子视图搜索与 SVG 连线绘制。
  */
 
-import { loadTaskDetail, loadTaskPage } from './api.mjs';
-import { lang, locale, strings } from './config.mjs';
-import { element, reportLabel, routeDescription } from './dom.mjs';
+import { loadDisclosure, loadTaskDetail, loadTaskPage } from './api.mjs';
+import { PAGE_SIZE, lang, locale, repository, strings, topic } from './config.mjs';
+import { closedClaimLabel, element, reportLabel, routeDescription, runLink } from './dom.mjs';
+import { cutEvidence, taskClaimMetrics } from './evidence.mjs';
 import { motionOK, settle } from './motion.mjs';
-import { openGap, rememberTasks } from './tasks.mjs';
+import { appState, dom } from './state.mjs';
+import { assigned, chooseProgram, openGap, programName, rememberTasks, setPage } from './tasks.mjs';
 
 export function createResearchMap() {
 const root=document.getElementById('research-map-v4');
@@ -68,6 +71,7 @@ async function refreshTrack({ focus: task = null, preserve = false } = {}) {
   if (!currentTrack) return;
   const route = currentTrack;
   const request = ++trackRequest;
+  const hadData = Boolean(trackData);
   try {
     const data = await loadTaskPage({
       route, page: trackPage, state: localFilter, q: localSearch.trim().slice(0, 500),
@@ -82,7 +86,9 @@ async function refreshTrack({ focus: task = null, preserve = false } = {}) {
     renderTrack();
     if (task && !preserve) root.querySelector(`[data-item="${CSS.escape(task)}"]`)?.scrollIntoView({block:'center'});
   } catch {
-    if (request !== trackRequest || route !== currentTrack || trackData) return;
+    if (request !== trackRequest || route !== currentTrack) return;
+    if (hadData) return;
+    trackData = null;
     const back = element('button', tr('返回研究地图', 'Back to research map'));
     back.id = 'back-overview';
     const retry = element('button', tr('重试', 'Retry'));
@@ -111,7 +117,7 @@ function renderTrack(){
 let toolbar=[['all',`${tr('全部','All')} ${all.length}`],['open',tr('仅未通过','Not verified')],['target',tr('仅待突破','Open targets')],...(graph.hasEdges?[['chain',tr('仅依赖链','Dependency chain')]]:[])].map(([k,v])=>`<button data-filter="${k}" class="${localFilter===k?'active':''}">${v}</button>`).join('');
 let rows=shown.map(g=>`<div class="item status-${status(g)}" data-item="${esc(g.id)}"><div class="row ${expanded===g.id?'active':''}" data-row="${esc(g.id)}" role="button" tabindex="0" aria-expanded="${expanded===g.id}"><span class="lemma-id" title="${esc(g.id)}">${esc(g.id.replace(/^L-goldbach-/,''))}</span><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span><span class="statement">${esc(g.plain_statement?.[lang]||g.brief?.[lang]||tr('无中文说明','No statement available'))}</span><span class="expand">${expanded===g.id?tr('收起 ▴','Collapse ▴'):tr('展开 ▾','Expand ▾')}</span></div>${expanded===g.id?details(g):''}</div>`).join('');
 let chips=shown.map(g=>`<button data-index="${esc(g.id)}" class="index-chip ${status(g)} ${expanded===g.id?'selected':''}" title="${esc(g.id)}"><span>●</span> ${esc(g.id.replace(/^L-goldbach-/,''))}</button>`).join('');
-root.querySelector('#map-route-view').innerHTML=`<div class="backbar"><button id="back-overview">← ${tr('返回研究地图','Back to research map')}</button><span class="breadcrumb">${esc(goalTitle())} / ${t?`${lang==='zh'?'第 '+(dist(id)+1)+' 层':'Layer '+(dist(id)+1)} / ${esc(t.title[lang])}`:(id==='__goal'?tr('主命题','Main statement'):tr('核心主干引理','Core lemmas'))}</span></div><div class="track-header"><div class="header-info"><h1>${esc(t?.title[lang]||(id==='__goal'?tr('强哥德巴赫猜想','Strong Goldbach conjecture'):tr('核心主干引理','Core lemmas')))} <small>（${all.length} ${tr('条','lemmas')}）</small></h1>${routeDescription(description)}<div class="track-flows">${ups.length?`<span>${tr('上游路线：','Upstream: ')}</span>${ups.map(toButton).join(' ')}`:''}${downstream}</div></div><div class="header-progress"><span>${tr('已核查 / 全部','Verified / Total')}</span><b>${ct.verified} / ${all.length}</b><div class="bar"><i style="width:${ct.pct}%"></i></div><div class="legend"><span class="verified">● ${tr('已核查','Verified')} ${ct.verified}</span><span class="target">● ${tr('待突破','Open targets')} ${ct.target}</span><span class="available">● ${tr('未通过','Not verified')} ${ct.progress+ct.available}</span></div></div></div><section class="track-content"><div class="toolbar">${toolbar}<input id="track-search" type="search" placeholder="${tr('路线内搜索编号或中文命题','Search ID or statement')}" value="${esc(localSearch)}"><div class="segments"><button data-view="list" class="${!indexMode?'active':''}">${tr('列表','List')}</button><button data-view="index" ${graph.hasEdges?`disabled title="${tr('该路线包含依赖关系','This route has dependencies')}"`:''} class="${indexMode?'active':''}">${tr('紧凑索引','Compact index')}</button></div></div><div class="countline">${tr('共','Total')} ${all.length} · ${tr('当前显示','shown')} ${shown.length} · ${trackPage}/${Math.max(1, Math.ceil(trackData.total/pageSize))}</div><div class="segments"><button data-track-page="${trackPage-1}" ${trackPage<=1?'disabled':''}>${tr('上一页','Previous')}</button><button data-track-page="${trackPage+1}" ${trackPage*pageSize>=trackData.total?'disabled':''}>${tr('下一页','Next')}</button></div>${shown.length?(indexMode&&!graph.hasEdges?`<div class="index-area">${expanded&&shown.some(g=>g.id===expanded)?`<div class="index-detail" data-item="${esc(expanded)}">${details(G.get(expanded))}</div>`:''}<div class="index-grid">${chips}</div></div>`:`<div class="proof ${graph.hasEdges?'has-rail':''}">${graph.hasEdges?`<div class="rail"><svg aria-label="${tr('路线内真实依赖关系','Dependencies within this route')}"></svg></div>`:''}<div class="listing"><div class="table-head"><span>${tr('引理编号','Lemma ID')}</span><span>${tr('状态','Status')}</span><span>${tr('角色','Role')}</span><span>${tr('引理陈述','Statement')}</span><span>${tr('操作','Action')}</span></div><div class="items">${rows}</div></div></div>`):`<p class="empty">${tr('没有匹配的命题；请选择全部或清除搜索。','No matches; clear the search or filters.')}</p>`}</section>`;
+root.querySelector('#map-route-view').innerHTML=`<div class="backbar"><button id="back-overview">← ${tr('返回研究地图','Back to research map')}</button><span class="breadcrumb">${esc(goalTitle())} / ${t?`${lang==='zh'?'第 '+(dist(id)+1)+' 层':'Layer '+(dist(id)+1)} / ${esc(t.title[lang])}`:(id==='__goal'?tr('主命题','Main statement'):tr('核心主干引理','Core lemmas'))}</span></div><div class="track-header"><div class="header-info"><h1>${esc(t?.title[lang]||(id==='__goal'?tr('强哥德巴赫猜想','Strong Goldbach conjecture'):tr('核心主干引理','Core lemmas')))} <small>（${all.length} ${tr('条','lemmas')}）</small></h1>${routeDescription(description)}<div class="track-flows">${ups.length?`<span>${tr('上游路线：','Upstream: ')}</span>${ups.map(toButton).join(' ')}`:''}${downstream}</div></div><div class="header-progress"><span>${tr('已核查 / 全部','Verified / Total')}</span><b>${ct.verified} / ${all.length}</b><div class="bar"><i style="width:${ct.pct}%"></i></div><div class="legend"><span class="verified">● ${tr('已核查','Verified')} ${ct.verified}</span><span class="target">● ${tr('待突破','Open targets')} ${ct.target}</span><span class="available">● ${tr('未通过','Not verified')} ${ct.progress+ct.available}</span></div></div></div><section class="track-content"><div class="toolbar">${toolbar}<input id="track-search" type="search" placeholder="${tr('路线内搜索编号或中文命题','Search ID or statement')}" value="${esc(localSearch)}"><div class="segments"><button data-view="list" class="${!indexMode?'active':''}">${tr('列表','List')}</button><button data-view="index" ${graph.hasEdges?`disabled title="${tr('该路线包含依赖关系','This route has dependencies')}"`:''} class="${indexMode?'active':''}">${tr('紧凑索引','Compact index')}</button></div></div><div class="countline">${tr('共','Total')} ${all.length} · ${tr('当前显示','shown')} ${shown.length} · ${trackPage}/${Math.max(1, Math.ceil(trackData.total/PAGE_SIZE))}</div><div class="segments"><button data-track-page="${trackPage-1}" ${trackPage<=1?'disabled':''}>${tr('上一页','Previous')}</button><button data-track-page="${trackPage+1}" ${trackPage*PAGE_SIZE>=trackData.total?'disabled':''}>${tr('下一页','Next')}</button></div>${shown.length?(indexMode&&!graph.hasEdges?`<div class="index-area">${expanded&&shown.some(g=>g.id===expanded)?`<div class="index-detail" data-item="${esc(expanded)}">${details(G.get(expanded))}</div>`:''}<div class="index-grid">${chips}</div></div>`:`<div class="proof ${graph.hasEdges?'has-rail':''}">${graph.hasEdges?`<div class="rail"><svg aria-label="${tr('路线内真实依赖关系','Dependencies within this route')}"></svg></div>`:''}<div class="listing"><div class="table-head"><span>${tr('引理编号','Lemma ID')}</span><span>${tr('状态','Status')}</span><span>${tr('角色','Role')}</span><span>${tr('引理陈述','Statement')}</span><span>${tr('操作','Action')}</span></div><div class="items">${rows}</div></div></div>`):`<p class="empty">${tr('没有匹配的命题；请选择全部或清除搜索。','No matches; clear the search or filters.')}</p>`}</section>`;
 if (focused) {
   const input = root.querySelector('#track-search');
   input.focus({preventScroll:true});
@@ -178,13 +184,14 @@ root.addEventListener('input', e => {
         button.dataset[key] = id;
         box.append(button);
       }
+      const lemmaDisclosure = dom.lemmaSearch?.closest?.('details');
       if (data.total > data.gaps.length && lemmaDisclosure) {
         const more = element('button', tr('查看全部匹配','See all matches'));
         more.onclick = () => {
-          lemmaSearch.value = q;
+          dom.lemmaSearch.value = q;
           lemmaDisclosure.open = true;
           chooseProgram('');
-          if (!lemmaListRequested) setPage(1);
+          if (!appState.lemmaListRequested) setPage(1);
           lemmaDisclosure.scrollIntoView({block:'start'});
         };
         box.append(more);
@@ -200,7 +207,7 @@ window.addEventListener('hashchange',()=>{if(initialized)renderRoute()});window.
 function update(incoming, counts, total) {
  routeMetrics = counts;
  totalTasks = total;
- tracks=incoming.length?incoming:[...programs.keys()].map(key=>({id:'program-'+key,title:{zh:programName(key),en:programName(key)},description:{zh:'查看该研究方向的命题。',en:'Explore statements in this research area.'},feeds:[]}));
+ tracks=incoming.length?incoming:[...(dom.programs?.keys() || [])].map(key=>({id:'program-'+key,title:{zh:programName(key),en:programName(key)},description:{zh:'查看该研究方向的命题。',en:'Explore statements in this research area.'},feeds:[]}));
  T=new Map(tracks.map(t=>[t.id,t]));
  for (const key of [...T.keys(), '__core', '__goal']) if (!groups.has(key)) groups.set(key, []);
  upstream=new Map(tracks.map(t=>[t.id,[]]));for(const t of tracks)for(const f of t.feeds||[])upstream.get(f)?.push(t.id);distance.clear();tracks.forEach(t=>dist(t.id));

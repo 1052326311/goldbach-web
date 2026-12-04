@@ -18,6 +18,7 @@ except ImportError:
 
 from .board import accepts_gzip, verdict_summary
 from .community import QR_CODES, qr_asset
+from .logging_util import emit_event
 from .pages import (
     TWIN_PRIMES_SLUG,
     problem_join_txt,
@@ -122,15 +123,15 @@ class GetRoutesMixin:
         if not app.BOARD_CACHE.detail_slots.acquire(blocking=False):
             return self.reply(429, b'{"error":"detail_busy"}', retry_after=5)
         try:
-            started = time.monotonic()
             detail = app.task_detail_cached(desk, key[0])
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", desk=slug, detail=f"task_detail: {error}")
             return self.reply(503, b'{"error":"task unavailable"}')
         finally:
             app.BOARD_CACHE.detail_slots.release()
         if detail is None:
             return self.reply(404, b'{"error":"task not found"}')
-        self.log_message("task_detail problem=%s duration_ms=%.1f", slug, (time.monotonic() - started) * 1000)
         return self.public_json(detail)
 
     def _get_api_task_search(self, desk, url):
@@ -446,7 +447,7 @@ class GetRoutesMixin:
         if url.path == "/internal/workbench/online":
             return self._get_workbench_online()
         if url.path == "/api/metrics":
-            return self.reply(200, json.dumps(app.METRICS.snapshot()).encode())
+            return self.reply(200, json.dumps(app.METRICS.snapshot(cache_stats=app.BOARD_CACHE.cache_stats())).encode())
         if url.path == "/api/presence":
             return self.reply_presence()
         if url.path == "/api/track":

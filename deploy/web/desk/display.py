@@ -88,7 +88,7 @@ class DisplayMixin:
                     )
                     if not deleted.rowcount:
                         return error(409, "stale_display_lease")
-                db.execute("DELETE FROM task_display_leases WHERE github_uid=? AND expires_at<=?", (uid, now))
+                db.execute("DELETE FROM task_display_leases WHERE expires_at<=?", (now,))
                 row = db.execute("""
                     INSERT INTO task_display_leases(github_uid,desk,gap,statement_sha256,created_at,renewed_at,expires_at)
                     VALUES (?,?,?,?,?,?,?)

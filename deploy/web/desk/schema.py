@@ -9,8 +9,15 @@
 - `init_desk_db()`：初始化单个猜想研究台库（租约、提交、裁决、共享奖池 `reward_pools` / 份额表 `reward_shares` 及视图 `public_reward_pools` / `posted_reward_shares`、积分调整、额外证明、拆题树、工作台心跳等全部表与索引）。
 """
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+import os
+from pathlib import Path
 import sqlite3
+from threading import Lock
 import time
 
 if __package__ and __package__.startswith("deploy."):
@@ -20,60 +27,109 @@ else:
 
 from .protocol import NO_RESEARCH_DEADLINE
 
+_MIGRATION_LOCKS_GUARD = Lock()
+_MIGRATION_LOCKS = {}
+
+
+@contextmanager
+def _migration_lock(db_path):
+    """Serialize schema migrations across both threads and OS processes for the same SQLite DB."""
+    key = str(Path(db_path).resolve())
+    with _MIGRATION_LOCKS_GUARD:
+        tlock = _MIGRATION_LOCKS.get(key)
+        if tlock is None:
+            tlock = Lock()
+            _MIGRATION_LOCKS[key] = tlock
+    lock_file = Path(f"{db_path}.migrate.lock")
+    with tlock:
+        if fcntl is None:
+            yield
+            return
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
 
 def init_display_db(display_db):
     """Initialize the cross-desk task-display heartbeat lease database (`task-display.sqlite3`)."""
-    with closing(sqlite3.connect(display_db)) as display, display:
-        display.execute("PRAGMA journal_mode=WAL")
-        display.executescript("""
-            CREATE TABLE IF NOT EXISTS task_display_leases (
-                lease_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                github_uid INTEGER NOT NULL UNIQUE,
-                desk TEXT NOT NULL,
-                gap TEXT NOT NULL,
-                statement_sha256 TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                renewed_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                CHECK(created_at <= renewed_at AND renewed_at < expires_at)
-            );
-            CREATE INDEX IF NOT EXISTS display_by_task
-                ON task_display_leases(desk, gap, statement_sha256, expires_at);
-        """)
+    with _migration_lock(display_db):
+        with closing(sqlite3.connect(display_db, timeout=30)) as display, display:
+            display.execute("PRAGMA journal_mode=WAL")
+            display.executescript("""
+                CREATE TABLE IF NOT EXISTS task_display_leases (
+                    lease_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    github_uid INTEGER NOT NULL UNIQUE,
+                    desk TEXT NOT NULL,
+                    gap TEXT NOT NULL,
+                    statement_sha256 TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    renewed_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    CHECK(created_at <= renewed_at AND renewed_at < expires_at)
+                );
+                CREATE INDEX IF NOT EXISTS display_by_task
+                    ON task_display_leases(desk, gap, statement_sha256, expires_at);
+                CREATE INDEX IF NOT EXISTS display_by_expires
+                    ON task_display_leases(expires_at);
+            """)
 
 
 def init_moderation_db(moderation_db):
-    with closing(sqlite3.connect(moderation_db)) as mconn, mconn:
-        mconn.execute("PRAGMA journal_mode=WAL")
-        mconn.executescript("""
-            CREATE TABLE IF NOT EXISTS actor_identities (
-                github_uid INTEGER PRIMARY KEY,
-                handle TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS actor_identities_handle ON actor_identities(handle);
-            CREATE TABLE IF NOT EXISTS actor_bans (
-                actor_key TEXT PRIMARY KEY,
-                github_uid INTEGER,
-                handle TEXT,
-                reason TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS actor_strikes (
-                actor_key TEXT PRIMARY KEY,
-                github_uid INTEGER,
-                handle TEXT NOT NULL,
-                strikes INTEGER NOT NULL DEFAULT 0,
-                last_strike_at INTEGER NOT NULL,
-                decayed_at INTEGER NOT NULL
-            );
-        """)
+    with _migration_lock(moderation_db):
+        with closing(sqlite3.connect(moderation_db, timeout=30)) as mconn, mconn:
+            mconn.execute("PRAGMA journal_mode=WAL")
+            mconn.executescript("""
+                CREATE TABLE IF NOT EXISTS actor_identities (
+                    github_uid INTEGER PRIMARY KEY,
+                    handle TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS actor_identities_handle ON actor_identities(handle);
+                CREATE TABLE IF NOT EXISTS actor_bans (
+                    actor_key TEXT PRIMARY KEY,
+                    github_uid INTEGER,
+                    handle TEXT,
+                    reason TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS actor_strikes (
+                    actor_key TEXT PRIMARY KEY,
+                    github_uid INTEGER,
+                    handle TEXT NOT NULL,
+                    strikes INTEGER NOT NULL DEFAULT 0,
+                    last_strike_at INTEGER NOT NULL,
+                    decayed_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS moderation_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at INTEGER NOT NULL,
+                    desk TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    github_uid INTEGER,
+                    handle TEXT NOT NULL,
+                    run_id INTEGER,
+                    gap TEXT,
+                    head TEXT,
+                    detail TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS moderation_events_created
+                    ON moderation_events(created_at DESC);
+                CREATE INDEX IF NOT EXISTS moderation_events_actor
+                    ON moderation_events(github_uid, handle, created_at DESC);
+            """)
 
 
 def init_desk_db(desk, openings):
     """Initialize and migrate the desk SQLite database, returning the gap openings dict."""
-    with closing(sqlite3.connect(desk.db_path)) as conn:
+    with _migration_lock(desk.db_path), closing(sqlite3.connect(desk.db_path, timeout=30)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS goldbach_check_failures (

@@ -654,6 +654,16 @@ class ConfidentialDeskAndModerationTests(unittest.TestCase):
             self.desk.strike_info(90001, "sloppyuser", t0 + 100),
             {"strikes": 0, "throttled": False, "anchor": t0 + 100},
         )
+        # Reopen actor-moderation.sqlite3 and verify all 5 CI events were durably persisted.
+        with closing(sqlite3.connect(self.state_dir / "actor-moderation.sqlite3")) as mconn:
+            rows = mconn.execute(
+                "SELECT kind, handle, github_uid, detail FROM moderation_events ORDER BY id"
+            ).fetchall()
+        self.assertEqual(len(rows), 5)
+        self.assertEqual([r[0] for r in rows], [
+            "stage2_resource_limit", "stage2_resource_limit", "stage2_resource_limit", "stage2_resource_limit", "tamper"
+        ])
+        self.assertEqual(rows[-1][3], "audit detail 5")
 
         # User can still claim after CI audit logs; open lease is revoked upon manual admin ban.
         c_status, _ = self.desk.claim({"handle": "sloppyuser", "gap": "L-goldbach-priv-2"}, "203.0.113.50", t0 + 110, auth=bad_pass)
@@ -685,6 +695,114 @@ class ConfidentialDeskAndModerationTests(unittest.TestCase):
             ban_actor.main()
         self.assertTrue(json.loads(out.getvalue())["unbanned"])
         self.assertIsNone(self.desk.ban_status(90001, "freshname", t_ban + 365 * 86400))
+
+
+    def test_retry_pr_dispatch_valid_and_invalid(self):
+        alice = self.issue_pass("alice", 101, int(desk_mod.time.time()))
+        headers = {"X-Goldbach-Auth": alice}
+        # Invalid retry_pr returns 400 rather than raising NameError.
+        status_bad, err_bad = self.desk.dispatch(
+            "/api/desk/claim",
+            {"handle": "alice", "gap": SAMPLE_GAPS[0]["id"], "retry_pr": "not-an-int"},
+            headers, "192.0.2.10", b"{}",
+        )
+        self.assertEqual(status_bad, 400)
+        self.assertEqual(err_bad["error"], "invalid_pull_request")
+
+        # Valid retry_pr succeeds via dispatch (no NameError on positive_id).
+        status_ok, res_ok = self.desk.dispatch(
+            "/api/desk/claim",
+            {"handle": "alice", "gap": SAMPLE_GAPS[0]["id"], "retry_pr": 21},
+            headers, "192.0.2.10", b"{}",
+        )
+        self.assertEqual(status_ok, 201, res_ok)
+
+    def test_manual_ban_protects_submitted_and_received_in_flight_leases(self):
+        now = 20_000
+        alice = self.issue_pass("alice", 40401, now)
+        # 1) Unsubmitted legacy claim
+        st_c, _ = self.desk.claim({"handle": "alice", "gap": SAMPLE_GAPS[1]["id"]}, "192.0.2.5", now, auth=alice)
+        self.assertEqual(st_c, 201)
+        # 2) Direct submission received by CI but awaiting run_id assignment
+        gap = SAMPLE_GAPS[0]
+        sha = hashlib.sha256(gap["statement"].encode()).hexdigest()
+        tok = "Bearer " + secrets.token_urlsafe(32)
+        st_s, sub = self.desk.submit_direct(
+            {"gap": gap["id"], "module": gap["module"], "statement_sha256": sha,
+             "source_sha256": "a" * 64, "agent": {"model": "demo", "harness": "codex"}},
+            tok, alice, "192.0.2.5", now + 5,
+        )
+        self.assertEqual(st_s, 200, sub)
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("UPDATE goldbach_leases SET received_at = ? WHERE head = ?", (now + 6, sub["submission_id"]))
+
+        # Ban via Desk API: unsubmitted claim revoked, in-flight submitted+received preserved.
+        self.desk.ban_actor(github_uid=40401, handle="alice", reason="test", now=now + 10, duration_seconds=3600)
+        with self.desk.transaction() as conn:
+            unsub = conn.execute(
+                "SELECT released_at FROM goldbach_leases WHERE gap = ?", (SAMPLE_GAPS[1]["id"],)
+            ).fetchone()["released_at"]
+            inflight = conn.execute(
+                "SELECT released_at FROM goldbach_leases WHERE head = ?", (sub["submission_id"],)
+            ).fetchone()["released_at"]
+        self.assertIsNotNone(unsub)
+        self.assertIsNone(inflight)
+
+        # Ban via admin CLI ban_actor.py also preserves the in-flight submitted+received row.
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["ban_actor.py", "--state-dir", str(self.state_dir), "--ban", "--uid", "40401", "--hours", "12"]),              contextlib.redirect_stdout(out):
+            ban_actor.main()
+        with self.desk.transaction() as conn:
+            inflight_after_cli = conn.execute(
+                "SELECT released_at FROM goldbach_leases WHERE head = ?", (sub["submission_id"],)
+            ).fetchone()["released_at"]
+        self.assertIsNone(inflight_after_cli)
+
+    def test_concurrent_schema_migration_serialized_without_duplicate_column_error(self):
+        import threading
+        legacy_db = self.state_dir / "legacy-concurrent.sqlite3"
+        # Create a minimal legacy DB missing reward_pool_id and other additive columns.
+        with closing(sqlite3.connect(legacy_db)) as conn, conn:
+            conn.executescript("""
+                CREATE TABLE goldbach_leases (
+                    token_hash TEXT PRIMARY KEY, gap TEXT NOT NULL, statement_sha256 TEXT NOT NULL,
+                    handle TEXT NOT NULL, ip_key TEXT NOT NULL, claimed_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL, absolute_expires_at INTEGER NOT NULL,
+                    pr INTEGER, head TEXT, submitted_at INTEGER, run_id INTEGER UNIQUE,
+                    checking_at INTEGER, released_at INTEGER, release_reason TEXT,
+                    finished_at INTEGER, verdict TEXT
+                );
+            """)
+        barrier = threading.Barrier(2)
+        errors = []
+        def worker():
+            try:
+                barrier.wait(timeout=5)
+                desk_mod.Desk(legacy_db, SAMPLE_GAPS, SECRET, slug="legacy")
+            except Exception as exc:
+                errors.append(exc)
+        threads = [threading.Thread(target=worker), threading.Thread(target=worker)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+        self.assertEqual(errors, [])
+
+    def test_expired_display_leases_are_pruned_physically(self):
+        gap_id = SAMPLE_GAPS[0]["id"]
+        alice = self.issue_pass("alice", 501, 2000)
+        bob = self.issue_pass("bob", 502, 2000)
+        with patch.object(desk_mod.time, "time", return_value=2100):
+            st, res = self.desk.display_lease("register", {"gap": gap_id}, alice, 2100)
+            self.assertEqual(st, 200)
+        # After alice's lease expires, bob registering prunes expired rows physically.
+        later = res["expires_at"] + 10
+        with patch.object(desk_mod.time, "time", return_value=later):
+            st2, _ = self.desk.display_lease("register", {"gap": gap_id}, bob, later)
+            self.assertEqual(st2, 200)
+        with closing(sqlite3.connect(self.desk.display_db)) as dconn:
+            uids = [r[0] for r in dconn.execute("SELECT github_uid FROM task_display_leases").fetchall()]
+        self.assertEqual(uids, [502])
 
     def test_tamper_diagnostic_logged_and_cli_local_guard(self):
         now = 30_000

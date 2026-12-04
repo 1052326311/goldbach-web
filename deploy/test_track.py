@@ -47,14 +47,23 @@ with Server(('127.0.0.1', 0), FixtureHandler) as server:
         status, headers, body = self.raw("GET", "/api/track")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Cache-Control"), "no-store")
-        self.assertEqual(json.loads(body), {"clicks": {"zhihu-question": 0}})
+        clicks = json.loads(body)["clicks"]
+        self.assertEqual(clicks["zhihu-question"], 0)
+        for key in ("github-outbound", "community-qr-open", "copy-home-prompt", "copy-lemma-prompt", "share-card-export", "js-error"):
+            self.assertEqual(clicks[key], 0)
 
     def test_valid_key_accumulates(self):
         self.assertEqual(self.request("/api/track", {"key": "zhihu-question"}), {"ok": True})
-        self.assertEqual(self.clicks(), {"zhihu-question": 1})
+        self.assertEqual(self.clicks()["zhihu-question"], 1)
         for _ in range(2):
             self.assertEqual(self.request("/api/track", {"key": "zhihu-question"}), {"ok": True})
-        self.assertEqual(self.clicks(), {"zhihu-question": 3})
+        self.assertEqual(self.clicks()["zhihu-question"], 3)
+        self.assertEqual(self.request("/api/track", {"key": "copy-home-prompt"}), {"ok": True})
+        daily_resp = self.request("/api/track?days=7")
+        self.assertEqual(daily_resp["clicks"]["copy-home-prompt"], 1)
+        self.assertGreaterEqual(len(daily_resp["daily"]), 1)
+        self.assertEqual(daily_resp["daily"][0]["clicks"]["zhihu-question"], 3)
+        self.assertEqual(daily_resp["daily"][0]["clicks"]["copy-home-prompt"], 1)
 
     def test_unknown_or_malformed_keys_are_rejected(self):
         before = self.clicks()
@@ -80,9 +89,9 @@ with Server(('127.0.0.1', 0), FixtureHandler) as server:
     def test_counts_survive_a_restart(self):
         for _ in range(3):
             self.request("/api/track", {"key": "zhihu-question"})
-        self.assertEqual(self.clicks(), {"zhihu-question": 3})
+        self.assertEqual(self.clicks()["zhihu-question"], 3)
         self.restart_server()
-        self.assertEqual(self.clicks(), {"zhihu-question": 3})
+        self.assertEqual(self.clicks()["zhihu-question"], 3)
         with closing(sqlite3.connect(self.folder / "link-clicks.sqlite3")) as conn:
             self.assertEqual([row[1] for row in conn.execute("PRAGMA table_info(link_clicks)")], ["key", "total"])
             self.assertEqual(conn.execute("SELECT key, total FROM link_clicks").fetchall(), [("zhihu-question", 3)])

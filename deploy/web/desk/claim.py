@@ -32,6 +32,7 @@ from .protocol import (
     canonical_handle,
     error,
     fleet_pass,
+    positive_id,
     verify_contributor_pass,
 )
 

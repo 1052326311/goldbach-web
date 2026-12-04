@@ -5,6 +5,7 @@ import { lang, strings } from '../src/js/config.mjs';
 import { agentName, closedClaimLabel, rankingTimeText, reportLabel, zhihuUrl } from '../src/js/dom.mjs';
 import { seedRankingFeeds } from '../src/js/rankings.mjs';
 import { activityTotalPages } from '../src/js/records.mjs';
+import { createResearchMap } from '../src/js/research-map.mjs';
 import { appState, dom } from '../src/js/state.mjs';
 import { assigned, canClaim, gapStatus, programOf, rememberTasks } from '../src/js/tasks.mjs';
 
@@ -88,4 +89,5 @@ test('rankings feed seeding and records pagination operate on centralized appSta
   assert.equal(activityTotalPages(), 3);
   appState.activityItems = [];
   assert.equal(activityTotalPages(), 1);
+  assert.equal(typeof createResearchMap, 'function');
 });

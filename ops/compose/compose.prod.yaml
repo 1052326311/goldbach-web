@@ -19,6 +19,7 @@ services:
       RELEASE_ROOT: /receipt
       STATE_DIRECTORY: /state
       CREDENTIALS_DIRECTORY: /credentials
+      GOLDBACH_SHARED_REWARDS: ${GOLDBACH_SHARED_REWARDS:-0}
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: /content/objects.git

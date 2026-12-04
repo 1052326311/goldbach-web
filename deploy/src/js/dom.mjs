@@ -124,10 +124,29 @@ export function agentName(name) {
   return Object.hasOwn(harnessLabels, name) ? harnessLabels[name] : name;
 }
 
-export function bindPromptCopy(button, prompt, announcement, manualMessage = strings.copyManual) {
+let trackEndpoint = null;
+
+export function setTrackEndpoint(url) {
+  trackEndpoint = url || null;
+}
+
+export function trackEvent(key) {
+  if (!key || typeof fetch !== 'function') return;
+  const endpoint = trackEndpoint || (typeof document !== 'undefined' && document.baseURI ? new URL('api/track', document.baseURI) : null);
+  if (!endpoint) return;
+  fetch(endpoint, {
+    method: 'POST', keepalive: true, cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key })
+  }).catch(() => {});
+}
+
+export function bindPromptCopy(button, prompt, announcement, manualMessage = strings.copyManual, trackKey = null) {
+  if (!button || !prompt) return;
   const label = [...button.childNodes].map(node => node.cloneNode(true));
   let reset;
   button.addEventListener('click', async () => {
+    if (trackKey) trackEvent(trackKey);
     try {
       await navigator.clipboard.writeText(prompt.textContent);
       if (!button.dataset.state) button.style.minWidth = button.getBoundingClientRect().width + 'px';

@@ -47,10 +47,60 @@ FIRST_SOLUTION_SQL = """
     SELECT 1 FROM accepted WHERE run_id = ? AND position = 1
 """
 
+FIRST_SOLUTION_LEGACY_SQL = """
+    WITH accepted AS (
+        SELECT goldbach_leases.run_id AS run_id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY COALESCE(target, goldbach_leases.gap)
+                   ORDER BY COALESCE(kernel_verified_at, finished_at), finished_at, goldbach_leases.run_id
+               ) AS position
+        FROM goldbach_leases LEFT JOIN goldbach_resolution_targets USING (gap)
+        WHERE kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL
+          AND reward_pool_id IS NULL AND finished_at <= ?
+    )
+    SELECT 1 FROM accepted WHERE run_id = ? AND position = 1
+"""
+
 
 def holds_first_solution_points(conn, run_id, now):
     """Mirror the leaderboard first-solution rule in desk.public_status."""
-    return conn.execute(FIRST_SOLUTION_SQL, (now, run_id)).fetchone() is not None
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(goldbach_leases)")}
+    sql = FIRST_SOLUTION_LEGACY_SQL if "reward_pool_id" in cols else FIRST_SOLUTION_SQL
+    return conn.execute(sql, (now, run_id)).fetchone() is not None
+
+
+def existing_credit_reason(conn, run_id, now):
+    """Check whether `run_id` already holds (or awaits) leaderboard credit via first-solution or shared pool."""
+    if holds_first_solution_points(conn, run_id, now):
+        return "run already holds first-solution points"
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(goldbach_leases)")}
+    if "reward_pool_id" not in cols:
+        return None
+    lease = conn.execute(
+        "SELECT reward_pool_id, github_uid, verdict, kind FROM goldbach_leases WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    if lease is None or lease["reward_pool_id"] is None or lease["kind"] == "cut" or lease["verdict"] != "ACCEPTED":
+        return None
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "reward_pools" not in tables:
+        return None
+    pool = conn.execute(
+        "SELECT finalized_at FROM reward_pools WHERE id = ?",
+        (lease["reward_pool_id"],),
+    ).fetchone()
+    if pool is None:
+        return None
+    if pool["finalized_at"] is None:
+        return "run is ACCEPTED in a shared reward pool awaiting settlement"
+    if "reward_shares" in tables and lease["github_uid"] is not None:
+        share = conn.execute(
+            "SELECT 1 FROM reward_shares WHERE pool_id = ? AND github_uid = ?",
+            (lease["reward_pool_id"], lease["github_uid"]),
+        ).fetchone()
+        if share is not None:
+            return "account already holds posted shared-reward points for this pool"
+    return None
 
 
 def main():
@@ -132,9 +182,10 @@ def main():
         if effective_at is None:
             effective_at = now
 
-        if args.run_id is not None and not args.force and holds_first_solution_points(conn, args.run_id, now):
+        block_reason = existing_credit_reason(conn, args.run_id, now) if args.run_id is not None and not args.force else None
+        if block_reason is not None:
             print(
-                f"warning: run {args.run_id} is ACCEPTED and already holds first-solution points; "
+                f"warning: run {args.run_id}: {block_reason}; "
                 "refusing to add an adjustment (pass --force to credit anyway)",
                 file=sys.stderr,
             )
@@ -142,7 +193,7 @@ def main():
                 "credited": False,
                 "blocked": True,
                 "run_id": args.run_id,
-                "reason": "run already holds first-solution points",
+                "reason": block_reason,
                 "hint": "pass --force to credit anyway",
             }, ensure_ascii=False))
             raise SystemExit(1)

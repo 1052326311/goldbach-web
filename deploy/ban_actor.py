@@ -47,22 +47,31 @@ def open_moderation(state_dir):
 def revoke_open_leases(state_dir, uid, handle, now):
     revoked = 0
     for db_file in Path(state_dir).glob("*.sqlite3"):
-        if db_file.name in {"actor-moderation.sqlite3", "contributor-links.sqlite3", "page-views.sqlite3"}:
+        if db_file.name in {
+            "actor-moderation.sqlite3",
+            "contributor-links.sqlite3",
+            "page-views.sqlite3",
+            "link-clicks.sqlite3",
+            "task-display.sqlite3",
+        }:
             continue
         with closing(sqlite3.connect(db_file, timeout=15)) as conn, conn:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(goldbach_leases)")}
             if not cols:
                 continue
+            unsubmitted_clause = "AND run_id IS NULL AND submitted_at IS NULL AND released_at IS NULL AND finished_at IS NULL"
+            if "received_at" in cols:
+                unsubmitted_clause += " AND received_at IS NULL"
             if uid and "github_uid" in cols:
-                revoked += conn.execute("""
+                revoked += conn.execute(f"""
                     UPDATE goldbach_leases SET released_at = ?, release_reason = 'abandoned'
                     WHERE (github_uid = ? OR (? IS NOT NULL AND handle = ?))
-                      AND run_id IS NULL AND released_at IS NULL AND finished_at IS NULL
+                      {unsubmitted_clause}
                 """, (now, uid, handle, handle)).rowcount
             elif handle:
-                revoked += conn.execute("""
+                revoked += conn.execute(f"""
                     UPDATE goldbach_leases SET released_at = ?, release_reason = 'abandoned'
-                    WHERE handle = ? AND run_id IS NULL AND released_at IS NULL AND finished_at IS NULL
+                    WHERE handle = ? {unsubmitted_clause}
                 """, (now, handle)).rowcount
     return revoked
 

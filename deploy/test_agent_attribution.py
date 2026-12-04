@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -420,7 +421,7 @@ class AttributionTests(unittest.TestCase):
     def test_additive_migration_and_missing_metadata(self):
         token = self.helper.claim()
         self.assertEqual(self.submit(token, self.agent)[0], 200)
-        with sqlite3.connect(self.helper.db) as conn:
+        with closing(sqlite3.connect(self.helper.db)) as conn, conn:
             for column in ('model', 'harness', 'harness_version', 'agent_reported'):
                 conn.execute(f'ALTER TABLE goldbach_leases DROP COLUMN {column}')
         for _ in range(2):

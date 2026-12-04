@@ -16,6 +16,8 @@ except ImportError:
     from .. import reductions
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
+from .logging_util import emit_event
+
 
 class PostRoutesMixin:
     def track_post(self):
@@ -35,9 +37,13 @@ class PostRoutesMixin:
             if not isinstance(body, dict) or not isinstance(body.get("key"), str) or body["key"] not in app.TRACK_KEYS:
                 raise ValueError()
             app.record_link_click(body["key"])
+            if body["key"] == "js-error":
+                emit_event("frontend_js_error", level="WARN")
         except (ValueError, TypeError, KeyError, OSError, RecursionError):
             return self.reply(400, b'{"error":"invalid request body"}')
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", detail=f"link_click: {error}")
             self.log_error("Link click counter unavailable")
             return self.reply(503, b'{"error":"clicks unavailable"}')
         return self.reply(200, b'{"ok":true}')
@@ -149,6 +155,8 @@ class PostRoutesMixin:
         except (ValueError, TypeError, KeyError, OSError):
             return self.reply(400, b'{"error":"invalid request body"}')
         except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", desk=slug, detail=f"desk_post: {error}")
             self.log_error("Desk unavailable: %s", error)
             return self.reply(503, b'{"error":"task desk temporarily unavailable"}')
         return self.reply(status, json.dumps(result, ensure_ascii=False).encode())
@@ -264,6 +272,7 @@ class PostRoutesMixin:
                     and not conn.execute("SELECT 1 FROM verdicts WHERE run_id=? AND attempt=?", (run_id, attempt)).fetchone()
                     and desk.conflicts_with_accepted_result(conn, lemma, kind)
                 ):
+                    emit_event("verdict_conflict", level="ERROR", desk=desk.slug, gap=lemma, run_id=run_id, kind=kind)
                     self.log_error("Conflicting accepted result requires maintainer review: %s run %s", lemma, run_id)
                     return self.reply(409, b'{"error":"opposing_result_requires_review"}')
                 inserted = conn.execute("INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?)", (run_id, attempt, stored_body))
@@ -283,6 +292,8 @@ class PostRoutesMixin:
                     if existing != stored_record and not published_match:
                         return self.reply(409, b'{"error":"conflicting verdict for this attempt"}')
         except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", desk=desk.slug, detail=f"verdict_store: {error}")
             self.log_error("Verdict store unavailable: %s", error)
             return self.reply(503, b'{"error":"verdict store temporarily unavailable"}')
         if inserted.rowcount == 1:

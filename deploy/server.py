@@ -13,7 +13,7 @@ import re
 import sqlite3
 import ssl
 import sys
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Event, Thread
 import time
 from urllib.parse import parse_qs
 
@@ -34,6 +34,7 @@ try:
         handler_auth as _handler_auth,
         handler_get as _handler_get,
         handler_post as _handler_post,
+        logging_util as _logging_util,
         metrics as _metrics,
         pages as _pages,
         share as _share,
@@ -47,6 +48,7 @@ except ImportError:
         handler_auth as _handler_auth,
         handler_get as _handler_get,
         handler_post as _handler_post,
+        logging_util as _logging_util,
         metrics as _metrics,
         pages as _pages,
         share as _share,
@@ -174,16 +176,23 @@ read_presence_counts = lambda visitor=None: _storage.read_presence_counts(PRESEN
 
 # Cache the initial HTML counts so page rendering does not wait for SQLite.
 PRESENCE_COUNTS = read_presence_counts()
+_PRESENCE_STOP = Event()
 
 
 def refresh_presence_counts():
     global PRESENCE_COUNTS
-    while True:
-        time.sleep(10)
+    while not _PRESENCE_STOP.wait(10):
         PRESENCE_COUNTS = read_presence_counts()
 
 
-Thread(target=refresh_presence_counts, name="presence-counts", daemon=True).start()
+_PRESENCE_THREAD = Thread(target=refresh_presence_counts, name="presence-counts", daemon=True)
+_PRESENCE_THREAD.start()
+
+
+def stop_background_threads(timeout=2.0):
+    _PRESENCE_STOP.set()
+    if _PRESENCE_THREAD.is_alive():
+        _PRESENCE_THREAD.join(timeout=timeout)
 
 ASSET_VERSIONS = _storage.build_asset_versions(ROOT)
 asset_version = lambda name: _storage.asset_version(ROOT, name)
@@ -259,8 +268,19 @@ class Handler(
 ):
     APP = _APP
 
+    def handle_one_request(self):
+        self._req_started = time.monotonic()
+        self._req_id = _logging_util.new_request_id()
+        token = _logging_util.set_request_id(self._req_id)
+        try:
+            super().handle_one_request()
+        finally:
+            _logging_util.reset_request_id(token)
+
     def log_request(self, code="-", size="-"):
-        METRICS.record(getattr(self, "command", ""), getattr(self, "path", ""), code)
+        started = getattr(self, "_req_started", None)
+        latency_ms = round((time.monotonic() - started) * 1000.0, 2) if started is not None else None
+        METRICS.record(getattr(self, "command", ""), getattr(self, "path", ""), code, latency_ms=latency_ms)
         if getattr(self, "path", "").partition("?")[0].startswith(ZHIHU_PATH):
             self.log_message("Zhihu authorization request %s", code)
         else:
@@ -269,14 +289,10 @@ class Handler(
     def reply(self, status, body, content_type="application/json", language=None, encoding=None, static=False, cache=None, etag=None, vary=False, retry_after=None):
         if status == 200 and self.command == "GET" and content_type == "text/html":
             try:
-                with closing(sqlite3.connect(PAGE_VIEWS_DB, timeout=10)) as conn, conn:
-                    conn.execute("UPDATE page_views SET total = total + 1 WHERE source = 'live'")
-                    ip = self.client_ip()
-                    ip = getattr(ip, "ipv4_mapped", None) or ip
-                    if not ip.is_loopback:
-                        digest = hmac.digest(IP_KEY, ip.packed, "sha256")
-                        conn.execute("INSERT OR IGNORE INTO visitor_ips VALUES (?)", (digest,))
+                _storage.record_page_view(PAGE_VIEWS_DB, IP_KEY, self.client_ip())
             except sqlite3.Error:
+                METRICS.record_sqlite_error()
+                _logging_util.emit_event("sqlite_error", level="ERROR", detail="page_view_counter_unavailable")
                 self.log_error("Page view counter unavailable")
         self.send_response(status)
         if self.command == "GET" and status == 200 and content_type == "text/html":
@@ -294,6 +310,9 @@ class Handler(
             self.send_header("Retry-After", str(retry_after))
         if encoding:
             self.send_header("Content-Encoding", encoding)
+        req_id = getattr(self, "_req_id", "")
+        if req_id:
+            self.send_header("X-Request-Id", req_id)
         self.send_header("Cache-Control", cache or ("public, max-age=300" if static else "no-store"))
         self.send_header("X-Content-Type-Options", "nosniff")
         if status != 304:
@@ -368,10 +387,21 @@ class Handler(
     def reply_link_clicks(self):
         try:
             clicks = read_link_clicks()
+            payload = {"clicks": clicks}
+            query = parse_qs(self.path.partition("?")[2])
+            if "days" in query:
+                raw_days = query["days"][0]
+                if not re.fullmatch(r"[1-9][0-9]?", raw_days):
+                    return self.reply(400, b'{"error":"invalid days"}')
+                payload["daily"] = _storage.read_daily_telemetry(
+                    PAGE_VIEWS_DB, LINK_CLICKS_DB, days=int(raw_days), track_keys=TRACK_KEYS
+                )
         except (sqlite3.Error, OSError):
+            METRICS.record_sqlite_error()
+            _logging_util.emit_event("sqlite_error", level="ERROR", detail="link_click_read_unavailable")
             self.log_error("Link click counter unavailable")
             return self.reply(503, b'{"error":"clicks unavailable"}')
-        return self.reply(200, json.dumps({"clicks": clicks}).encode())
+        return self.reply(200, json.dumps(payload).encode())
 
 
 class Server(ThreadingHTTPServer):

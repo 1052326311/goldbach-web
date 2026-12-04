@@ -18,6 +18,7 @@ if __package__ and __package__.startswith("deploy."):
 else:
     import reductions
 
+from ..logging_util import emit_event
 from .protocol import (
     CHECK_SECONDS,
     HEAD,
@@ -469,12 +470,29 @@ class VerdictsMixin:
                     raise ValueError("shared reward requires a verified upload receipt")
                 # Public times use the Desk clock. CI receipts and watermarks use the intake clock.
                 intake_opened = max(intake_now if intake_now is not None else now, lease["received_at"])
-                conn.execute(
+                opened_cur = conn.execute(
                     """UPDATE reward_pools SET opener=?,points=?,opened_at=?,closes_at=?,intake_closes_at=?
                        WHERE id=? AND opened_at IS NULL""",
                     (lease["receipt_id"], lease["points"], now, now + 3600, intake_opened + 3600, lease["reward_pool_id"]),
                 )
+                if opened_cur.rowcount == 1:
+                    emit_event(
+                        "reward_pool_opened",
+                        desk=self.slug,
+                        pool_id=lease["reward_pool_id"],
+                        gap=record["lemma_id"],
+                        points=lease["points"],
+                        closes_at=now + 3600,
+                    )
             self.settle(conn, record["lemma_id"], kind, now)
+        emit_event(
+            "verdict_recorded",
+            desk=self.slug,
+            gap=record["lemma_id"],
+            run_id=record["run_id"],
+            verdict=verdict,
+            kind=record.get("kind", "prove"),
+        )
 
     @staticmethod
     def active_assignments(conn, now):

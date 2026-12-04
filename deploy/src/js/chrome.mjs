@@ -7,7 +7,7 @@
  */
 
 import { lang, sourceOnlyPrompt, topic } from './config.mjs';
-import { bindPromptCopy } from './dom.mjs';
+import { bindPromptCopy, setTrackEndpoint, trackEvent } from './dom.mjs';
 import { motionOK, placePill } from './motion.mjs';
 import { appState, dom } from './state.mjs';
 
@@ -69,7 +69,9 @@ export function initPromptControls() {
   bindPromptCopy(
     document.getElementById('copy-prompt'),
     agentPrompt,
-    document.getElementById('copy-announcement')
+    document.getElementById('copy-announcement'),
+    undefined,
+    'copy-home-prompt'
   );
 
   const rankingsPrompt = document.getElementById('rankings-prompt');
@@ -78,7 +80,9 @@ export function initPromptControls() {
     bindPromptCopy(
       document.getElementById('copy-rankings'),
       rankingsPrompt,
-      document.getElementById('rankings-copy-announcement')
+      document.getElementById('rankings-copy-announcement'),
+      undefined,
+      'copy-home-prompt'
     );
   }
 
@@ -89,7 +93,9 @@ export function initPromptControls() {
     bindPromptCopy(
       document.getElementById('copy-participation-prompt'),
       prompt,
-      document.getElementById('participation-copy-announcement')
+      document.getElementById('participation-copy-announcement'),
+      undefined,
+      'copy-home-prompt'
     );
     bindPromptCopy(
       document.getElementById('copy-github-auth'),
@@ -234,17 +240,35 @@ export function initDesktopChrome() {
 
 export function initClickTracker() {
   const scriptSrc = document.currentScript?.src;
-  if (!scriptSrc) return;
-  const endpoint = new URL('api/track', scriptSrc);
+  if (scriptSrc) setTrackEndpoint(new URL('api/track', scriptSrc));
   document.addEventListener('click', event => {
-    const link = event.target.closest?.('a[data-click-track]');
+    const shareBtn = event.target.closest?.('#share-card-download, [data-share-export]');
+    if (shareBtn) {
+      trackEvent('share-card-export');
+      return;
+    }
+    const link = event.target.closest?.('a');
     if (!link) return;
-    const key = link.dataset.clickTrack;
-    if (!key) return;
-    fetch(endpoint, {
-      method: 'POST', keepalive: true, cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key })
-    }).catch(() => {});
+    if (link.dataset.clickTrack) {
+      trackEvent(link.dataset.clickTrack);
+      return;
+    }
+    if (typeof link.href === 'string' && link.href.startsWith('https://github.com/CGandGameEngineLearner/goldbach-proofs')) {
+      trackEvent('github-outbound');
+    }
   }, true);
+  document.addEventListener('toggle', event => {
+    const details = event.target;
+    if (details?.tagName === 'DETAILS' && details.open && details.querySelector?.('.qr-grid, .discussion-qr, .qr-tile')) {
+      trackEvent('community-qr-open');
+    }
+  }, true);
+  let jsErrorsSent = 0;
+  const reportJsError = () => {
+    if (jsErrorsSent >= 3) return;
+    jsErrorsSent += 1;
+    trackEvent('js-error');
+  };
+  window.addEventListener('error', reportJsError);
+  window.addEventListener('unhandledrejection', reportJsError);
 }

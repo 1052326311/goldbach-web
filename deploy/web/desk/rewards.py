@@ -20,6 +20,7 @@ if __package__ and __package__.startswith("deploy."):
 else:
     import reductions
 
+from ..logging_util import emit_event
 from .protocol import HEAD, error, positive_id
 
 
@@ -109,9 +110,11 @@ class RewardsMixin:
                     conn.execute("RELEASE finalize_pool")
                     conn.execute("UPDATE reward_pools SET settlement_retry_at=? WHERE id=?", (now + 3600, pool["id"]))
                     logging.error("Skipping corrupted reward pool %s on desk %s: %s", pool["id"], self.slug, exc)
+                    emit_event("reward_pool_corrupted", level="ERROR", desk=self.slug, pool_id=pool["id"], target=pool["target"], detail=str(exc))
                     continue
                 conn.execute("RELEASE finalize_pool")
                 finalized += 1
+                emit_event("reward_pool_finalized", desk=self.slug, pool_id=pool["id"], target=pool["target"], points=pool["points"])
         return finalized
 
     def pool_summary(self, conn, gap):

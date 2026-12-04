@@ -13,6 +13,8 @@ Why bundle into single files instead of runtime multi-file loading?
 
 import argparse
 import ast
+import importlib.util
+import json
 from pathlib import Path
 import re
 import sys
@@ -167,6 +169,17 @@ def bundle_css_layers(src_dir: Path, layer_names: tuple[str, ...]) -> bytes:
     return assembled.encode("utf-8")
 
 
+def _build_embedded_model_catalog() -> str:
+    """Build a deterministic JSON snapshot of the canonical model catalog for standalone CLI offline use."""
+    models_path = ROOT / "deploy/web/desk/models.py"
+    spec = importlib.util.spec_from_file_location("_goldbach_models_snapshot", models_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    payload = mod.model_catalog_payload((), offset=0, limit=10000)
+    compact = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return f"_EMBEDDED_MODEL_CATALOG = json.loads({compact!r})"
+
+
 def bundle_python_package(src_dir: Path, module_names: tuple[str, ...]) -> bytes:
     """Bundle an importable Python package in topological order into one standalone script."""
     plain_imports: set[str] = set()
@@ -220,6 +233,8 @@ def bundle_python_package(src_dir: Path, module_names: tuple[str, ...]) -> bytes
         '"""Claim, submit, and release Goldbach research desk tasks."""\n'
         "# Generated from modular sources in tools/cli/ by tools/build_assets.py — do not edit directly.\n\n"
         + "\n".join(import_lines)
+        + "\n\n\n"
+        + _build_embedded_model_catalog()
         + "\n\n\n"
     )
     assembled = header + "\n\n\n".join(sections) + "\n"

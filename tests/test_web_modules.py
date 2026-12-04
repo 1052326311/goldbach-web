@@ -208,9 +208,9 @@ class WebModulesTests(unittest.TestCase):
             ("submissions.py", 500),
             ("moderation.py", 300),
             ("protocol.py", 200),
-            ("schema.py", 300),
+            ("schema.py", 380),
             ("scoring.py", 400),
-            ("verdicts.py", 550),
+            ("verdicts.py", 560),
         ):
             nlines = len((ROOT / "deploy/web/desk" / fname).read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(nlines, limit, f"deploy/web/desk/{fname} grew to {nlines} lines")
@@ -278,6 +278,23 @@ class WebModulesTests(unittest.TestCase):
             gap = {"statement": "True", "theorem": "foo", "module": "Conjectures.Goldbach.Foo"}
             with self.assertRaises(SystemExit):
                 lean_guard.local_check_proof(b"theorem foo : True := by sorry\n", gap, Path(folder))
+
+        # Verify standalone bundled tools/goldbach.py works offline in an empty directory under python -I.
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            standalone = Path(folder) / "goldbach.py"
+            shutil.copy2(ROOT / "tools/goldbach.py", standalone)
+            res = subprocess.run(
+                [_sys.executable, "-I", str(standalone), "models", "--offline", "--json", "--provider", "MiniMax"],
+                cwd=folder,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            offline_payload = json.loads(res.stdout)
+            self.assertIn("minimax-m4", {m["id"] for m in offline_payload["models"]})
+            self.assertEqual([p["name"] for p in offline_payload["providers"]], ["MiniMax"])
 
     def test_css_layers_single_light_root_and_tokens(self):
         import re

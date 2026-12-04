@@ -210,6 +210,54 @@ class CreditPointsGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["adjustments"], [])
 
+    def test_blocks_shared_pool_posted_and_pending_runs_unless_forced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            desk = self.make_desk(directory)
+            with desk.transaction(write=True) as conn:
+                conn.execute(
+                    "INSERT INTO reward_pools(id,target,version,opener,points,opened_at,closes_at,finalized_at) "
+                    "VALUES (1,'L-goldbach-sample','v1','sub-a',7,1000,4600,4610)"
+                )
+                conn.execute(
+                    "INSERT INTO reward_pools(id,target,version,opener,points,opened_at,closes_at,finalized_at) "
+                    "VALUES (2,'L-goldbach-other','v2','sub-p',12,1000,4600,NULL)"
+                )
+                for run_id, uid, handle, sub, pool_id, gap in (
+                    (510, 101, "alice", "sub-a", 1, "L-goldbach-sample"),
+                    (511, 102, "bob", "sub-b", 1, "L-goldbach-sample"),
+                    (512, 101, "alice", "sub-a-dup", 1, "L-goldbach-sample"),
+                    (520, 103, "carol", "sub-p", 2, "L-goldbach-other"),
+                ):
+                    conn.execute(
+                        """INSERT INTO goldbach_leases (
+                            token_hash,gap,statement_sha256,handle,github_uid,ip_key,claimed_at,expires_at,
+                            absolute_expires_at,pr,head,submitted_at,run_id,finished_at,verdict,points,
+                            reward_pool_id,received_at,receipt_id,direct_submission
+                        ) VALUES (?,?,'sha',?,?,'net',900,0,0,0,?,950,?,1050,'ACCEPTED',7,?,960,?,1)""",
+                        (f"tok-{run_id}", gap, handle, uid, sub, run_id, pool_id, sub),
+                    )
+                conn.execute(
+                    "INSERT INTO reward_shares(pool_id,github_uid,submission,numerator,denominator) VALUES (1,101,'sub-a',7,2)"
+                )
+                conn.execute(
+                    "INSERT INTO reward_shares(pool_id,github_uid,submission,numerator,denominator) VALUES (1,102,'sub-b',7,2)"
+                )
+            # Posted shared-pool share (both primary run 510, co-winner 511, and same-UID retry 512) are blocked.
+            for run_id in (510, 511, 512):
+                res = run_cli(self.db_path, "--credit", "--run-id", str(run_id), "--reason", "accidental double credit")
+                self.assertEqual(res.returncode, 1)
+                self.assertTrue(json.loads(res.stdout)["blocked"])
+                self.assertIn("shared-reward", json.loads(res.stdout)["reason"])
+            # Pending-settlement shared-pool run 520 is also blocked without --force.
+            pending = run_cli(self.db_path, "--credit", "--run-id", "520", "--reason", "premature credit")
+            self.assertEqual(pending.returncode, 1)
+            self.assertTrue(json.loads(pending.stdout)["blocked"])
+            self.assertIn("awaiting settlement", json.loads(pending.stdout)["reason"])
+            # Explicit --force still succeeds.
+            forced = run_cli(self.db_path, "--credit", "--run-id", "510", "--reason", "explicit bonus", "--force")
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertTrue(json.loads(forced.stdout)["credited"])
+
 
 if __name__ == "__main__":
     unittest.main()

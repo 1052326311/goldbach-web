@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 import sqlite3
 
+from ..logging_util import emit_event
 from .protocol import (
     HEAD,
     canonical_handle,
@@ -90,16 +91,19 @@ class ModerationMixin:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(goldbach_leases)")}
                 if not cols:
                     continue
+                unsubmitted_clause = "AND run_id IS NULL AND submitted_at IS NULL AND released_at IS NULL AND finished_at IS NULL"
+                if "received_at" in cols:
+                    unsubmitted_clause += " AND received_at IS NULL"
                 if positive_id(github_uid) and "github_uid" in cols:
-                    conn.execute("""
+                    conn.execute(f"""
                         UPDATE goldbach_leases SET released_at = ?, release_reason = 'abandoned'
                         WHERE (github_uid = ? OR (? IS NOT NULL AND handle = ?))
-                          AND run_id IS NULL AND released_at IS NULL AND finished_at IS NULL
+                          {unsubmitted_clause}
                     """, (now, github_uid, handle, handle))
                 elif handle:
-                    conn.execute("""
+                    conn.execute(f"""
                         UPDATE goldbach_leases SET released_at = ?, release_reason = 'abandoned'
-                        WHERE handle = ? AND run_id IS NULL AND released_at IS NULL AND finished_at IS NULL
+                        WHERE handle = ? {unsubmitted_clause}
                     """, (now, handle))
 
     def ban_actor(self, *, github_uid=None, handle=None, reason, now, duration_seconds=None):
@@ -123,10 +127,19 @@ class ModerationMixin:
                     (key, uid, handle, reason, now, expires),
                 )
         self._revoke_open_leases_across_desks(uid, handle, now)
+        emit_event(
+            "actor_banned",
+            desk=self.slug,
+            github_uid=uid,
+            handle=handle,
+            reason=reason,
+            permanent=expires is None,
+            expires_at=expires,
+        )
         return expires
 
     def record_moderation_event(self, body, supplied, raw_body, now):
-        """CI-compatible audit endpoint: store private_diagnostic and log, without automatic bans or strikes."""
+        """CI-compatible audit endpoint: persist event and private_diagnostic without automatic bans or strikes."""
         if not self.signed(supplied, raw_body):
             return error(401, "invalid_signature")
         event_kind = body.get("kind")
@@ -155,8 +168,19 @@ class ModerationMixin:
                     github_uid = int(row["github_uid"])
         if github_uid is None:
             github_uid = self.lookup_uid(handle)
-        if github_uid is not None:
-            self.record_identity(github_uid, handle, now)
+
+        with self.moderation_tx(write=True) as mconn:
+            if github_uid is not None:
+                mconn.execute(
+                    "INSERT OR REPLACE INTO actor_identities VALUES (?, ?, ?)",
+                    (github_uid, handle, now),
+                )
+            mconn.execute(
+                """INSERT INTO moderation_events
+                   (created_at, desk, kind, github_uid, handle, run_id, gap, head, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (now, self.slug, event_kind, github_uid, handle, run_id, gap, head, detail_short),
+            )
 
         if detail_short and (run_id is not None or (gap and head)):
             with self.transaction(write=True) as conn:
@@ -174,6 +198,15 @@ class ModerationMixin:
         logging.info(
             "Audit-only moderation event desk=%s kind=%s handle=%s uid=%s run_id=%s gap=%s",
             self.slug, event_kind, handle, github_uid, run_id, gap,
+        )
+        emit_event(
+            "moderation_logged",
+            desk=self.slug,
+            kind=event_kind,
+            handle=handle,
+            github_uid=github_uid,
+            run_id=run_id,
+            gap=gap,
         )
         return 200, {
             "action": "logged",

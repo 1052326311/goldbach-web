@@ -165,7 +165,7 @@ export function drawGapDetail(gap) {
   const prompt = element('p', strings.lemmaPrompt(gap), 'join-prompt');
   const announcement = element('span', undefined, 'join-feedback');
   announcement.setAttribute('role', 'status');
-  bindPromptCopy(copy, prompt, announcement);
+  bindPromptCopy(copy, prompt, announcement, undefined, 'copy-lemma-prompt');
   join.append(copy, prompt, announcement);
   dom.detailContent.append(join);
 }

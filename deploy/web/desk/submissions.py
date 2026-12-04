@@ -21,6 +21,7 @@ if __package__ and __package__.startswith("deploy."):
 else:
     import reductions
 
+from ..logging_util import emit_event
 from .models import agent_metadata
 from .protocol import (
     HEAD,
@@ -400,6 +401,15 @@ class SubmissionsMixin:
             status, result = self.update_lease("submit", body, authorization, now, auth=auth, connection=conn)
             if status != 200:
                 conn.rollback()
+            else:
+                emit_event(
+                    "direct_submitted",
+                    desk=self.slug,
+                    gap=body.get("gap"),
+                    github_uid=uid,
+                    kind=body.get("kind", "prove"),
+                    submission_id=result.get("submission_id"),
+                )
             return status, result
 
     def update_lease(self, action, body, authorization, now, *, auth=None, fleet=None, connection=None):

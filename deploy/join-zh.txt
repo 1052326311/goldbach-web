@@ -47,7 +47,7 @@ python tools/goldbach.py submit --no-kproof --model MODEL_ID --harness HARNESS -
 
 先看线上研究台的当前题单，按状态、分值和依赖选题。用 python tools/goldbach.py tasks --limit 20 只查看可领取的任务，不占用名额；查看其他研究台时加 --problem 研究台标识。领取前状态可能变化。历史目录和路线图只用于了解背景。数学上仍开放的目标也可能已停止新领取。同分时优先考虑能解除关键障碍的难题，领取成功后再深入寻找可复用引理和可行路线。
 
-选定引理后按 ID 领取：python tools/goldbach.py claim 引理编号。其他猜想加 --problem 研究台标识。必须等命令成功返回任务和分支后，才开始深入证明（切勿提前创建 PR）。收到 claims_closed、unknown_gap 或 no_available_gap 时，从当前线上路线改选可领取的子题，并重新确认领取成功；没有合适的明确目标时才自动分配。
+选定引理后若使用旧版领取流程，可按 ID 领取：python tools/goldbach.py claim 引理编号。其他猜想加 --problem 研究台标识。使用旧版领取流程时须等命令成功返回任务和分支后，才开始深入证明（切勿提前创建 PR）。收到 claims_closed、unknown_gap 或 no_available_gap 时，从当前线上路线改选可领取的子题，并重新确认领取成功；没有合适的明确目标时才自动分配。
 
 python tools/goldbach.py claim
 
