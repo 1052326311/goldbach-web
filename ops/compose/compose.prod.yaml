@@ -3,8 +3,9 @@ services:
     image: ${PROD_IMAGE:-goldbach-prod:runtime}
     pull_policy: never
     restart: unless-stopped
-    # Production requires outbound HTTPS for GitHub Device OAuth & Zhihu OAuth;
-    # inbound traffic still enters solely via the bind-mounted Unix socket (no published ports).
+    # Host network allows reaching the host loopback proxy (e.g. 127.0.0.1:7890) for github.com OAuth
+    # while binding ZERO TCP ports (inbound traffic still enters solely via the bind-mounted Unix socket).
+    network_mode: host
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -23,6 +24,12 @@ services:
       GOLDBACH_SHARED_REWARDS: ${GOLDBACH_SHARED_REWARDS:-0}
       GOLDBACH_GITHUB_CLIENT_ID: ${GOLDBACH_GITHUB_CLIENT_ID:-}
       GOLDBACH_INITIAL_ADMIN_PROFILE: ${GOLDBACH_INITIAL_ADMIN_PROFILE:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
+      https_proxy: ${HTTPS_PROXY:-}
+      http_proxy: ${HTTP_PROXY:-}
+      no_proxy: ${NO_PROXY:-}
       MALLOC_ARENA_MAX: "2"
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory

@@ -13,6 +13,7 @@ Why bundle into single files instead of runtime multi-file loading?
 
 import argparse
 import ast
+from html import escape as html_escape
 import importlib.util
 import json
 from pathlib import Path
@@ -20,6 +21,8 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 JS_MODULES = (
     "config.mjs",
@@ -125,6 +128,18 @@ def _check_css_braces(text: str, label: str) -> None:
         raise ValueError(f"Unbalanced CSS braces in {label} (depth={depth})")
 
 
+def _load_prompts_module():
+    from deploy.web import prompts as prompts_mod
+
+    return prompts_mod
+
+
+def _build_embedded_prompt_fragments() -> str:
+    fragments = _load_prompts_module().frontend_prompt_fragments()
+    compact = json.dumps(fragments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return f"const _EMBEDDED_PROMPT_FRAGMENTS = {compact};"
+
+
 def bundle_esm_js(src_dir: Path, module_names: tuple[str, ...]) -> bytes:
     """Bundle local ES Modules (.mjs) in topological order into a single strict browser IIFE."""
     sections: list[str] = []
@@ -142,6 +157,8 @@ def bundle_esm_js(src_dir: Path, module_names: tuple[str, ...]) -> bytes:
         "'use strict';\n"
         "// Generated from ES Modules in deploy/src/js/ by tools/build_assets.py — do not edit directly.\n"
         "(() => {\n\n"
+        + _build_embedded_prompt_fragments()
+        + "\n\n"
         + "\n\n".join(sections)
         + "\n\n})();\n"
     )
@@ -262,6 +279,45 @@ def build_bundle(rel_src: str, spec: tuple[str, ...], mode: str) -> tuple[bytes,
     raise ValueError(f"Unknown bundle mode: {mode}")
 
 
+_AGENT_PROMPT_RE = re.compile(r'(<p id="agent-prompt"[^>]*>).*?(</p>)', re.S)
+
+
+def sync_prompt_artifacts(check: bool) -> list[str]:
+    """Generate or verify join-zh.txt, join.txt, and default #agent-prompt in zh.html / en.html."""
+    prompts = _load_prompts_module()
+    drifted: list[str] = []
+
+    for lang, rel_out in (("zh", "deploy/join-zh.txt"), ("en", "deploy/join.txt")):
+        out_path = ROOT / rel_out
+        built = prompts.render_join_guide(prompts.DEFAULT_PUBLIC_SITE, "goldbach", lang).encode("utf-8")
+        if check:
+            current = out_path.read_bytes() if out_path.exists() else b""
+            if current != built:
+                drifted.append(rel_out)
+        else:
+            out_path.write_bytes(built)
+            print(f"Built {rel_out} ({len(built)} bytes from deploy/web/prompts.py)")
+
+    for lang, rel_html in (("zh", "deploy/zh.html"), ("en", "deploy/en.html")):
+        html_path = ROOT / rel_html
+        current_text = html_path.read_text(encoding="utf-8")
+        rendered_prompt = html_escape(prompts.render_home_prompt(prompts.DEFAULT_PUBLIC_SITE, "goldbach", lang))
+        updated_text, count = _AGENT_PROMPT_RE.subn(
+            lambda m: m[1] + rendered_prompt + m[2], current_text, count=1
+        )
+        if count != 1:
+            raise ValueError(f"Missing #agent-prompt element in {rel_html}")
+        if check:
+            if current_text != updated_text:
+                drifted.append(rel_html)
+        else:
+            if current_text != updated_text:
+                html_path.write_text(updated_text, encoding="utf-8")
+            print(f"Synced #agent-prompt in {rel_html} from deploy/web/prompts.py")
+
+    return drifted
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build or verify assembled Goldbach web/CLI assets.")
     parser.add_argument("--check", action="store_true", help="Fail if assembled files differ from modular sources.")
@@ -282,6 +338,8 @@ def main(argv=None) -> int:
                 out_path.chmod(mode_bits)
             print(f"Built {rel_out} ({len(built)} bytes from {count} modules via {mode})")
 
+    drifted.extend(sync_prompt_artifacts(check=args.check))
+
     if args.check:
         if drifted:
             print(
@@ -289,7 +347,7 @@ def main(argv=None) -> int:
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: {len(BUNDLES)} assembled bundles match modular sources.")
+        print(f"OK: {len(BUNDLES)} assembled bundles and prompt artifacts match modular sources.")
     return 0
 
 

@@ -6,7 +6,7 @@
  *            `initDesktopChrome` 与同步读取 `document.currentScript` 的 `initClickTracker`。
  */
 
-import { lang, sourceOnlyPrompt, topic } from './config.mjs';
+import { lang, topic } from './config.mjs';
 import { bindPromptCopy, setTrackEndpoint, trackEvent } from './dom.mjs';
 import { motionOK, placePill } from './motion.mjs';
 import { appState, dom } from './state.mjs';
@@ -61,10 +61,6 @@ export function initStageDialogs() {
 export function initPromptControls() {
   const agentPrompt = document.getElementById('agent-prompt');
   if (!agentPrompt) return;
-  if (!agentPrompt.textContent.includes('--no-kproof')) {
-    // Research desks build their own copy prompt on the server.
-    agentPrompt.textContent = agentPrompt.textContent.trimEnd() + (lang === 'en' ? ' ' : '') + sourceOnlyPrompt;
-  }
 
   bindPromptCopy(
     document.getElementById('copy-prompt'),

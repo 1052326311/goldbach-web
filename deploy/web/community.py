@@ -10,7 +10,7 @@ except ImportError:
 
 
 # Community invites are rendered from their URLs, so rotating a group code only needs a new URL.
-WECHAT_GROUP_URL = "https://c.weixin.com/g/uZTX87FzSZoKgQN3"
+WECHAT_GROUP_URL = "https://c.weixin.com/g/v88SZjDnSRSmGzZp"
 QQ_GROUP_URL = "https://qm.qq.com/q/eAQDwyyGmQ"
 CORE_TEAM_FORM_URL = ("https://www.feishu.cn/share/base/form/shrcnkmRyY5uniJ1D4VF3YU5wmc"
                       "?share_link_type=qrcode&ccm_open_type=form_qrcode")
@@ -20,7 +20,7 @@ QR_CODES = {
     "/core-team-signup.svg": (CORE_TEAM_FORM_URL, "plain"),
 }
 
-DISCUSSION_EXPIRES = datetime.fromisoformat("2026-12-08T00:00:00+08:00")
+DISCUSSION_EXPIRES = datetime.fromisoformat("2026-12-11T00:00:00+08:00")
 
 
 @lru_cache(maxsize=None)
@@ -61,9 +61,9 @@ def wechat_discussion_copy(lang):
     return {
         "short": "扫码进微信群" if zh else "WeChat group",
         "label": "扫码进群 · 讨论进度" if zh else "Join WeChat group",
-        "name": "知乎 AI4S 讨论组（哥猜群）" if zh else "Zhihu AI4S Goldbach group",
+        "name": "知乎 AI4S 讨论组（哥猜 9 群）" if zh else "Zhihu AI4S Goldbach Group 9",
         "validity": f"{cutoff.month} 月 {cutoff.day} 日前有效" if zh else f"Valid before {cutoff:%Y-%m-%d} (UTC+8)",
-        "alt": "知乎 AI4S 讨论组（哥猜群）微信群二维码" if zh else "WeChat QR code for the Zhihu AI4S Goldbach discussion group",
+        "alt": "知乎 AI4S 讨论组（哥猜 9 群）微信群二维码" if zh else "WeChat QR code for Zhihu AI4S Goldbach Group 9",
     }
 
 
