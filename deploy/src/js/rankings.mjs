@@ -1,4 +1,11 @@
-// Contributor rankings, agent/model/provider attribution boards, brand sprite loader, and infinite scroll.
+/*
+ * 【模块职责】贡献者排行榜、AI 归因榜与渐进无限滚动（rankings.mjs）
+ * 【设计意图】隔离全站最复杂的排行榜视图（小时榜/总榜/模型厂商/具体模型/Harness 五路数据源 +
+ *            SVG 品牌图标懒加载 + IntersectionObserver 分页），不与其他页面状态耦合。
+ * 【核心实现】导出 `ensureBrandSprite`、`agentBrandIcon`、`renderRankingRow`、`renderAgentRankingRow`、
+ *            `seedRankingFeeds`、`mountProgressiveRankings`、`renderAgentColumns`、`selectRankingMode`、
+ *            `renderRankings` 与事件绑定 `initRankings()`。
+ */
 
 import { RANKINGS_BATCH, eventTime, lang, locale, strings } from './config.mjs';
 import { agentName, anchor, element, rankingTimeText, zhihuUrl } from './dom.mjs';

@@ -1,3 +1,9 @@
+/*
+ * 【样式层 11】动效材质、弹窗过渡与骨架屏层（11-motion-dialogs.css）
+ * 【设计意图】集中管理页面微动效、滚动进度条、`dialog`/`details` 离散过渡与 `prefers-reduced-motion` 无障碍兜底。
+ * 【核心实现】`@starting-style` 弹窗淡入、折叠面板平滑展开、`@keyframes` 数值跃动/骨架闪烁、回到顶部按钮与阶段成果公告弹窗。
+ */
+
 /* Motion & material layer: paper answers the hand; chalkboards carry the live signal. */
 
 /* Section indicator and reading progress. */

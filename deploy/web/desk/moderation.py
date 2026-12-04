@@ -1,4 +1,13 @@
-"""Actor identity tracking, strike decay, bans, cross-desk lease revocation, and moderation events."""
+"""跨研究台身份归因、五级反作弊惩罚与封禁管理（ModerationMixin）。
+
+【设计意图】
+把风控、UID 身份映射、违规阶梯封禁与跨台清退独立成模块，确保安全策略升级时不影响正常认领与积分计算代码。
+
+【核心实现】
+- GitHub 用户名 ↔ UID 稳定映射：`record_identity()`、`lookup_uid()`、`actor_aliases()`。
+- 五级阶梯惩罚与状态判定：`strike_info()`、`ban_status()`、`ban_actor()`、`record_moderation_event()`（涵盖一击永封篡改、超时/OOM 阶梯封禁）。
+- 违规清退：`evict_actor_leases()` 自动释放被封禁账号在各研究台的活跃租约。
+"""
 
 from contextlib import closing
 from pathlib import Path

@@ -1,4 +1,10 @@
-// Desk activity feed, verification records pagination, manifests, and LPF exponent record panel.
+/*
+ * 【模块职责】研究台实时动态、权威核验记录分页与 LPF 指数面板（records.mjs）
+ * 【设计意图】把研究台动态流、权威核验日志（含按需懒加载 Evidence Manifest）和二次素数 LPF 纪录卡片
+ *            整合为独立记录视图模块，统一管理分页控件状态同步。
+ * 【核心实现】导出 `renderLogEntry`、`renderActivity`、`renderDesk`、`activityTotalPages`、`renderActivityPage`、
+ *            `goActivityPage`、`renderResults`、`syncRecordControls`、`loadRecordPage`、`renderExponent` 与 `initRecords()`。
+ */
 
 import { fetchPublicJson, loadDisclosure } from './api.mjs';
 import { ACTIVITY_PAGE_SIZE, RECORD_PAGE_SIZE, eventTime, lang, locale, repository, strings } from './config.mjs';

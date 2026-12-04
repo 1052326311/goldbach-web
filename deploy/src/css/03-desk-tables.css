@@ -1,3 +1,9 @@
+/*
+ * 【样式层 03】研究台数据面板、引理表格与详情弹窗（03-desk-tables.css）
+ * 【设计意图】把高频迭代的任务列表、筛选条、认领统计卡片、证据清单 Manifest 与详情弹窗样式收拢在一起。
+ * 【核心实现】研究台计数条、`.data-table`、`.detail-metrics`、`.history-chip`、`.manifest`、`.log-entry` 与 `.activity-item`。
+ */
+
 .desk-counts { display: flex; margin: 0; border: 1px solid var(--line); background: var(--sheet); }
 .desk-counts > div { display: flex; flex-direction: column-reverse; min-width: 7.8rem; padding: .45rem .88rem; }
 .desk-counts > div + div { border-inline-start: 1px solid var(--line); }

@@ -1,6 +1,13 @@
 /* Generated from CSS layers in deploy/src/css/ by tools/build_assets.py — do not edit directly. */
 
 /* === deploy/src/css/01-tokens.css === */
+/*
+ * 【样式层 01】全局设计变量与基础 Reset（01-tokens.css）
+ * 【设计意图】合并原 site.css 中散落 3 处的亮色 `:root` 为全站唯一设计 Token 真源（共 126 个变量），
+ *            让配色、圆角、阴影、流式间距（--gutter/--col-gap/--rhythm）与动效曲线一处修改全局生效。
+ * 【核心实现】唯一亮色 `:root` 变量表、盒模型与字体基础 Reset、基础排版元素默认样式。
+ */
+
 :root {
   color-scheme: light;
   --paper: #f6f4ed;
@@ -154,6 +161,12 @@ h1, h2, h3, p { margin: 0; }
 button, a, input, select { -webkit-tap-highlight-color: transparent; }
 
 /* === deploy/src/css/02-base-layout.css === */
+/*
+ * 【样式层 02】页面骨架、顶栏导航与 Hero 区块（02-base-layout.css）
+ * 【设计意图】集中定义页面外框、粘性顶栏、主视觉 Hero 与核心目标卡片样式，确保首屏结构独立可控。
+ * 【核心实现】`.shell`、`.masthead`、`.navigation`、`.hero`、`.equation`、`.target-card`、`.metrics` 与 `.status-bar`。
+ */
+
 .shell { margin-inline: auto; }
 .sr-only, .skip:not(:focus) {
   position: absolute;
@@ -391,6 +404,12 @@ button, a, input, select { -webkit-tap-highlight-color: transparent; }
 .empty-state a { margin-inline-start: .42rem; }
 
 /* === deploy/src/css/03-desk-tables.css === */
+/*
+ * 【样式层 03】研究台数据面板、引理表格与详情弹窗（03-desk-tables.css）
+ * 【设计意图】把高频迭代的任务列表、筛选条、认领统计卡片、证据清单 Manifest 与详情弹窗样式收拢在一起。
+ * 【核心实现】研究台计数条、`.data-table`、`.detail-metrics`、`.history-chip`、`.manifest`、`.log-entry` 与 `.activity-item`。
+ */
+
 .desk-counts { display: flex; margin: 0; border: 1px solid var(--line); background: var(--sheet); }
 .desk-counts > div { display: flex; flex-direction: column-reverse; min-width: 7.8rem; padding: .45rem .88rem; }
 .desk-counts > div + div { border-inline-start: 1px solid var(--line); }
@@ -822,6 +841,12 @@ button, a, input, select { -webkit-tap-highlight-color: transparent; }
 .hero-activity-link { margin-inline-start: .25rem; font-size: .9rem; color: var(--ink); }
 
 /* === deploy/src/css/04-sponsors-marquee.css === */
+/*
+ * 【样式层 04】赞助墙、参与机构与无限跑马灯（04-sponsors-marquee.css）
+ * 【设计意图】独立承载赞助商与合作机构展示样式及其窄屏规则，便于随时调整赞助墙视觉权重与排布。
+ * 【核心实现】`.sponsor-wall`、`.sponsor-grid`、跑马灯轨道与账号入口链接样式。
+ */
+
 .sponsor-wall { padding-block: .85rem; border-block: 1px solid var(--line); }
 main > .sponsor-wall { width: 100%; margin-top: clamp(1.8rem, 3.5vw, 2.8rem); padding-block: 1.1rem .35rem; border-bottom: 0; }
 /* The sponsor wall follows the participating one; inside main the first wall has no bottom rule. */
@@ -1127,6 +1152,12 @@ main > .sponsor-wall + .sponsor-wall { margin-top: .5rem; padding-top: 1rem; bor
 }
 
 /* === deploy/src/css/05-rankings.css === */
+/*
+ * 【样式层 05】贡献者排行榜与滚动容器（05-rankings.css）
+ * 【设计意图】单独管理排行榜弹窗与榜单行视觉体系，配合 `rankings.mjs` 独立迭代积分与榜单展示。
+ * 【核心实现】`.rankings`、`.rankings-modes`、`.ranking-row`、前三名徽章与渐进滚动 `.has-more-below` 淡出遮罩。
+ */
+
 .method-note { padding:1rem 1.2rem; border:1px solid var(--line); border-radius:var(--r-sm); background:#efede6; }
 .method-note h2 { font:500 .85rem var(--sans); }
 .method-note p { font:400 clamp(1.2rem,1.7vw,1.55rem)/1.35 var(--serif); margin:.65rem 0; overflow-wrap: anywhere; }
@@ -1388,6 +1419,12 @@ main > .sponsor-wall + .sponsor-wall { margin-top: .5rem; padding-top: 1rem; bor
 }
 
 /* === deploy/src/css/06-proof-desk-theme.css === */
+/*
+ * 【样式层 06】纸面与黑板编辑部美学主题层（06-proof-desk-theme.css）
+ * 【设计意图】保留主站独有的「纸张 + 黑板」学术研究台视觉语言（lifesize：维持原风格、升级架构）。
+ * 【核心实现】`.proof-desk` 作用域下的纸面纹理、衬线排版、边框层次与重点信息强调样式。
+ */
+
 /* The proof desk */
 .brand { color: var(--ink); font-size: .94rem; font-weight: 650; }
 .wordmark {
@@ -1765,6 +1802,12 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .goldbach-tracks details p { margin-top: .45rem; }
 
 /* === deploy/src/css/07-community-agents.css === */
+/*
+ * 【样式层 07】在线状态条、社区二维码与 AI 归因榜（07-community-agents.css）
+ * 【设计意图】将社区互动组件（在线人数、三联二维码矩阵）与模型/Harness 归因榜样式归为独立模块。
+ * 【核心实现】`.desk-rail`、二维码卡片、`.agent-ranking-row`、`.agent-brand-icon`、`.provider-toggle` 与路线摘要面板。
+ */
+
 /* Inline presence & natural-flow community integration (replaces floating dock). */
 .presence-widget { color: var(--body); font: 500 .8rem/1.45 var(--sans); }
 .presence-widget summary { cursor: pointer; list-style: none; }
@@ -1967,6 +2010,12 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .map-program-button.route-active .program-count { font-weight: 700; }
 
 /* === deploy/src/css/08-research-map.css === */
+/*
+ * 【样式层 08】交互式黑板研究地图专用层（08-research-map.css）
+ * 【设计意图】研究地图组件样式完全收敛在 `.research-map-v4` 命名空间内，避免与主站其余卡片互相污染。
+ * 【核心实现】轨道层级、横向/纵向排布、聚焦浮条 `.map-focusbar`、路线子视图与节点进度条样式。
+ */
+
 /* Research map v4; scoped to the map component. */
 .research-map-v4 button,.research-map-v4 input,.research-map-v4 select{font:inherit}
 .research-map-v4 button{cursor:pointer}
@@ -2190,6 +2239,13 @@ body:not([data-problem]) .hero .open-status { vertical-align: middle; }
 .desk-disclosure > summary { cursor:pointer; font-weight:600; padding:.7rem; }
 
 /* === deploy/src/css/09-fluid-layout.css === */
+/*
+ * 【样式层 09】流式等边桌面布局覆盖层（09-fluid-layout.css）
+ * 【设计意图】从原 470 行混杂响应块中独立拆出非 `@media` 的流式基础排版规则（"One frame, growing density"），
+ *            确保宽屏下全站区块共享同一左右边界且保持舒适行宽。
+ * 【核心实现】基于 `--gutter` / `--col-gap` / `--rhythm` 的桌面容器宽度、Hero 与仪表盘流式排版覆盖。
+ */
+
 /* One frame, growing density: every block shares the same edges; wide screens add columns, not line length. */
 html { font-size: clamp(16px, calc(10px + .3125vw), 18px); }
 .shell, .news-strip a { width: calc(100% - 2 * var(--gutter)); max-width: none; }
@@ -2282,6 +2338,12 @@ main > .sponsor-wall { width: 100%; }
 .research-map-v4 .rm-board.horizontal.chain-horizontal { width: 100%; min-width: min(100%, 1050px); }
 
 /* === deploy/src/css/10-responsive.css === */
+/*
+ * 【样式层 10】全断点 12 列自适应网格响应层（10-responsive.css）
+ * 【设计意图】独立承载 S / M / L / XL / XXL（430px 至 2400px）全套栅格断点，严格保留原层叠顺序（已避开 26 处早晚层叠碰撞）。
+ * 【核心实现】`min-width: 726px/1280px/2400px` 多列扩展规则与 `max-width: 1279px..430px` 移动端适配规则。
+ */
+
 @media (min-width: 726px) {
   .sponsor-wall:has(.sponsor-grid) {
     display: grid;
@@ -2657,6 +2719,12 @@ main > .sponsor-wall { width: 100%; }
 }
 
 /* === deploy/src/css/11-motion-dialogs.css === */
+/*
+ * 【样式层 11】动效材质、弹窗过渡与骨架屏层（11-motion-dialogs.css）
+ * 【设计意图】集中管理页面微动效、滚动进度条、`dialog`/`details` 离散过渡与 `prefers-reduced-motion` 无障碍兜底。
+ * 【核心实现】`@starting-style` 弹窗淡入、折叠面板平滑展开、`@keyframes` 数值跃动/骨架闪烁、回到顶部按钮与阶段成果公告弹窗。
+ */
+
 /* Motion & material layer: paper answers the hand; chalkboards carry the live signal. */
 
 /* Section indicator and reading progress. */
@@ -2992,6 +3060,12 @@ html:has(dialog[open]) .to-top { opacity: 0; pointer-events: none; }
 #stage-results-news { scroll-margin-top: 6rem; }
 
 /* === deploy/src/css/12-dark-theme.css === */
+/*
+ * 【样式层 12】昼夜切换控件与「松墨 · 黄铜」夜间主题层（12-dark-theme.css）
+ * 【设计意图】置于全站最末层统一覆写语义变量，确保手动切换（`[data-theme="dark"]`）与系统跟随（`prefers-color-scheme: dark`）完全一致。
+ * 【核心实现】日/夜切换按钮图标状态、106 个夜间语义变量表以及深色模式专属微调规则。
+ */
+
 /* Day / Night theme toggle and semantic theme layer ("松墨 · 黄铜" nocturnal study palette). */
 .masthead-actions .theme-toggle.util-icon {
   display: inline-flex;

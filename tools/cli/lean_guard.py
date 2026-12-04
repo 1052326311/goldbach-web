@@ -1,4 +1,13 @@
-"""Local Lean proof static guard, KProof export, gzip bundle packing, private upload, and git pre-push hook."""
+"""Lean 证明本地静态守卫、KProof 导出、保密包上传与防泄露钩子。
+
+【设计意图】
+在证明上传到核验服务器前先于本地拦截 `sorry`、禁用公理、双引号、非法导入与控制字符，避免贡献者误触封号红线，并将打包上传和 Git 防误推逻辑独立隔离。
+
+【核心实现】
+- `local_check_proof()`：执行与服务端一致的静态规则预检，提前暴露违规语法与超限体积。
+- `try_export_local_kproof()`：在具备本地 Lean/Mathlib 缓存时编译并导出快速通道 `KProof`。
+- `write_bundle_gzip()`、`upload_private_bundle()`、`install_pre_push_hook()`：打包加密上传保密证明，并安装 pre-push 钩子防止未过审分支被意外推到公开仓。
+"""
 
 import gzip
 import json

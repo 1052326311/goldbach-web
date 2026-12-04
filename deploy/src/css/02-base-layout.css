@@ -1,3 +1,9 @@
+/*
+ * 【样式层 02】页面骨架、顶栏导航与 Hero 区块（02-base-layout.css）
+ * 【设计意图】集中定义页面外框、粘性顶栏、主视觉 Hero 与核心目标卡片样式，确保首屏结构独立可控。
+ * 【核心实现】`.shell`、`.masthead`、`.navigation`、`.hero`、`.equation`、`.target-card`、`.metrics` 与 `.status-bar`。
+ */
+
 .shell { margin-inline: auto; }
 .sr-only, .skip:not(:focus) {
   position: absolute;

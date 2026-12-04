@@ -1,4 +1,12 @@
-"""SQLite schema initialization, additive migrations, and legacy opening/points backfill."""
+"""研究台 SQLite 表结构初始化、增量列迁移与索引管理。
+
+【设计意图】
+直接回应「表结构与业务逻辑深度耦合」痛点：把所有 `CREATE TABLE`、`ALTER TABLE` 增量迁移、索引构建和历史数据回填集中到独立模块，业务模块只管读写、不再掺杂建表逻辑。
+
+【核心实现】
+- `init_moderation_db()`：初始化跨研究台共享的 `actor-moderation.sqlite3`（身份映射表、惩罚状态表、封禁事件表）。
+- `init_desk_db()`：初始化单个猜想研究台库（租约、提交、裁决、积分调整、额外证明、拆题树、工作台心跳等全部表与索引），并自动补齐历史开放时间与结算积分。
+"""
 
 from contextlib import closing
 import sqlite3

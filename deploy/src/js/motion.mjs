@@ -1,4 +1,10 @@
-// Motion helpers, reduced-motion checks, live-counter updates, and sliding segment pills.
+/*
+ * 【模块职责】微动效、减动效感知与分段滑块定位（motion.mjs）
+ * 【设计意图】将 Web Animations API 动效、用户 `prefers-reduced-motion` 无障碍降级和分段指示条几何计算
+ *            独立封装，避免动画细节散落到排行榜、地图与实时计数业务代码中。
+ * 【核心实现】导出 `motionOK`、`EASE_OUT`、`settle`（单元素入场）、`staggerIn`（列表错峰入场）、
+ *            `setLive`（实时数字更新闪烁）与 `placePill`（分段开关滑动底块定位）。
+ */
 
 const motionQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-reduced-motion: reduce)')

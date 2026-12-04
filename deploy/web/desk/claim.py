@@ -1,4 +1,14 @@
-"""Task claiming, candidate selection, rate/quota checks, and lease receipt generation."""
+"""任务认领状态机、候选筛选、频控配额与回执生成（ClaimMixin）。
+
+【设计意图】
+原 `leases.py` 中仅 `claim()` 单个函数就长达 203 行，同时塞进了参数校验、封禁拦截、候选挑选、网络配额、写库建租和回执拼装。
+本模块将其独立并拆分为清晰子步骤，便于阅读、定位竞态问题和后续扩展派题策略。
+
+【核心实现】
+- 租约计数与查询：`claim_counts()`、`active_claims()`、`lease_times()`、`token_hash()`。
+- 认领主入口 `claim()` 拆解为 `_validate_claim_request()`、`_select_claim_candidate()`、`_check_claim_limits()`、`_insert_lease()` 与 `_claim_receipt()`。
+- 严格保留并发认领、舰队配额、网络限流与保密直传回执协议。
+"""
 
 from collections import Counter
 import hashlib

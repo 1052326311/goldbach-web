@@ -1,4 +1,13 @@
-"""CLI constants, local paths, git helpers, and shared normalization utilities."""
+"""CLI 全局常量、路径解析、Git/gh 子进程封装与基础规范化。
+
+【设计意图】
+作为 `tools/cli/` 包的最底层零依赖模块（仅依赖 Python 标准库），为所有上层 CLI 模块提供统一常量、仓库根目录探测与本地租约读写能力，杜绝循环导入。
+
+【核心实现】
+- 定义 `HARNESS_NAMES`、`REPO`、`SITE`、`GAP_ID`、`LEASE_TOKEN`、`RELEASE_REASONS` 等协议常量。
+- `cli_repo_root()` 自动兼容「包内直接运行 (`tools/cli/`)」与「打包后单文件运行 (`tools/goldbach.py`)」两种路径层级。
+- 提供 `command()`、`save()`、`load_lease()`、`current_branch()`、`authenticated_login()`、`infer_problem_for_gap()` 等共用基础函数。
+"""
 
 import json
 import os

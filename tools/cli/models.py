@@ -1,4 +1,12 @@
-"""Model ID linting, offline catalog loading, and desk model catalog lookup."""
+"""CLI 模型标识规范校验与在线/离线 `/api/models` 目录查询。
+
+【设计意图】
+防止 AI Agent 提交非规范模型名（如带网关前缀 `openrouter/`、UUID 前缀或推理档位后缀）导致排行榜归因污染，并使模型校验逻辑可独立单元测试。
+
+【核心实现】
+- `lint_model_id()` 与 `_clean_model_suggestion()`：检测非法前缀/后缀并自动给出规范模型名建议。
+- `local_model_catalog()`、`fetch_models()`、`print_models()`：优先拉取线上研究台模型目录，离线时自动回退到本地 `deploy/desk.py` 目录。
+"""
 
 import gzip
 import json

@@ -1,4 +1,10 @@
-// Public JSON API fetchers, disclosure loaders, and bounded task-detail cache.
+/*
+ * 【模块职责】公共只读 API 请求层与任务详情 LRU 缓存（api.mjs）
+ * 【设计意图】统一管理带 15 秒超时控制的公共 JSON 拉取、折叠面板加载/重试态与单题详情缓存，
+ *            防止用户反复点击同一引理产生冗余请求。
+ * 【核心实现】导出 `fetchPublicJson`、`loadDisclosure`（统一 loading/retry 渲染）、
+ *            `loadTaskDetail`（30 秒 TTL + 最多 48 条 LRU 缓存）与 `loadTaskPage`。
+ */
 
 import { lang, strings } from './config.mjs';
 import { element } from './dom.mjs';

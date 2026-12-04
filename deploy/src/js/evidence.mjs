@@ -1,4 +1,10 @@
-// Task cut-tree evidence, re-verified additional proofs, and task claim-metrics panel.
+/*
+ * 【模块职责】单题拆题树证据、额外证明与认领统计面板（evidence.mjs）
+ * 【设计意图】把结构最复杂的单题详情证据渲染块（拆题树、经复核补充解答、积分与历史认领指标卡）
+ *            拆成独立模块，同时严格保持 `taskClaimMetrics(gap)` 签名兼容既有 `task-detail.test.cjs` 单测。
+ * 【核心实现】导出 `cutEvidence`（拆题状态/前提进度/反证/组合证明）、`additionalProofEvidence`（复核补充解答）
+ *            与 `taskClaimMetrics`（实时分/结案分、当前认领人数、历史状态 chips）。
+ */
 
 import { eventTime, lang, locale, repository, strings } from './config.mjs';
 import { anchor, closedClaimLabel, element, runLink, taskLink } from './dom.mjs';

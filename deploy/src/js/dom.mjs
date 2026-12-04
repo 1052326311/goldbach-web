@@ -1,4 +1,10 @@
-// Reusable DOM builders, URL validators, relative timestamps, and clipboard prompt helpers.
+/*
+ * 【模块职责】通用 DOM 构建器、安全 URL 校验与文案格式化（dom.mjs）
+ * 【设计意图】把高频复用的节点拼装、知乎头像/主页 HTTPS 白名单过滤、相对时间计算和剪贴板复制抽为纯辅助层，
+ *            减少各视图模块重复代码并支持在 Node 中直接单元测试安全校验规则。
+ * 【核心实现】导出 `element`、`anchor`、`taskLink`、`routeDescription`、`runLink`、`verdictTag`、
+ *            `closedClaimLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
+ */
 
 import { harnessLabels, lang, relativeTime, repository, strings } from './config.mjs';
 

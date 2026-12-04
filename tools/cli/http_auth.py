@@ -1,4 +1,13 @@
-"""HTTP client (no-redirect), desk RPC calls, contributor device auth, and lease store persistence."""
+"""CLI 禁重定向 HTTP 客户端、GitHub 设备认证与本地租约持久化。
+
+【设计意图】
+把所有网络请求、防重定向安全策略、贡献者 90 天通行证缓存与本地租约记录集中管理，使业务流程模块（认领/提交/找回）不必关心底层 HTTP 细节与鉴权刷新。
+
+【核心实现】
+- `NoRedirect` 与 `DeskRefusal`：禁止静默跨站重定向并结构化传递研究台拒绝原因。
+- `desk()`、`load_public_json()`、`manifest_digest()`：研究台 RPC 调用与公开目录哈希计算。
+- `authorize_contributor_device()`、`ensure_contributor_pass()`、`load/save_cached_contributor_pass()`、`record/forget_user_lease()`、`release_quietly()`。
+"""
 
 import gzip
 import hashlib

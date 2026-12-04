@@ -1,4 +1,10 @@
-// Navigation menu, stage dialogs, prompt copy controls, sticky masthead, section spy, and click tracking.
+/*
+ * 【模块职责】页面外壳交互、公告弹窗、提示词复制、滚动定位与埋点（chrome.mjs）
+ * 【设计意图】把导航栏、阶段新闻弹窗、参与指南锚点、Sticky Masthead 高度同步、目录 Section Spy、
+ *            快捷键（`/` 搜索、`Esc` 关闭）与点击统计全部收拢为独立壳层模块，避免污染业务状态。
+ * 【核心实现】导出 `initNavMenu`、`initStageDialogs`、`initPromptControls`、`initAvatarFallbacks`、
+ *            `initDesktopChrome` 与同步读取 `document.currentScript` 的 `initClickTracker`。
+ */
 
 import { lang, sourceOnlyPrompt, topic } from './config.mjs';
 import { bindPromptCopy } from './dom.mjs';

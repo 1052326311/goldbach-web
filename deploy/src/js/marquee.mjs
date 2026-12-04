@@ -1,4 +1,9 @@
-// Infinite horizontal sponsor marquee with drag/scroll physics and reduced-motion fallback.
+/*
+ * 【模块职责】赞助墙无限跑马灯与交互滚动物理引擎（marquee.mjs）
+ * 【设计意图】赞助墙滚动逻辑与核心研究台数据零耦合，单独拆为纯 UI 独立组件，方便后续更换赞助商展示形式。
+ * 【核心实现】导出 `initSponsorMarquee()`（无缝克隆循环、指针拖拽/悬停暂停、减动效降级）与
+ *            `scheduleSponsorMarquee()`（视口接近 350px 时按需懒启动）。
+ */
 
 export function initSponsorMarquee(grid) {
   if (!grid) return;

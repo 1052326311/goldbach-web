@@ -1,4 +1,13 @@
-"""Verification queue authorization, settlement, verdicts, reductions, and progress queries."""
+"""权威核验队列、内核快速通道与裁决结果落库（VerdictsMixin）。
+
+【设计意图】
+将 CI 核验机交互协议与最终裁决结算集中管理，与面向贡献者的认领/提交接口清晰隔离，便于对接未来弹性核验池或新内核验证器。
+
+【核心实现】
+- CI 调度与授权：`pending()`（拉取待核验队列）、`authorize()`（签发单次核验令牌）、`proof_siblings()`（同题并发提交查询）。
+- 核验过程与落库：`kernel_verified()`（快速通道首解锁定）、`record_diagnostic()`、`record_published()`、`record_verdict()` 与 `settle()`（含正向证明、反证与拆题组合结算）。
+- 研究目录派生：`research_gaps()` 汇总实时已证、拆题与可领状态。
+"""
 
 import json
 import sqlite3

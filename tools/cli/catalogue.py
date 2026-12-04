@@ -1,4 +1,12 @@
-"""Desk catalogue status polling, task listing, candidate matching, and Lean proof templates."""
+"""目录增量同步、可领任务列表查询与 Lean 证明模板生成。
+
+【设计意图】
+把「看题、选题、生成/清理本地证明骨架文件」等只读与脚手架操作从提交主流程中分离，保持 `submissions.py` 专注于认领与提交流程。
+
+【核心实现】
+- `catalogue_status()` 与 `list_tasks()`：拉取增量清单（配合 `manifest_digest` 节省流量）并格式化输出可领任务。
+- `matching_task()`、`template_text()`、`write_template()`、`remove_released_stub()`：按领取回执自动生成标准 Lean 命题模板，归还任务时安全清理未修改的骨架文件。
+"""
 
 import hashlib
 import json

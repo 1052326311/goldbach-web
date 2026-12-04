@@ -1,4 +1,13 @@
-"""Lost-lease gist recovery, checkout lease release, and workbench heartbeat runner."""
+"""丢失租约自助找回、退租归还与工作台在线心跳包装器。
+
+【设计意图】
+将异常恢复（断网/丢目录找回租约、归还任务）和长时后台陪伴进程（`workbench run/poll/close`）从正常提交流程中分离，职责边界清晰。
+
+【核心实现】
+- `recover_lease()`：通过 Gist 挑战证明 GitHub 身份，找回并释放已丢失本地目录的活跃租约。
+- `release_checkout_lease()`：按原因归还当前目录租约并清理未动过的模板文件。
+- `workbench_request()`、`run_workbench()`：包裹实际 AI Agent 前台进程，每 60 秒向研究台上报在线心跳并在进程退出时自动下线。
+"""
 
 import json
 import re

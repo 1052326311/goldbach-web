@@ -1,4 +1,9 @@
-// Interactive research-map chalkboard DAG and route detail view.
+/*
+ * 【模块职责】交互式黑板研究地图组件（research-map.mjs）
+ * 【设计意图】把原内联自执行 IIFE 改造为标准 ES Module 工厂函数 `createResearchMap()`，显式声明外部依赖
+ *            （`api` / `config` / `dom` / `motion` / `tasks`），消除隐式全局调用并在启动阶段由 `main.mjs` 显式挂载。
+ * 【核心实现】导出 `createResearchMap()`，负责路线层级 DAG 渲染、横竖排切换、依赖链高亮、路线子视图搜索与 SVG 连线绘制。
+ */
 
 import { loadTaskDetail, loadTaskPage } from './api.mjs';
 import { lang, locale, strings } from './config.mjs';

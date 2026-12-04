@@ -1,1 +1,4 @@
-"""Domain modules extracted from the legacy deploy/desk.py monolith."""
+"""Goldbach 研究台领域子模块包。
+
+【设计意图】按单一职责拆解原 2,961 行 desk.py，将表结构、协议校验、模型目录、认领、提交、认证找回、核验裁决、风控封禁与积分排行榜彻底解耦。
+"""

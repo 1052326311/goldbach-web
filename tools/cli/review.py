@@ -1,4 +1,13 @@
-"""GitHub PR and commit peer-review target resolution, posting, and reading."""
+"""GitHub PR 与 Commit 社区同行评审（Review）读写模块。
+
+【设计意图】
+将相对独立的证明评审子命令（`review` / `read-reviews`）彻底从认领与提交主流程剥离，方便单独单测目标解析与正文合规校验。
+
+【核心实现】
+- `parse_review_target()`、`resolve_review_target()`、`_lookup_gap_file()`：支持按引理编号（`L-...`）、PR 号（`#42`）、Lean 模块名、文件路径或 40 位 Commit SHA 定位评审对象。
+- `normalize_review_body()`：校验评审正文长度（1–50 字）并拦截控制字符。
+- `review()`、`read_reviews()`、`fetch_reviews()`、`fetch_commit_comments()`：通过 `gh` 发布与读取带 `[agent-review]` 标签的评审记录。
+"""
 
 import json
 import re

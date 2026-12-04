@@ -1,3 +1,9 @@
+/*
+ * 【样式层 06】纸面与黑板编辑部美学主题层（06-proof-desk-theme.css）
+ * 【设计意图】保留主站独有的「纸张 + 黑板」学术研究台视觉语言（lifesize：维持原风格、升级架构）。
+ * 【核心实现】`.proof-desk` 作用域下的纸面纹理、衬线排版、边框层次与重点信息强调样式。
+ */
+
 /* The proof desk */
 .brand { color: var(--ink); font-size: .94rem; font-weight: 650; }
 .wordmark {

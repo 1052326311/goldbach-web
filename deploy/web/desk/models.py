@@ -1,4 +1,14 @@
-"""AI model/harness registries, canonical catalog, alias normalization, and discovery payloads."""
+"""AI 模型、厂商与 Harness 工具注册表及归因规范化。
+
+【设计意图】
+原 desk.py 中包含近 900 行模型别名与目录数据，混杂在业务逻辑中极难阅读；且 `tools/sync_models.py` 需要定期自动同步模型目录。
+单独抽离后，数据表更新与业务代码彻底解耦。
+
+【核心实现】
+- 维护 `HARNESS_NAMES`、`HISTORICAL_HARNESSES`、`MODEL_REGISTRY` 与自动同步区 `# BEGIN/END MODEL_CATALOG`。
+- 实现模型 ID 清洗与解析 `strip_uuid_prefix()`、`parse_model_id()`、`model_ranking_name()`、`model_provider()`。
+- 提供品牌图标映射、`/api/models` 目录查询 `model_catalog_payload()` 与提交归因解析 `agent_metadata()`。
+"""
 
 import json
 import re

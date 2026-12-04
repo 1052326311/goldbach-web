@@ -1,4 +1,13 @@
-"""Lease status inspection, workbench heartbeats, release, and private/PR proof submission."""
+"""租约状态查询、工作台在线心跳、归还与证明提交（SubmissionsMixin）。
+
+【设计意图】
+原 `leases.py` 中的 `update_lease()` 长达 163 行，把续租心跳、工作台报到、释放任务、公开 PR 提交和保密直传上传票据签发全部堆在一个 `if/elif` 里。
+独立成模块并按动作拆成子方法后，每个状态转换路径一目了然。
+
+【核心实现】
+- 状态与在线统计：`lease_status()`（含最近失败核验诊断回传）、`online_workers()`（180 秒活跃窗口）。
+- `update_lease()` 分发至 `_handle_beat()`、`_handle_workbench_poll()`、`_handle_workbench_close()`、`_handle_release()`、`_handle_submit()`（同时支持公开 PR 与 `pr=0` 保密直传票据签发）。
+"""
 
 import hmac
 import re

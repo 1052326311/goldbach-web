@@ -1,3 +1,9 @@
+/*
+ * 【样式层 08】交互式黑板研究地图专用层（08-research-map.css）
+ * 【设计意图】研究地图组件样式完全收敛在 `.research-map-v4` 命名空间内，避免与主站其余卡片互相污染。
+ * 【核心实现】轨道层级、横向/纵向排布、聚焦浮条 `.map-focusbar`、路线子视图与节点进度条样式。
+ */
+
 /* Research map v4; scoped to the map component. */
 .research-map-v4 button,.research-map-v4 input,.research-map-v4 select{font:inherit}
 .research-map-v4 button{cursor:pointer}

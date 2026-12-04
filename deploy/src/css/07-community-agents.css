@@ -1,3 +1,9 @@
+/*
+ * 【样式层 07】在线状态条、社区二维码与 AI 归因榜（07-community-agents.css）
+ * 【设计意图】将社区互动组件（在线人数、三联二维码矩阵）与模型/Harness 归因榜样式归为独立模块。
+ * 【核心实现】`.desk-rail`、二维码卡片、`.agent-ranking-row`、`.agent-brand-icon`、`.provider-toggle` 与路线摘要面板。
+ */
+
 /* Inline presence & natural-flow community integration (replaces floating dock). */
 .presence-widget { color: var(--body); font: 500 .8rem/1.45 var(--sans); }
 .presence-widget summary { cursor: pointer; list-style: none; }

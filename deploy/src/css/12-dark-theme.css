@@ -1,3 +1,9 @@
+/*
+ * 【样式层 12】昼夜切换控件与「松墨 · 黄铜」夜间主题层（12-dark-theme.css）
+ * 【设计意图】置于全站最末层统一覆写语义变量，确保手动切换（`[data-theme="dark"]`）与系统跟随（`prefers-color-scheme: dark`）完全一致。
+ * 【核心实现】日/夜切换按钮图标状态、106 个夜间语义变量表以及深色模式专属微调规则。
+ */
+
 /* Day / Night theme toggle and semantic theme layer ("松墨 · 黄铜" nocturnal study palette). */
 .masthead-actions .theme-toggle.util-icon {
   display: inline-flex;

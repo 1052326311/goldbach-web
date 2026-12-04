@@ -1,4 +1,10 @@
-// Shared locale, endpoints, UI copy tables, and harness display labels.
+/*
+ * 【模块职责】全局配置、双语文案与静态常量表（config.mjs）
+ * 【设计意图】将语言识别、接口常量、分页大小、中英文 UI 文案和 Harness 显示名集中为无副作用叶子模块，
+ *            使所有业务模块和 Node 单元测试都能安全 import，而无需依赖真实浏览器 DOM。
+ * 【核心实现】导出 lang / locale / topic / guideUrl / claimCommand / repository / 分页常量 /
+ *            Intl 时间格式化器 / strings 双语文案对象 / harnessLabels 工具名映射表。
+ */
 
 const docLang = typeof document !== 'undefined' ? (document.documentElement?.lang || 'en') : 'en';
 export const lang = docLang.startsWith('zh') ? 'zh' : 'en';

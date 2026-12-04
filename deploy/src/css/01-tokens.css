@@ -1,3 +1,10 @@
+/*
+ * 【样式层 01】全局设计变量与基础 Reset（01-tokens.css）
+ * 【设计意图】合并原 site.css 中散落 3 处的亮色 `:root` 为全站唯一设计 Token 真源（共 126 个变量），
+ *            让配色、圆角、阴影、流式间距（--gutter/--col-gap/--rhythm）与动效曲线一处修改全局生效。
+ * 【核心实现】唯一亮色 `:root` 变量表、盒模型与字体基础 Reset、基础排版元素默认样式。
+ */
+
 :root {
   color-scheme: light;
   --paper: #f6f4ed;

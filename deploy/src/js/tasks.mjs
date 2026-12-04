@@ -1,4 +1,11 @@
-// Program filters, route panels, lemma search/pagination table, and lemma detail dialog.
+/*
+ * 【模块职责】路线筛选、引理状态机、任务表分页与详情弹窗（tasks.mjs）
+ * 【设计意图】将任务浏览与详情交互内聚为单一业务模块，显式读写 `appState`；
+ *            把核心状态判断（`gapStatus` / `canClaim` / `assigned`）纯化，支持原生 Node ESM 单元测试。
+ * 【核心实现】导出 `programOf`、`programName`、`assigned`、`gapStatus`、`canClaim`、`rememberTasks`、
+ *            `renderProgramCounts`、`chooseProgram`、`updateRouteActivity`、`openGap`、`drawGapDetail`、
+ *            `lemmaRow`、`renderLemmas`、`setPage` 与事件总绑定 `initTasks()`。
+ */
 
 import { loadDisclosure, loadTaskDetail, loadTaskPage } from './api.mjs';
 import { PAGE_SIZE, lang, locale, repository, strings } from './config.mjs';

@@ -1,4 +1,12 @@
-"""Gist-based lease recovery challenges and contributor GitHub authentication."""
+"""GitHub 贡献者设备认证与丢失租约 Gist 找回（AuthRecoverMixin）。
+
+【设计意图】
+从原 854 行 `leases.py` 中拆出独立的身份认证与自助找回流程，避免和核心认领/提交状态机互相干扰，便于单独审计认证限流与防爆破逻辑。
+
+【核心实现】
+- 贡献者长期通行证流程：`auth_challenge()` 签发挑战、`auth_verify()` 校验 Gist 并签发 90 天 `contributor_pass`。
+- 丢失本地工作目录后的租约找回：`recover_challenge()`、`recover()`，配合 `_check_recover_rate_limit()` 实施单 IP 与全局防刷限流。
+"""
 
 import base64
 import hashlib

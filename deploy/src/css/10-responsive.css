@@ -1,3 +1,9 @@
+/*
+ * 【样式层 10】全断点 12 列自适应网格响应层（10-responsive.css）
+ * 【设计意图】独立承载 S / M / L / XL / XXL（430px 至 2400px）全套栅格断点，严格保留原层叠顺序（已避开 26 处早晚层叠碰撞）。
+ * 【核心实现】`min-width: 726px/1280px/2400px` 多列扩展规则与 `max-width: 1279px..430px` 移动端适配规则。
+ */
+
 @media (min-width: 726px) {
   .sponsor-wall:has(.sponsor-grid) {
     display: grid;

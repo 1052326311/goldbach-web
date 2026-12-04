@@ -1,3 +1,9 @@
+/*
+ * 【样式层 05】贡献者排行榜与滚动容器（05-rankings.css）
+ * 【设计意图】单独管理排行榜弹窗与榜单行视觉体系，配合 `rankings.mjs` 独立迭代积分与榜单展示。
+ * 【核心实现】`.rankings`、`.rankings-modes`、`.ranking-row`、前三名徽章与渐进滚动 `.has-more-below` 淡出遮罩。
+ */
+
 .method-note { padding:1rem 1.2rem; border:1px solid var(--line); border-radius:var(--r-sm); background:#efede6; }
 .method-note h2 { font:500 .85rem var(--sans); }
 .method-note p { font:400 clamp(1.2rem,1.7vw,1.55rem)/1.35 var(--serif); margin:.65rem 0; overflow-wrap: anywhere; }

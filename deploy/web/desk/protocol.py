@@ -1,4 +1,13 @@
-"""Desk protocol constants, validators, signed pass/ticket crypto, and strike decay helpers."""
+"""研究台协议常量、正则校验与无状态加密票据工具。
+
+【设计意图】
+将分散在各业务路径中的时间窗口常量、正则校验规则和 HMAC 票据逻辑抽离为纯无状态底层，避免循环依赖，方便所有业务模块和单元测试复用。
+
+【核心实现】
+- 定义租约/工作台/提交/找回/封禁阶梯等协议常量与正则（`HANDLE`、`HEAD`、`SHA256_HEX`、`LEASE_TOKEN`、`RELEASE_REASONS`）。
+- 实现身份与通行证签发/验签：`fleet_pass()`、`contributor_pass()`、`verify_contributor_pass()`、`sign_upload_ticket()`、`verify_upload_ticket()`。
+- 实现违约次数时间衰减计算 `effective_strikes()` 与标准错误响应构造 `error()`。
+"""
 
 import base64
 import hashlib

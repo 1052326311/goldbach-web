@@ -1,4 +1,10 @@
-// Application bootstrap and periodic overview status synchronizer.
+/*
+ * 【模块职责】应用启动总编排与周期概览状态同步器（main.mjs）
+ * 【设计意图】作为 ES Module 依赖图的唯一根节点，统一编排初始化顺序（先 `initDomRefs()` 再按序启动各模块），
+ *            确保不会出现旧单文件中“声明与执行穿插”的时序隐患。
+ * 【核心实现】导出 `loadStatus()`（拉取 `/api/overview`、检测 `catalogue_revision` 变更并分发刷新各面板）
+ *            与 `bootstrap()`（全站初始化、120 秒轮询与切回前台 30 秒节流刷新）。
+ */
 
 import {
   initAvatarFallbacks,

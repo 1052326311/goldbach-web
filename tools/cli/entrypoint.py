@@ -1,4 +1,12 @@
-"""CLI argument parser and subcommand dispatch entrypoint."""
+"""CLI 命令行参数解析与全量子命令分发入口。
+
+【设计意图】
+将 `argparse` 参数树定义与顶层异常兜底集中放在单一入口文件，所有实际业务逻辑委托给各领域模块执行，形成清晰的顶层命令目录。
+
+【核心实现】
+- `main()`：注册全部子命令（`models` / `auth` / `catalogue-status` / `tasks` / `claim` / `submit` / `status` / `release` / `pr` / `review` / `read-reviews` / `workbench`）并分发执行。
+- 顶层 `if __name__ == "__main__":` 统一捕获 `DeskRefusal`、`subprocess.CalledProcessError` 等错误并给出清晰退出码。
+"""
 
 import argparse
 import json

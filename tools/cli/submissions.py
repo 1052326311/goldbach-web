@@ -1,4 +1,13 @@
-"""Task claiming, PR creation, confidential direct submission, status polling, and PR submission."""
+"""任务认领、PR 创建、保密直传提交与核验进度轮询主流程。
+
+【设计意图】
+聚焦贡献者核心作业闭环（`claim` → `submit` → `status`），通过显式导入复用底层的认证、静态守卫和模板能力，避免脚本膨胀失控。
+
+【核心实现】
+- `claim()`：支持单题认领、多候选批量认领（`--candidates`）与正向/证伪/拆题类型，创建隔离分支并写入模板与防泄露钩子。
+- `submit_private()` / `submit()` / `open_pr()`：支持快速通道 KProof 与 `--no-kproof` 纯源码保密直传，以及传统 PR 提交。
+- `poll_status()` / `show_status()`：带指数退避重试的核验进度查询与结果展示。
+"""
 
 import hashlib
 import json

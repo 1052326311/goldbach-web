@@ -1,4 +1,14 @@
-"""Goldbach research desk entry point, SQLite transaction primitives, and Desk facade."""
+"""Goldbach 研究台门面入口（Facade）与 SQLite 事务基座。
+
+【设计意图】
+原 deploy/desk.py 长达 2,961 行，将建表 DDL、认领、认证找回、提交、核验裁决、风控封禁、积分排行和模型注册表全部揉在一起。
+拆分后本文件只保留薄门面与事务封装，让各业务领域彼此隔离（例如改积分规则不再触碰认领或核验主路径）。
+
+【核心实现】
+- 提供 `Desk` 门面类，通过多继承装配 6 个业务 Mixin（Moderation / AuthRecover / Claim / Submissions / Verdicts / Scoring）。
+- 提供 SQLite 事务上下文 `transaction()` / `moderation_tx()`、网络标识哈希 `network_key()`、Webhook 验签 `signed()` 以及 `/api/desk/*` 路由分发 `dispatch()`。
+- 通过 `_DeskModuleView` 向后兼容所有历史重导出与测试期 `unittest.mock.patch("deploy.desk.*")` 补丁。
+"""
 
 from contextlib import closing, contextmanager
 import hashlib

@@ -1,4 +1,13 @@
-"""Scoring formulas, contributor & agent rankings, claim summaries, additional proofs, and public desk status."""
+"""积分计算、贡献者/AI 归因排行榜与公开台面快照（ScoringMixin）。
+
+【设计意图】
+重点回应技术组对「积分系统独立演进」的核心诉求：将全部计分公式、首解归属、人工积分调整、额外证明记分和小时榜/总榜/模型厂商榜汇总完全隔离在此模块，后续调整积分规则无需触碰租约或核验核心代码。
+
+【核心实现】
+- `points()`：单题动态涨分（基础 1 分 + 每 3 分钟未解 +1 分）与结案锁定分计算。
+- `agent_rankings()`：按模型厂商（含旗下模型展开）、具体模型、Harness 工具三维度统计积分榜。
+- `claim_summary_for()`、`additional_proofs_for()`、`public_status()`：生成主站概览、排行榜、活跃动态与单题认领历史统计。
+"""
 
 from collections import Counter
 from contextlib import nullcontext

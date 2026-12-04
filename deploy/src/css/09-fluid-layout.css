@@ -1,3 +1,10 @@
+/*
+ * 【样式层 09】流式等边桌面布局覆盖层（09-fluid-layout.css）
+ * 【设计意图】从原 470 行混杂响应块中独立拆出非 `@media` 的流式基础排版规则（"One frame, growing density"），
+ *            确保宽屏下全站区块共享同一左右边界且保持舒适行宽。
+ * 【核心实现】基于 `--gutter` / `--col-gap` / `--rhythm` 的桌面容器宽度、Hero 与仪表盘流式排版覆盖。
+ */
+
 /* One frame, growing density: every block shares the same edges; wide screens add columns, not line length. */
 html { font-size: clamp(16px, calc(10px + .3125vw), 18px); }
 .shell, .news-strip a { width: calc(100% - 2 * var(--gutter)); max-width: none; }

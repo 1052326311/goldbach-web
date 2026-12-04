@@ -1,4 +1,10 @@
-// Centralized mutable application state and lazy DOM element registry.
+/*
+ * 【模块职责】前端集中状态中心与延迟 DOM 注册表（state.mjs）
+ * 【设计意图】彻底消灭原 2,443 行 site.js 中散落全文件的 30+ 个隐式可变 `let` 全局变量，
+ *            并将 `document.getElementById` 收拢到 `initDomRefs()` 中延迟绑定，使模块在 Node 单测环境下可直接导入。
+ * 【核心实现】导出集中状态对象 `appState`（任务缓存、筛选项、排行榜分页游标、活动与核验记录状态、地图实例）
+ *            与 DOM 引用表 `dom` 及初始化函数 `initDomRefs()`。
+ */
 
 export const appState = {
   taskDetails: new Map(),

@@ -3,7 +3,13 @@
 (() => {
 
 // --- deploy/src/js/config.mjs ---
-// Shared locale, endpoints, UI copy tables, and harness display labels.
+/*
+ * 【模块职责】全局配置、双语文案与静态常量表（config.mjs）
+ * 【设计意图】将语言识别、接口常量、分页大小、中英文 UI 文案和 Harness 显示名集中为无副作用叶子模块，
+ *            使所有业务模块和 Node 单元测试都能安全 import，而无需依赖真实浏览器 DOM。
+ * 【核心实现】导出 lang / locale / topic / guideUrl / claimCommand / repository / 分页常量 /
+ *            Intl 时间格式化器 / strings 双语文案对象 / harnessLabels 工具名映射表。
+ */
 
 const docLang = typeof document !== 'undefined' ? (document.documentElement?.lang || 'en') : 'en';
 const lang = docLang.startsWith('zh') ? 'zh' : 'en';
@@ -167,7 +173,13 @@ const harnessLabels = {
 };
 
 // --- deploy/src/js/state.mjs ---
-// Centralized mutable application state and lazy DOM element registry.
+/*
+ * 【模块职责】前端集中状态中心与延迟 DOM 注册表（state.mjs）
+ * 【设计意图】彻底消灭原 2,443 行 site.js 中散落全文件的 30+ 个隐式可变 `let` 全局变量，
+ *            并将 `document.getElementById` 收拢到 `initDomRefs()` 中延迟绑定，使模块在 Node 单测环境下可直接导入。
+ * 【核心实现】导出集中状态对象 `appState`（任务缓存、筛选项、排行榜分页游标、活动与核验记录状态、地图实例）
+ *            与 DOM 引用表 `dom` 及初始化函数 `initDomRefs()`。
+ */
 
 const appState = {
   taskDetails: new Map(),
@@ -293,7 +305,13 @@ function initDomRefs() {
 }
 
 // --- deploy/src/js/motion.mjs ---
-// Motion helpers, reduced-motion checks, live-counter updates, and sliding segment pills.
+/*
+ * 【模块职责】微动效、减动效感知与分段滑块定位（motion.mjs）
+ * 【设计意图】将 Web Animations API 动效、用户 `prefers-reduced-motion` 无障碍降级和分段指示条几何计算
+ *            独立封装，避免动画细节散落到排行榜、地图与实时计数业务代码中。
+ * 【核心实现】导出 `motionOK`、`EASE_OUT`、`settle`（单元素入场）、`staggerIn`（列表错峰入场）、
+ *            `setLive`（实时数字更新闪烁）与 `placePill`（分段开关滑动底块定位）。
+ */
 
 const motionQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -347,7 +365,13 @@ function placePill(group) {
 }
 
 // --- deploy/src/js/dom.mjs ---
-// Reusable DOM builders, URL validators, relative timestamps, and clipboard prompt helpers.
+/*
+ * 【模块职责】通用 DOM 构建器、安全 URL 校验与文案格式化（dom.mjs）
+ * 【设计意图】把高频复用的节点拼装、知乎头像/主页 HTTPS 白名单过滤、相对时间计算和剪贴板复制抽为纯辅助层，
+ *            减少各视图模块重复代码并支持在 Node 中直接单元测试安全校验规则。
+ * 【核心实现】导出 `element`、`anchor`、`taskLink`、`routeDescription`、`runLink`、`verdictTag`、
+ *            `closedClaimLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
+ */
 
 
 function element(tag, text, className) {
@@ -492,7 +516,13 @@ function bindPromptCopy(button, prompt, announcement, manualMessage = strings.co
 }
 
 // --- deploy/src/js/api.mjs ---
-// Public JSON API fetchers, disclosure loaders, and bounded task-detail cache.
+/*
+ * 【模块职责】公共只读 API 请求层与任务详情 LRU 缓存（api.mjs）
+ * 【设计意图】统一管理带 15 秒超时控制的公共 JSON 拉取、折叠面板加载/重试态与单题详情缓存，
+ *            防止用户反复点击同一引理产生冗余请求。
+ * 【核心实现】导出 `fetchPublicJson`、`loadDisclosure`（统一 loading/retry 渲染）、
+ *            `loadTaskDetail`（30 秒 TTL + 最多 48 条 LRU 缓存）与 `loadTaskPage`。
+ */
 
 
 async function fetchPublicJson(url) {
@@ -539,7 +569,13 @@ function loadTaskPage(params) {
 }
 
 // --- deploy/src/js/evidence.mjs ---
-// Task cut-tree evidence, re-verified additional proofs, and task claim-metrics panel.
+/*
+ * 【模块职责】单题拆题树证据、额外证明与认领统计面板（evidence.mjs）
+ * 【设计意图】把结构最复杂的单题详情证据渲染块（拆题树、经复核补充解答、积分与历史认领指标卡）
+ *            拆成独立模块，同时严格保持 `taskClaimMetrics(gap)` 签名兼容既有 `task-detail.test.cjs` 单测。
+ * 【核心实现】导出 `cutEvidence`（拆题状态/前提进度/反证/组合证明）、`additionalProofEvidence`（复核补充解答）
+ *            与 `taskClaimMetrics`（实时分/结案分、当前认领人数、历史状态 chips）。
+ */
 
 
 function cutEvidence(gap) {
@@ -788,7 +824,14 @@ function taskClaimMetrics(gap) {
 }
 
 // --- deploy/src/js/tasks.mjs ---
-// Program filters, route panels, lemma search/pagination table, and lemma detail dialog.
+/*
+ * 【模块职责】路线筛选、引理状态机、任务表分页与详情弹窗（tasks.mjs）
+ * 【设计意图】将任务浏览与详情交互内聚为单一业务模块，显式读写 `appState`；
+ *            把核心状态判断（`gapStatus` / `canClaim` / `assigned`）纯化，支持原生 Node ESM 单元测试。
+ * 【核心实现】导出 `programOf`、`programName`、`assigned`、`gapStatus`、`canClaim`、`rememberTasks`、
+ *            `renderProgramCounts`、`chooseProgram`、`updateRouteActivity`、`openGap`、`drawGapDetail`、
+ *            `lemmaRow`、`renderLemmas`、`setPage` 与事件总绑定 `initTasks()`。
+ */
 
 
 function programOf(gap) {
@@ -1067,7 +1110,14 @@ function initTasks() {
 }
 
 // --- deploy/src/js/rankings.mjs ---
-// Contributor rankings, agent/model/provider attribution boards, brand sprite loader, and infinite scroll.
+/*
+ * 【模块职责】贡献者排行榜、AI 归因榜与渐进无限滚动（rankings.mjs）
+ * 【设计意图】隔离全站最复杂的排行榜视图（小时榜/总榜/模型厂商/具体模型/Harness 五路数据源 +
+ *            SVG 品牌图标懒加载 + IntersectionObserver 分页），不与其他页面状态耦合。
+ * 【核心实现】导出 `ensureBrandSprite`、`agentBrandIcon`、`renderRankingRow`、`renderAgentRankingRow`、
+ *            `seedRankingFeeds`、`mountProgressiveRankings`、`renderAgentColumns`、`selectRankingMode`、
+ *            `renderRankings` 与事件绑定 `initRankings()`。
+ */
 
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -1446,7 +1496,13 @@ function initRankings() {
 }
 
 // --- deploy/src/js/records.mjs ---
-// Desk activity feed, verification records pagination, manifests, and LPF exponent record panel.
+/*
+ * 【模块职责】研究台实时动态、权威核验记录分页与 LPF 指数面板（records.mjs）
+ * 【设计意图】把研究台动态流、权威核验日志（含按需懒加载 Evidence Manifest）和二次素数 LPF 纪录卡片
+ *            整合为独立记录视图模块，统一管理分页控件状态同步。
+ * 【核心实现】导出 `renderLogEntry`、`renderActivity`、`renderDesk`、`activityTotalPages`、`renderActivityPage`、
+ *            `goActivityPage`、`renderResults`、`syncRecordControls`、`loadRecordPage`、`renderExponent` 与 `initRecords()`。
+ */
 
 
 function renderLogEntry(run) {
@@ -1712,7 +1768,12 @@ function initRecords() {
 }
 
 // --- deploy/src/js/research-map.mjs ---
-// Interactive research-map chalkboard DAG and route detail view.
+/*
+ * 【模块职责】交互式黑板研究地图组件（research-map.mjs）
+ * 【设计意图】把原内联自执行 IIFE 改造为标准 ES Module 工厂函数 `createResearchMap()`，显式声明外部依赖
+ *            （`api` / `config` / `dom` / `motion` / `tasks`），消除隐式全局调用并在启动阶段由 `main.mjs` 显式挂载。
+ * 【核心实现】导出 `createResearchMap()`，负责路线层级 DAG 渲染、横竖排切换、依赖链高亮、路线子视图搜索与 SVG 连线绘制。
+ */
 
 
 function createResearchMap() {
@@ -1920,7 +1981,12 @@ return {update,setProgram(value){field=value;if(initialized&&!currentTrack)rende
 }
 
 // --- deploy/src/js/marquee.mjs ---
-// Infinite horizontal sponsor marquee with drag/scroll physics and reduced-motion fallback.
+/*
+ * 【模块职责】赞助墙无限跑马灯与交互滚动物理引擎（marquee.mjs）
+ * 【设计意图】赞助墙滚动逻辑与核心研究台数据零耦合，单独拆为纯 UI 独立组件，方便后续更换赞助商展示形式。
+ * 【核心实现】导出 `initSponsorMarquee()`（无缝克隆循环、指针拖拽/悬停暂停、减动效降级）与
+ *            `scheduleSponsorMarquee()`（视口接近 350px 时按需懒启动）。
+ */
 
 function initSponsorMarquee(grid) {
   if (!grid) return;
@@ -2238,7 +2304,13 @@ function scheduleSponsorMarquee() {
 }
 
 // --- deploy/src/js/chrome.mjs ---
-// Navigation menu, stage dialogs, prompt copy controls, sticky masthead, section spy, and click tracking.
+/*
+ * 【模块职责】页面外壳交互、公告弹窗、提示词复制、滚动定位与埋点（chrome.mjs）
+ * 【设计意图】把导航栏、阶段新闻弹窗、参与指南锚点、Sticky Masthead 高度同步、目录 Section Spy、
+ *            快捷键（`/` 搜索、`Esc` 关闭）与点击统计全部收拢为独立壳层模块，避免污染业务状态。
+ * 【核心实现】导出 `initNavMenu`、`initStageDialogs`、`initPromptControls`、`initAvatarFallbacks`、
+ *            `initDesktopChrome` 与同步读取 `document.currentScript` 的 `initClickTracker`。
+ */
 
 
 function initNavMenu() {
@@ -2480,7 +2552,13 @@ function initClickTracker() {
 }
 
 // --- deploy/src/js/main.mjs ---
-// Application bootstrap and periodic overview status synchronizer.
+/*
+ * 【模块职责】应用启动总编排与周期概览状态同步器（main.mjs）
+ * 【设计意图】作为 ES Module 依赖图的唯一根节点，统一编排初始化顺序（先 `initDomRefs()` 再按序启动各模块），
+ *            确保不会出现旧单文件中“声明与执行穿插”的时序隐患。
+ * 【核心实现】导出 `loadStatus()`（拉取 `/api/overview`、检测 `catalogue_revision` 变更并分发刷新各面板）
+ *            与 `bootstrap()`（全站初始化、120 秒轮询与切回前台 30 秒节流刷新）。
+ */
 
 
 async function loadStatus() {

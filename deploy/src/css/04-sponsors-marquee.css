@@ -1,3 +1,9 @@
+/*
+ * 【样式层 04】赞助墙、参与机构与无限跑马灯（04-sponsors-marquee.css）
+ * 【设计意图】独立承载赞助商与合作机构展示样式及其窄屏规则，便于随时调整赞助墙视觉权重与排布。
+ * 【核心实现】`.sponsor-wall`、`.sponsor-grid`、跑马灯轨道与账号入口链接样式。
+ */
+
 .sponsor-wall { padding-block: .85rem; border-block: 1px solid var(--line); }
 main > .sponsor-wall { width: 100%; margin-top: clamp(1.8rem, 3.5vw, 2.8rem); padding-block: 1.1rem .35rem; border-bottom: 0; }
 /* The sponsor wall follows the participating one; inside main the first wall has no bottom rule. */
