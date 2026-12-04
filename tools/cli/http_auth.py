@@ -9,6 +9,7 @@
 - `authorize_contributor_device()`、`ensure_contributor_pass()`、`load/save_cached_contributor_pass()`、`record/forget_user_lease()`、`release_quietly()`。
 """
 
+import base64
 import gzip
 import hashlib
 import json
@@ -44,9 +45,21 @@ class DeskRefusal(SystemExit):
         super().__init__(f"Desk {action} failed ({status}): {reason}{suffix}")
 
 
+def staging_auth_header():
+    raw = os.environ.get("GOLDBACH_STAGING_AUTH", "").strip()
+    if not raw:
+        return None
+    if raw.startswith("Basic "):
+        return raw
+    return "Basic " + base64.b64encode(raw.encode("utf-8")).decode("ascii")
+
+
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    staging_auth = staging_auth_header()
+    if staging_auth:
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
     if token:
         headers["Authorization"] = "Bearer " + token
     if auth_pass:
@@ -99,7 +112,11 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
 
 
 def load_public_json(opener, url):
-    request = urllib.request.Request(url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"})
+    headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
+    staging_auth = staging_auth_header()
+    if staging_auth and isinstance(url, str) and url.startswith(SITE + "/"):
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
+    request = urllib.request.Request(url, headers=headers)
     with opener.open(request, timeout=30) as response:
         content = response.read()
         if response.headers.get("Content-Encoding") == "gzip":

@@ -186,8 +186,18 @@ class RuntimeVerifiedImports(unittest.TestCase):
                     self.assertEqual(sample["desk"], "goldbach")
                     self.assertIn(sample["client_kind"], {"browser", "cli", "ci", "ops_agent", "bot", "other"})
                     self.assertIsInstance(sample["latency_ms"], (int, float))
+                    self.assertIsInstance(sample["bytes"], int)
+                    self.assertGreater(sample["bytes"], 0)
                     self.assertTrue(sample["request_id"])
                     self.assertTrue(resp_health.getheader("X-Request-Id"))
+
+                    # Verify downloaded CLI targets PUBLIC_ORIGIN (staging) instead of hardcoded legacy domain.
+                    conn.request("GET", "/downloads/goldbach-cli/goldbach.py", headers={"Authorization": auth})
+                    resp_cli = conn.getresponse()
+                    cli_text = resp_cli.read().decode("utf-8")
+                    self.assertEqual(resp_cli.status, 200)
+                    self.assertIn("https://staging.goldbach.tech", cli_text)
+                    self.assertNotIn('SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")', cli_text)
 
                     # Verify Toolkit & Skill Registry and Fact Graph APIs.
                     conn.request("GET", "/api/tools", headers={"Authorization": auth})

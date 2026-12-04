@@ -76,7 +76,7 @@ const strings = {
       + '若发现反例，可在 prepare 和 submit 命令后加 --kind refute，证明原命题的完整否定。证伪与正向证明使用同一题的奖池。'
       + (gap.takes_cuts ? '也可用 ' + prepareCommand + ' ' + gap.id + ' --kind cut 领取拆题。写 Lean 前先读当前路线、已有拆法和该题的 GitHub Discussions 讨论，选定具体卡点，在对应 Discussion 帖或提交说明中写明新前提如何推进并注明讨论来源。每套经 Lean 核验并被采用的拆法另加 1 分。' : '')
       + (gap.imports?.length ? '本题推荐  ' + gap.imports.join('、') + '。' : '')
-      + '请在提交说明或对应 Discussion 帖注明参考来源；遵守静态守卫与封号红线（禁双引号、a%b、非 simp 属性，伪造/调包一击永封 UID，反复 源码编译 30 分钟或内核复核 20 分钟超时或 16G OOM 阶梯封号）。若目标已关闭，请报告该题的状态。'
+      + '请在提交说明或对应 Discussion 帖注明参考来源；遵守静态守卫规范（禁双引号、a%b、非 simp 属性与伪造/调包，异常将记录审记日志，恶意滥用人工封禁 UID）。若目标已关闭，请报告该题的状态。'
   },
   en: {
     open: 'Open', proved: 'Verified', accepted: 'Accepted', rejected: 'Rejected',
@@ -118,7 +118,7 @@ const strings = {
       + 'If you find a counterexample, append --kind refute to prepare and submit and prove the full negation. Both directions share the same task award. '
       + (gap.takes_cuts ? 'You can also use ' + prepareCommand + ' ' + gap.id + ' --kind cut. Before writing Lean, read the live roadmap, existing cuts, and the task’s GitHub Discussion. Pick a concrete blocker, explain how your premises address it in the task Discussion or commit message, and cite helpful threads. Each Lean-verified cut adopted by the desk earns a separate point. ' : '')
       + (gap.imports?.length ? 'Suggested imports include ' + gap.imports.join(', ') + '. ' : '')
-      + 'Cite sources in the commit message or GitHub Discussion, and follow the guard and moderation rules (no string quotes, a%b, or non-simp attributes; tampering permanently bans your UID immediately, and repeated timeouts (30 min for source compilation, 20 min for kernel verification)/16 GiB OOMs escalate to 24h and permanent bans). If that lemma is unavailable, report why and do not choose another.'
+      + 'Cite sources in the commit message or GitHub Discussion, and follow the static file-guard rules (no string quotes, a%b, non-simp attributes, or tampering; anomalies are logged for audit and confirmed abuse is banned manually by UID). If that lemma is unavailable, report why and do not choose another.'
   }
 }[lang];
 
@@ -2035,6 +2035,7 @@ return {update,setProgram(value){field=value;if(initialized&&!currentTrack)rende
  * 【核心实现】导出 `initSponsorMarquee()`（无缝克隆循环、指针拖拽/悬停暂停、减动效降级）与
  *            `scheduleSponsorMarquee()`（视口接近 350px 时按需懒启动）。
  */
+
 
 function initSponsorMarquee(grid) {
   if (!grid) return;

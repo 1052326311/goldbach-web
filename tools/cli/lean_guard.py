@@ -21,7 +21,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .http_auth import NoRedirect
+from .config import SITE
+from .http_auth import NoRedirect, staging_auth_header
 
 
 _GUARD_BOUND_L = r"(?<![A-Za-z0-9_])"
@@ -241,16 +242,20 @@ def upload_private_bundle(upload_url, upload_ticket, bundle_gz_path):
         raise SystemExit(
             f"Compressed submission bundle ({total_size / (1024 * 1024):.1f} MiB) exceeds the 128 MiB upload limit."
         )
+    headers = {
+        "Content-Type": "application/gzip",
+        "Content-Length": str(total_size),
+        "X-Goldbach-Upload-Ticket": upload_ticket,
+    }
+    staging_auth = staging_auth_header()
+    if staging_auth and isinstance(upload_url, str) and upload_url.startswith(SITE + "/"):
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
     with bundle_gz_path.open("rb") as body_stream:
         request = urllib.request.Request(
             upload_url,
             data=body_stream,
             method="PUT",
-            headers={
-                "Content-Type": "application/gzip",
-                "Content-Length": str(total_size),
-                "X-Goldbach-Upload-Ticket": upload_ticket,
-            },
+            headers=headers,
         )
         try:
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=300) as response:

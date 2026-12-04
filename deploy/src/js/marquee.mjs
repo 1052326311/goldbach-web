@@ -5,6 +5,8 @@
  *            `scheduleSponsorMarquee()`（视口接近 350px 时按需懒启动）。
  */
 
+import { lang } from './config.mjs';
+
 export function initSponsorMarquee(grid) {
   if (!grid) return;
   const originals = Array.from(grid.children).filter(node => node.tagName === 'FIGURE');

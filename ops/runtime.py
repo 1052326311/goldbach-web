@@ -58,43 +58,48 @@ def request_handler():
         snapshot=(POOL/"current").resolve(strict=True)
         if generation==snapshot: return handler
         old_app = current_app
+        verified_imports_path=snapshot/"verified-imports.json"
+        verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
+        verified_imports_map=json.loads(verified_imports_raw) if verified_imports_raw else {}
+        verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
         spec=importlib.util.spec_from_file_location("goldbach_site",WEB/"server.py")
         app=importlib.util.module_from_spec(spec)
         app.DATA_SNAPSHOT=snapshot
-        spec.loader.exec_module(app)
-        verified_imports_path=snapshot/"verified-imports.json"
-        verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
-        verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
-        proof_base_rev_path=snapshot/"proof-base-revision"
-        if proof_base_rev_path.exists():
-            proof_base_rev=proof_base_rev_path.read_text(encoding="ascii").strip()
-        elif verified_imports_raw is not None:
-            proof_base_rev=hashlib.sha256(verified_imports_raw).hexdigest()[:16]
-        else:
-            proof_base_rev=None
-        catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
-        verified_imports_map=json.loads(verified_imports_raw) if verified_imports_raw else {}
-        graph_db_path=snapshot/"fact-graph.sqlite"
-        if not graph_db_path.is_file() and os.getenv("STATE_DIRECTORY"):
-            cache_dir=Path(os.environ["STATE_DIRECTORY"])/"graph-cache"
-            try:
-                cache_dir.mkdir(parents=True,exist_ok=True)
-                cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}.sqlite"
-                if not cached_graph.is_file():
-                    gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
-                    problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
-                    tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
-                    build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
-                    os.replace(tmp_graph,cached_graph)
-                graph_db_path=cached_graph
-            except (OSError,ValueError):
-                pass
-        registry_bytes=json.dumps(build_registry_payload(
-            origin=os.environ["PUBLIC_ORIGIN"],
-            cli_path=WEB.parent/"tools/goldbach.py",
-            snapshot_dir=snapshot,
-            verified_imports=verified_imports_map,
-        )).encode("utf-8")
+        try:
+            spec.loader.exec_module(app)
+            proof_base_rev_path=snapshot/"proof-base-revision"
+            if proof_base_rev_path.exists():
+                proof_base_rev=proof_base_rev_path.read_text(encoding="ascii").strip()
+            elif verified_imports_raw is not None:
+                proof_base_rev=hashlib.sha256(verified_imports_raw).hexdigest()[:16]
+            else:
+                proof_base_rev=None
+            catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
+            graph_db_path=snapshot/"fact-graph.sqlite"
+            if not graph_db_path.is_file() and os.getenv("STATE_DIRECTORY"):
+                cache_dir=Path(os.environ["STATE_DIRECTORY"])/"graph-cache"
+                try:
+                    cache_dir.mkdir(parents=True,exist_ok=True)
+                    cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}.sqlite"
+                    if not cached_graph.is_file():
+                        gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
+                        problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
+                        tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
+                        build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
+                        os.replace(tmp_graph,cached_graph)
+                    graph_db_path=cached_graph
+                except (OSError,ValueError):
+                    pass
+            registry_bytes=json.dumps(build_registry_payload(
+                origin=os.environ["PUBLIC_ORIGIN"],
+                cli_path=WEB.parent/"tools/goldbach.py",
+                snapshot_dir=snapshot,
+                verified_imports=verified_imports_map,
+            )).encode("utf-8")
+        except Exception:
+            if hasattr(app, "stop_background_threads"):
+                app.stop_background_threads()
+            raise
 
         def live_graph_overlay(task_id, desk_slug):
             desk_obj=app.DESKS.get(desk_slug)
@@ -129,6 +134,9 @@ def request_handler():
                             ip_hash = hash_client_ip(app.IP_KEY, self.client_ip())
                         except Exception:
                             pass
+                        resp_bytes = getattr(self, "_resp_bytes", None)
+                        if resp_bytes is None and (isinstance(size, int) or (isinstance(size, str) and size.isdigit())):
+                            resp_bytes = int(size)
                         record = {
                             "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                             "request_id": getattr(self, "_req_id", ""),
@@ -139,7 +147,7 @@ def request_handler():
                             "ip_hash": ip_hash,
                             "status": status_code,
                             "latency_ms": latency_ms,
-                            "bytes": int(size) if isinstance(size, int) or (isinstance(size, str) and size.isdigit()) else None,
+                            "bytes": resp_bytes,
                             "env": os.environ["WEB_ENV"],
                             "site_revision": os.environ["SITE_SHA"],
                         }
@@ -186,6 +194,7 @@ def request_handler():
                             body=re.sub(rb"<body(?:\s[^>]*)?>",lambda m:m.group()+banner,body,count=1,flags=re.I)
                         body=body.replace(b"</body>",footer+b"</body>") if b"</body>" in body else body+footer
                     if encoding=="gzip": body=gzip.compress(body,mtime=0)
+                self._resp_bytes = 0 if (self.command == "HEAD" or status == 304) else len(body)
                 return super().reply(status,body,content_type,*args,**kwargs)
 
             def do_GET(self):
@@ -232,7 +241,15 @@ def request_handler():
                     if payload is None:
                         return self.reply(404,b'{"error":"task_not_found"}')
                     return self.reply(200,json.dumps(payload).encode())
-                if url.path=="/downloads/goldbach-cli/goldbach.py": return self.reply(200,(WEB.parent/"tools/goldbach.py").read_bytes(),"text/plain")
+                if url.path=="/downloads/goldbach-cli/goldbach.py":
+                    cli_bytes = (WEB.parent/"tools/goldbach.py").read_bytes()
+                    origin = os.environ["PUBLIC_ORIGIN"].rstrip("/")
+                    cli_bytes = cli_bytes.replace(
+                        b'SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach")',
+                        f'SITE = os.environ.get("GOLDBACH_SITE", {origin!r})'.encode("utf-8"),
+                        1,
+                    )
+                    return self.reply(200, cli_bytes, "text/plain")
                 if url.path=="/versions": return self.reply(200,(WEB/"versions.html").read_bytes(),"text/html")
                 if url.path=="/verified-imports.json":
                     raw=verified_imports_raw if verified_imports_raw is not None else (snapshot/"verified-imports.json").read_bytes()

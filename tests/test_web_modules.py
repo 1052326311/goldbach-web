@@ -295,6 +295,26 @@ class WebModulesTests(unittest.TestCase):
             offline_payload = json.loads(res.stdout)
             self.assertIn("minimax-m4", {m["id"] for m in offline_payload["models"]})
             self.assertEqual([p["name"] for p in offline_payload["providers"]], ["MiniMax"])
+            # Verify tail page (>100 models) and org alias lookup (--provider zai) match repo catalog.
+            tail_res = subprocess.run(
+                [_sys.executable, "-I", str(standalone), "models", "--offline", "--offset", "100", "--json"],
+                cwd=folder,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            tail_payload = json.loads(tail_res.stdout)
+            self.assertGreater(tail_payload["models_total"], 100)
+            self.assertGreater(len(tail_payload["models"]), 0)
+            alias_res = subprocess.run(
+                [_sys.executable, "-I", str(standalone), "models", "--offline", "--provider", "zai", "--json"],
+                cwd=folder,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            alias_payload = json.loads(alias_res.stdout)
+            self.assertGreater(len(alias_payload["models"]), 0)
 
     def test_css_layers_single_light_root_and_tokens(self):
         import re

@@ -63,7 +63,7 @@ class TelemetryAndLoggingV2Tests(unittest.TestCase):
             self.assertEqual(totals["copy-lemma-prompt"], 1)
             self.assertEqual(totals["js-error"], 0)
 
-            daily = storage.read_daily_telemetry(pv_db, clicks_db, days=7)
+            daily = storage.read_daily_telemetry(pv_db, clicks_db, days=7, now=day2)
             self.assertEqual(len(daily), 2)
             self.assertEqual(daily[0]["day"], storage.utc_day(day2))
             self.assertEqual(daily[0]["page_views"], 1)
@@ -73,6 +73,12 @@ class TelemetryAndLoggingV2Tests(unittest.TestCase):
             self.assertEqual(daily[1]["page_views"], 3)
             self.assertEqual(daily[1]["unique_ips"], 2)
             self.assertEqual(daily[1]["clicks"], {"copy-home-prompt": 2})
+
+            # Sparse data older than the calendar window is excluded by days=7.
+            old_day = day2 - 80 * 86400
+            storage.record_page_view(pv_db, ip_key, ip1, now=old_day)
+            recent = storage.read_daily_telemetry(pv_db, clicks_db, days=7, now=day2)
+            self.assertNotIn(storage.utc_day(old_day), [row["day"] for row in recent])
 
     def test_presence_counts_task_display_heartbeat_agents(self):
         with tempfile.TemporaryDirectory() as folder:

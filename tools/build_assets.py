@@ -170,12 +170,21 @@ def bundle_css_layers(src_dir: Path, layer_names: tuple[str, ...]) -> bytes:
 
 
 def _build_embedded_model_catalog() -> str:
-    """Build a deterministic JSON snapshot of the canonical model catalog for standalone CLI offline use."""
+    """Build a deterministic JSON snapshot of the full canonical model catalog for standalone CLI offline use."""
     models_path = ROOT / "deploy/web/desk/models.py"
     spec = importlib.util.spec_from_file_location("_goldbach_models_snapshot", models_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    payload = mod.model_catalog_payload((), offset=0, limit=10000)
+    first = mod.model_catalog_payload((), offset=0, limit=100)
+    all_models = list(first["models"])
+    offset = len(all_models)
+    while offset < first["models_total"]:
+        page = mod.model_catalog_payload((), offset=offset, limit=100)
+        if not page["models"]:
+            break
+        all_models.extend(page["models"])
+        offset += len(page["models"])
+    payload = {**first, "models": all_models, "models_total": len(all_models), "has_more": False}
     compact = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return f"_EMBEDDED_MODEL_CATALOG = json.loads({compact!r})"
 

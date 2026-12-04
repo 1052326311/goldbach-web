@@ -171,26 +171,29 @@ def read_link_clicks(link_clicks_db, track_keys=TRACK_KEYS):
     return clicks
 
 
-def read_daily_telemetry(page_views_db, link_clicks_db, days=7, track_keys=TRACK_KEYS):
+def read_daily_telemetry(page_views_db, link_clicks_db, days=7, track_keys=TRACK_KEYS, now=None):
     limit = max(1, min(int(days), 90))
+    now_ts = datetime.now(timezone.utc).timestamp() if now is None else float(now)
+    cutoff_day = utc_day(now_ts - (limit - 1) * 86400)
     daily_pv = {}
     daily_uv = {}
     with closing(sqlite3.connect(page_views_db, timeout=10)) as conn:
         for day, total in conn.execute(
-            "SELECT day, total FROM page_views_daily ORDER BY day DESC LIMIT ?", (limit,)
+            "SELECT day, total FROM page_views_daily WHERE day >= ? ORDER BY day DESC LIMIT ?",
+            (cutoff_day, limit),
         ):
             daily_pv[day] = total
         for day, total in conn.execute(
-            "SELECT day, COUNT(*) FROM visitor_ips_daily GROUP BY day ORDER BY day DESC LIMIT ?", (limit,)
+            "SELECT day, COUNT(*) FROM visitor_ips_daily WHERE day >= ? GROUP BY day ORDER BY day DESC LIMIT ?",
+            (cutoff_day, limit),
         ):
             daily_uv[day] = total
     daily_clicks = {}
     allowed = set(track_keys)
     with closing(sqlite3.connect(link_clicks_db, timeout=10)) as conn:
         for day, key, total in conn.execute(
-            "SELECT day, key, total FROM link_clicks_daily WHERE day IN "
-            "(SELECT DISTINCT day FROM link_clicks_daily ORDER BY day DESC LIMIT ?) ORDER BY day DESC, key",
-            (limit,),
+            "SELECT day, key, total FROM link_clicks_daily WHERE day >= ? ORDER BY day DESC, key",
+            (cutoff_day,),
         ):
             if key in allowed:
                 daily_clicks.setdefault(day, {})[key] = total

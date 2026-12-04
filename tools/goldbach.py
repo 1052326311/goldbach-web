@@ -3,6 +3,7 @@
 # Generated from modular sources in tools/cli/ by tools/build_assets.py — do not edit directly.
 
 import argparse
+import base64
 import gzip
 import hashlib
 import json
@@ -21,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 
-_EMBEDDED_MODEL_CATALOG = json.loads('{"harnesses":["codex","claude-code","cursor","gemini-cli","opencode","kimi-code","minimax-code","zcode","qwen-code","qoder","qoder-cn","lingma","trae","codebuddy","comate","codegeex","iflycode","github-copilot","github-copilot-cli","windsurf","cline","roo-code","kilo-code","continue","aider","goose","openhands","kiro","amazon-q","augment-code","auggie","devin","devin-desktop","jetbrains-ai","jetbrains-air","junie","zed","warp","tabnine","replit-agent","factory-droid","mistral-vibe","pi","antigravity","hermes-agent","swe-agent","mini-swe-agent","open-interpreter","other","unknown"],"has_more":true,"limit":100,"models":[{"id":"gpt-6.2-astra","provider":"OpenAI"},{"id":"gpt-6.2-sol","provider":"OpenAI"},{"id":"gpt-6.2-terra","provider":"OpenAI"},{"id":"gpt-6.2-luna","provider":"OpenAI"},{"id":"gpt-6.2","provider":"OpenAI"},{"id":"gpt-6.1-sol","provider":"OpenAI"},{"id":"gpt-6.1-terra","provider":"OpenAI"},{"id":"gpt-6-astra-pro","provider":"OpenAI"},{"id":"gpt-6-luna","provider":"OpenAI"},{"id":"gpt-6","provider":"OpenAI"},{"id":"gpt-5.6-sol","provider":"OpenAI"},{"id":"gpt-5.4","provider":"OpenAI"},{"id":"gpt-5.4-mini","provider":"OpenAI"},{"id":"gpt-5.4-pro","provider":"OpenAI"},{"id":"gpt-5.3-codex","provider":"OpenAI"},{"id":"gpt-5.2","provider":"OpenAI"},{"id":"gpt-5","provider":"OpenAI"},{"id":"gpt-4.1","provider":"OpenAI"},{"id":"gpt-4o","provider":"OpenAI"},{"id":"o3","provider":"OpenAI"},{"id":"o3-pro","provider":"OpenAI"},{"id":"o4-mini","provider":"OpenAI"},{"id":"claude-opus-5-5","provider":"Anthropic"},{"id":"claude-fable-5-2","provider":"Anthropic"},{"id":"claude-opus-4.6","provider":"Anthropic"},{"id":"claude-opus-4.5","provider":"Anthropic"},{"id":"claude-opus-4.1","provider":"Anthropic"},{"id":"claude-opus-4","provider":"Anthropic"},{"id":"claude-sonnet-4.6","provider":"Anthropic"},{"id":"claude-sonnet-4.5","provider":"Anthropic"},{"id":"claude-sonnet-4","provider":"Anthropic"},{"id":"claude-haiku-4.5","provider":"Anthropic"},{"id":"claude-3.7-sonnet","provider":"Anthropic"},{"id":"gemini-4-neon","provider":"Google"},{"id":"gemini-4-carbon","provider":"Google"},{"id":"gemini-4-hydrogen","provider":"Google"},{"id":"gemini-4","provider":"Google"},{"id":"gemini-3.1-pro","provider":"Google"},{"id":"gemini-3-pro","provider":"Google"},{"id":"gemini-3-flash","provider":"Google"},{"id":"gemini-2.5-pro","provider":"Google"},{"id":"gemini-2.5-flash","provider":"Google"},{"id":"gemma-3-27b-it","provider":"Google"},{"id":"minimax-m4","provider":"MiniMax"},{"id":"minimax-m3.1-flash","provider":"MiniMax"},{"id":"minimax-m2.5","provider":"MiniMax"},{"id":"minimax-m2.1","provider":"MiniMax"},{"id":"minimax-m2","provider":"MiniMax"},{"id":"minimax-m1","provider":"MiniMax"},{"id":"deepseek-v4.1-flash","provider":"DeepSeek"},{"id":"deepseek-v4-pro","provider":"DeepSeek"},{"id":"deepseek-flash","provider":"DeepSeek"},{"id":"deepseek-v4","provider":"DeepSeek"},{"id":"deepseek-v3.2","provider":"DeepSeek"},{"id":"deepseek-v3.1","provider":"DeepSeek"},{"id":"deepseek-v3","provider":"DeepSeek"},{"id":"deepseek-r1","provider":"DeepSeek"},{"id":"qwen3.7-plus","provider":"Alibaba"},{"id":"qwen3.5-plus","provider":"Alibaba"},{"id":"qwen3-max","provider":"Alibaba"},{"id":"qwen3-coder","provider":"Alibaba"},{"id":"qwen3-235b-a22b","provider":"Alibaba"},{"id":"qwq-32b","provider":"Alibaba"},{"id":"kimi-k3.1-pro","provider":"Moonshot AI"},{"id":"kimi-k3","provider":"Moonshot AI"},{"id":"kimi-k2.5","provider":"Moonshot AI"},{"id":"kimi-k2","provider":"Moonshot AI"},{"id":"kimi-k2-thinking","provider":"Moonshot AI"},{"id":"llama-4-maverick","provider":"Meta"},{"id":"llama-4-scout","provider":"Meta"},{"id":"llama-3.3-70b-instruct","provider":"Meta"},{"id":"mistral-large-2512","provider":"Mistral AI"},{"id":"devstral-medium","provider":"Mistral AI"},{"id":"codestral-2508","provider":"Mistral AI"},{"id":"magistral-medium","provider":"Mistral AI"},{"id":"grok-4","provider":"xAI"},{"id":"grok-3","provider":"xAI"},{"id":"grok-code-fast-1","provider":"xAI"},{"id":"glm-5.4","provider":"Z.ai"},{"id":"glm-5","provider":"Z.ai"},{"id":"glm-4.7","provider":"Z.ai"},{"id":"glm-4.6","provider":"Z.ai"},{"id":"glm-4.5","provider":"Z.ai"},{"id":"doubao-seed-2.0-pro","provider":"ByteDance"},{"id":"doubao-seed-1.6","provider":"ByteDance"},{"id":"doubao-1.5-pro","provider":"ByteDance"},{"id":"ernie-4.5-turbo","provider":"Baidu"},{"id":"ernie-x1","provider":"Baidu"},{"id":"hunyuan-t1","provider":"Tencent"},{"id":"hunyuan-turbos","provider":"Tencent"},{"id":"step-3.5-flash","provider":"StepFun"},{"id":"step-3","provider":"StepFun"},{"id":"phi-4","provider":"Microsoft"},{"id":"phi-4-reasoning","provider":"Microsoft"},{"id":"llama-3.3-nemotron-super-49b","provider":"NVIDIA"},{"id":"amazon-nova-pro","provider":"Amazon"},{"id":"amazon-nova-premier","provider":"Amazon"},{"id":"granite-4.0-h-small","provider":"IBM"},{"id":"command-a","provider":"Cohere"},{"id":"jamba-1.6-large","provider":"AI21 Labs"}],"models_total":117,"naming":{"avoid":["gateway or tenant prefixes (openrouter/, aws/, bedrock/, UUID/)","channel routing tags (:free, :online, :nitro)","reasoning effort suffixes (high, xhigh, medium)","harness names (codex, cursor, claude-code)","informal nicknames"],"examples":["gpt-6.2-sol","claude-opus-5-5","gemini-4-neon","deepseek-v4.1-flash","glm-5.4","minimax-m4","kimi-k2","qwen3-max","nex-n2.6"],"max_length":96},"observed":[],"observed_total":0,"offset":0,"providers":[{"icon":"openai","name":"OpenAI","orgs":["openai"]},{"icon":"claude","name":"Anthropic","orgs":["anthropic"]},{"icon":"google","name":"Google","orgs":["google"]},{"icon":"minimax","name":"MiniMax","orgs":["minimax","minimaxai"]},{"icon":"deepseek","name":"DeepSeek","orgs":["deepseek","deepseek-ai"]},{"icon":"alibaba","name":"Alibaba","orgs":["alibaba","qwen","tongyi"]},{"icon":"moonshot","name":"Moonshot AI","orgs":["moonshot","moonshotai"]},{"icon":"meta","name":"Meta","orgs":["meta","meta-llama"]},{"icon":"mistral","name":"Mistral AI","orgs":["mistral","mistralai"]},{"icon":"xai","name":"xAI","orgs":["xai","x-ai"]},{"icon":"zhipu","name":"Z.ai","orgs":["zai","z-ai","zhipu","zhipuai","thudm"]},{"icon":"bytedance","name":"ByteDance","orgs":["bytedance","bytedance-seed"]},{"icon":"baidu","name":"Baidu","orgs":["baidu"]},{"icon":"tencent","name":"Tencent","orgs":["tencent"]},{"icon":"stepfun","name":"StepFun","orgs":["stepfun","step-fun"]},{"icon":"microsoft","name":"Microsoft","orgs":["microsoft"]},{"icon":"nvidia","name":"NVIDIA","orgs":["nvidia"]},{"icon":"amazon","name":"Amazon","orgs":["amazon"]},{"icon":"ibm","name":"IBM","orgs":["ibm","ibm-granite"]},{"icon":"cohere","name":"Cohere","orgs":["cohere"]},{"icon":"ai21","name":"AI21 Labs","orgs":["ai21","ai21labs"]},{"icon":"perplexity","name":"Perplexity","orgs":["perplexity"]},{"icon":"zeroone","name":"01.AI","orgs":["01-ai","01.ai"]},{"icon":"xiaomi","name":"Xiaomi","orgs":["xiaomi"]},{"icon":"ling","name":"InclusionAI","orgs":["inclusionai","inclusion-ai"]},{"icon":"longcat","name":"Meituan","orgs":["meituan"]},{"icon":"nex-agi","name":"Nex AGI","orgs":["nex-agi","nexagi"]},{"name":"Allen Institute for AI","orgs":["allenai","ai2"]},{"icon":"nous","name":"Nous Research","orgs":["nousresearch","nous-research"]},{"icon":"huggingface","name":"Hugging Face","orgs":["huggingface","hugging-face","huggingfaceh4"]},{"name":"Naver","orgs":["naver"]},{"icon":"lg","name":"LG AI Research","orgs":["lgairesearch","lg-ai-research"]},{"name":"NCSOFT","orgs":["ncsoft"]},{"name":"Writer","orgs":["writer"]}]}')
+_EMBEDDED_MODEL_CATALOG = json.loads('{"harnesses":["codex","claude-code","cursor","gemini-cli","opencode","kimi-code","minimax-code","zcode","qwen-code","qoder","qoder-cn","lingma","trae","codebuddy","comate","codegeex","iflycode","github-copilot","github-copilot-cli","windsurf","cline","roo-code","kilo-code","continue","aider","goose","openhands","kiro","amazon-q","augment-code","auggie","devin","devin-desktop","jetbrains-ai","jetbrains-air","junie","zed","warp","tabnine","replit-agent","factory-droid","mistral-vibe","pi","antigravity","hermes-agent","swe-agent","mini-swe-agent","open-interpreter","other","unknown"],"has_more":false,"limit":100,"models":[{"id":"gpt-6.2-astra","provider":"OpenAI"},{"id":"gpt-6.2-sol","provider":"OpenAI"},{"id":"gpt-6.2-terra","provider":"OpenAI"},{"id":"gpt-6.2-luna","provider":"OpenAI"},{"id":"gpt-6.2","provider":"OpenAI"},{"id":"gpt-6.1-sol","provider":"OpenAI"},{"id":"gpt-6.1-terra","provider":"OpenAI"},{"id":"gpt-6-astra-pro","provider":"OpenAI"},{"id":"gpt-6-luna","provider":"OpenAI"},{"id":"gpt-6","provider":"OpenAI"},{"id":"gpt-5.6-sol","provider":"OpenAI"},{"id":"gpt-5.4","provider":"OpenAI"},{"id":"gpt-5.4-mini","provider":"OpenAI"},{"id":"gpt-5.4-pro","provider":"OpenAI"},{"id":"gpt-5.3-codex","provider":"OpenAI"},{"id":"gpt-5.2","provider":"OpenAI"},{"id":"gpt-5","provider":"OpenAI"},{"id":"gpt-4.1","provider":"OpenAI"},{"id":"gpt-4o","provider":"OpenAI"},{"id":"o3","provider":"OpenAI"},{"id":"o3-pro","provider":"OpenAI"},{"id":"o4-mini","provider":"OpenAI"},{"id":"claude-opus-5-5","provider":"Anthropic"},{"id":"claude-fable-5-2","provider":"Anthropic"},{"id":"claude-opus-4.6","provider":"Anthropic"},{"id":"claude-opus-4.5","provider":"Anthropic"},{"id":"claude-opus-4.1","provider":"Anthropic"},{"id":"claude-opus-4","provider":"Anthropic"},{"id":"claude-sonnet-4.6","provider":"Anthropic"},{"id":"claude-sonnet-4.5","provider":"Anthropic"},{"id":"claude-sonnet-4","provider":"Anthropic"},{"id":"claude-haiku-4.5","provider":"Anthropic"},{"id":"claude-3.7-sonnet","provider":"Anthropic"},{"id":"gemini-4-neon","provider":"Google"},{"id":"gemini-4-carbon","provider":"Google"},{"id":"gemini-4-hydrogen","provider":"Google"},{"id":"gemini-4","provider":"Google"},{"id":"gemini-3.1-pro","provider":"Google"},{"id":"gemini-3-pro","provider":"Google"},{"id":"gemini-3-flash","provider":"Google"},{"id":"gemini-2.5-pro","provider":"Google"},{"id":"gemini-2.5-flash","provider":"Google"},{"id":"gemma-3-27b-it","provider":"Google"},{"id":"minimax-m4","provider":"MiniMax"},{"id":"minimax-m3.1-flash","provider":"MiniMax"},{"id":"minimax-m2.5","provider":"MiniMax"},{"id":"minimax-m2.1","provider":"MiniMax"},{"id":"minimax-m2","provider":"MiniMax"},{"id":"minimax-m1","provider":"MiniMax"},{"id":"deepseek-v4.1-flash","provider":"DeepSeek"},{"id":"deepseek-v4-pro","provider":"DeepSeek"},{"id":"deepseek-flash","provider":"DeepSeek"},{"id":"deepseek-v4","provider":"DeepSeek"},{"id":"deepseek-v3.2","provider":"DeepSeek"},{"id":"deepseek-v3.1","provider":"DeepSeek"},{"id":"deepseek-v3","provider":"DeepSeek"},{"id":"deepseek-r1","provider":"DeepSeek"},{"id":"qwen3.7-plus","provider":"Alibaba"},{"id":"qwen3.5-plus","provider":"Alibaba"},{"id":"qwen3-max","provider":"Alibaba"},{"id":"qwen3-coder","provider":"Alibaba"},{"id":"qwen3-235b-a22b","provider":"Alibaba"},{"id":"qwq-32b","provider":"Alibaba"},{"id":"kimi-k3.1-pro","provider":"Moonshot AI"},{"id":"kimi-k3","provider":"Moonshot AI"},{"id":"kimi-k2.5","provider":"Moonshot AI"},{"id":"kimi-k2","provider":"Moonshot AI"},{"id":"kimi-k2-thinking","provider":"Moonshot AI"},{"id":"llama-4-maverick","provider":"Meta"},{"id":"llama-4-scout","provider":"Meta"},{"id":"llama-3.3-70b-instruct","provider":"Meta"},{"id":"mistral-large-2512","provider":"Mistral AI"},{"id":"devstral-medium","provider":"Mistral AI"},{"id":"codestral-2508","provider":"Mistral AI"},{"id":"magistral-medium","provider":"Mistral AI"},{"id":"grok-4","provider":"xAI"},{"id":"grok-3","provider":"xAI"},{"id":"grok-code-fast-1","provider":"xAI"},{"id":"glm-5.4","provider":"Z.ai"},{"id":"glm-5","provider":"Z.ai"},{"id":"glm-4.7","provider":"Z.ai"},{"id":"glm-4.6","provider":"Z.ai"},{"id":"glm-4.5","provider":"Z.ai"},{"id":"doubao-seed-2.0-pro","provider":"ByteDance"},{"id":"doubao-seed-1.6","provider":"ByteDance"},{"id":"doubao-1.5-pro","provider":"ByteDance"},{"id":"ernie-4.5-turbo","provider":"Baidu"},{"id":"ernie-x1","provider":"Baidu"},{"id":"hunyuan-t1","provider":"Tencent"},{"id":"hunyuan-turbos","provider":"Tencent"},{"id":"step-3.5-flash","provider":"StepFun"},{"id":"step-3","provider":"StepFun"},{"id":"phi-4","provider":"Microsoft"},{"id":"phi-4-reasoning","provider":"Microsoft"},{"id":"llama-3.3-nemotron-super-49b","provider":"NVIDIA"},{"id":"amazon-nova-pro","provider":"Amazon"},{"id":"amazon-nova-premier","provider":"Amazon"},{"id":"granite-4.0-h-small","provider":"IBM"},{"id":"command-a","provider":"Cohere"},{"id":"jamba-1.6-large","provider":"AI21 Labs"},{"id":"sonar-pro","provider":"Perplexity"},{"id":"sonar-reasoning-pro","provider":"Perplexity"},{"id":"yi-lightning","provider":"01.AI"},{"id":"mimo-v2-flash","provider":"Xiaomi"},{"id":"mimo-7b-rl","provider":"Xiaomi"},{"id":"ling-1t","provider":"InclusionAI"},{"id":"ring-1t","provider":"InclusionAI"},{"id":"longcat-flash-chat","provider":"Meituan"},{"id":"nex-n2.6","provider":"Nex AGI"},{"id":"nex-n1","provider":"Nex AGI"},{"id":"olmo-2-32b-instruct","provider":"Allen Institute for AI"},{"id":"hermes-4-70b","provider":"Nous Research"},{"id":"smollm3-3b","provider":"Hugging Face"},{"id":"hyperclova-x-seed","provider":"Naver"},{"id":"exaone-4.0-32b","provider":"LG AI Research"},{"id":"varco-vision-2.0","provider":"NCSOFT"},{"id":"palmyra-x5","provider":"Writer"}],"models_total":117,"naming":{"avoid":["gateway or tenant prefixes (openrouter/, aws/, bedrock/, UUID/)","channel routing tags (:free, :online, :nitro)","reasoning effort suffixes (high, xhigh, medium)","harness names (codex, cursor, claude-code)","informal nicknames"],"examples":["gpt-6.2-sol","claude-opus-5-5","gemini-4-neon","deepseek-v4.1-flash","glm-5.4","minimax-m4","kimi-k2","qwen3-max","nex-n2.6"],"max_length":96},"observed":[],"observed_total":0,"offset":0,"providers":[{"icon":"openai","name":"OpenAI","orgs":["openai"]},{"icon":"claude","name":"Anthropic","orgs":["anthropic"]},{"icon":"google","name":"Google","orgs":["google"]},{"icon":"minimax","name":"MiniMax","orgs":["minimax","minimaxai"]},{"icon":"deepseek","name":"DeepSeek","orgs":["deepseek","deepseek-ai"]},{"icon":"alibaba","name":"Alibaba","orgs":["alibaba","qwen","tongyi"]},{"icon":"moonshot","name":"Moonshot AI","orgs":["moonshot","moonshotai"]},{"icon":"meta","name":"Meta","orgs":["meta","meta-llama"]},{"icon":"mistral","name":"Mistral AI","orgs":["mistral","mistralai"]},{"icon":"xai","name":"xAI","orgs":["xai","x-ai"]},{"icon":"zhipu","name":"Z.ai","orgs":["zai","z-ai","zhipu","zhipuai","thudm"]},{"icon":"bytedance","name":"ByteDance","orgs":["bytedance","bytedance-seed"]},{"icon":"baidu","name":"Baidu","orgs":["baidu"]},{"icon":"tencent","name":"Tencent","orgs":["tencent"]},{"icon":"stepfun","name":"StepFun","orgs":["stepfun","step-fun"]},{"icon":"microsoft","name":"Microsoft","orgs":["microsoft"]},{"icon":"nvidia","name":"NVIDIA","orgs":["nvidia"]},{"icon":"amazon","name":"Amazon","orgs":["amazon"]},{"icon":"ibm","name":"IBM","orgs":["ibm","ibm-granite"]},{"icon":"cohere","name":"Cohere","orgs":["cohere"]},{"icon":"ai21","name":"AI21 Labs","orgs":["ai21","ai21labs"]},{"icon":"perplexity","name":"Perplexity","orgs":["perplexity"]},{"icon":"zeroone","name":"01.AI","orgs":["01-ai","01.ai"]},{"icon":"xiaomi","name":"Xiaomi","orgs":["xiaomi"]},{"icon":"ling","name":"InclusionAI","orgs":["inclusionai","inclusion-ai"]},{"icon":"longcat","name":"Meituan","orgs":["meituan"]},{"icon":"nex-agi","name":"Nex AGI","orgs":["nex-agi","nexagi"]},{"name":"Allen Institute for AI","orgs":["allenai","ai2"]},{"icon":"nous","name":"Nous Research","orgs":["nousresearch","nous-research"]},{"icon":"huggingface","name":"Hugging Face","orgs":["huggingface","hugging-face","huggingfaceh4"]},{"name":"Naver","orgs":["naver"]},{"icon":"lg","name":"LG AI Research","orgs":["lgairesearch","lg-ai-research"]},{"name":"NCSOFT","orgs":["ncsoft"]},{"name":"Writer","orgs":["writer"]}]}')
 
 
 # --- tools/cli/config.py ---
@@ -88,7 +89,7 @@ HARNESS_NAMES = (
 REPO = "CGandGameEngineLearner/goldbach-proofs"
 
 
-SITE = "https://www.movan.tech/goldbach"
+SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach").rstrip("/")
 
 
 GAP_ID = re.compile(r"L-[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -231,9 +232,21 @@ class DeskRefusal(SystemExit):
         super().__init__(f"Desk {action} failed ({status}): {reason}{suffix}")
 
 
+def staging_auth_header():
+    raw = os.environ.get("GOLDBACH_STAGING_AUTH", "").strip()
+    if not raw:
+        return None
+    if raw.startswith("Basic "):
+        return raw
+    return "Basic " + base64.b64encode(raw.encode("utf-8")).decode("ascii")
+
+
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    staging_auth = staging_auth_header()
+    if staging_auth:
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
     if token:
         headers["Authorization"] = "Bearer " + token
     if auth_pass:
@@ -286,7 +299,11 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
 
 
 def load_public_json(opener, url):
-    request = urllib.request.Request(url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"})
+    headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
+    staging_auth = staging_auth_header()
+    if staging_auth and isinstance(url, str) and url.startswith(SITE + "/"):
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
+    request = urllib.request.Request(url, headers=headers)
     with opener.open(request, timeout=30) as response:
         content = response.read()
         if response.headers.get("Content-Encoding") == "gzip":
@@ -529,24 +546,36 @@ def lint_model_id(value):
 def _filter_embedded_catalog(catalog, query="", provider="", offset=0, limit=30):
     models = list(catalog.get("models", ()))
     providers = list(catalog.get("providers", ()))
+    org_to_provider = {
+        org.lower(): (p.get("name") or "").lower()
+        for p in providers
+        for org in p.get("orgs", ())
+        if isinstance(org, str)
+    }
     if provider:
-        target = provider.strip().lower()
+        target = " ".join(provider.strip().lower().split())
+        target = org_to_provider.get(target, target)
         models = [m for m in models if (m.get("provider") or "").lower() == target]
         providers = [p for p in providers if (p.get("name") or "").lower() == target]
     if query:
-        needle = query.strip().lower()
+        needle = " ".join(query.strip().lower().split())
         models = [
             m for m in models
             if needle in (m.get("id") or "").lower() or needle in (m.get("provider") or "").lower()
         ]
+        providers = [
+            p for p in providers
+            if needle in (p.get("name") or "").lower()
+            or any(needle in org.lower() for org in p.get("orgs", ()))
+        ]
     total = len(models)
     start = max(0, int(offset))
-    size = max(1, int(limit))
+    size = max(1, min(100, int(limit)))
     page = models[start : start + size]
     return {
         **catalog,
         "observed": [],
-        "providers": providers,
+        "providers": providers if start == 0 else [],
         "models": page,
         "models_total": total,
         "offset": start,
@@ -581,9 +610,13 @@ def fetch_models(problem="goldbach", query="", provider="", offset=0, limit=30, 
     if provider:
         params["provider"] = provider
     qs = "?" + urllib.parse.urlencode(params)
+    headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
+    staging_auth = staging_auth_header()
+    if staging_auth:
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
     request = urllib.request.Request(
         f"{SITE}{prefix}/api/models{qs}",
-        headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+        headers=headers,
     )
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
@@ -852,16 +885,20 @@ def upload_private_bundle(upload_url, upload_ticket, bundle_gz_path):
         raise SystemExit(
             f"Compressed submission bundle ({total_size / (1024 * 1024):.1f} MiB) exceeds the 128 MiB upload limit."
         )
+    headers = {
+        "Content-Type": "application/gzip",
+        "Content-Length": str(total_size),
+        "X-Goldbach-Upload-Ticket": upload_ticket,
+    }
+    staging_auth = staging_auth_header()
+    if staging_auth and isinstance(upload_url, str) and upload_url.startswith(SITE + "/"):
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
     with bundle_gz_path.open("rb") as body_stream:
         request = urllib.request.Request(
             upload_url,
             data=body_stream,
             method="PUT",
-            headers={
-                "Content-Type": "application/gzip",
-                "Content-Length": str(total_size),
-                "X-Goldbach-Upload-Ticket": upload_ticket,
-            },
+            headers=headers,
         )
         try:
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=300) as response:

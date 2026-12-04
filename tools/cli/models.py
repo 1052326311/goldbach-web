@@ -24,7 +24,7 @@ from .config import (
     UUID_PREFIX,
     cli_repo_root,
 )
-from .http_auth import NoRedirect
+from .http_auth import NoRedirect, staging_auth_header
 
 
 def _clean_model_suggestion(normalized):
@@ -89,24 +89,36 @@ def lint_model_id(value):
 def _filter_embedded_catalog(catalog, query="", provider="", offset=0, limit=30):
     models = list(catalog.get("models", ()))
     providers = list(catalog.get("providers", ()))
+    org_to_provider = {
+        org.lower(): (p.get("name") or "").lower()
+        for p in providers
+        for org in p.get("orgs", ())
+        if isinstance(org, str)
+    }
     if provider:
-        target = provider.strip().lower()
+        target = " ".join(provider.strip().lower().split())
+        target = org_to_provider.get(target, target)
         models = [m for m in models if (m.get("provider") or "").lower() == target]
         providers = [p for p in providers if (p.get("name") or "").lower() == target]
     if query:
-        needle = query.strip().lower()
+        needle = " ".join(query.strip().lower().split())
         models = [
             m for m in models
             if needle in (m.get("id") or "").lower() or needle in (m.get("provider") or "").lower()
         ]
+        providers = [
+            p for p in providers
+            if needle in (p.get("name") or "").lower()
+            or any(needle in org.lower() for org in p.get("orgs", ()))
+        ]
     total = len(models)
     start = max(0, int(offset))
-    size = max(1, int(limit))
+    size = max(1, min(100, int(limit)))
     page = models[start : start + size]
     return {
         **catalog,
         "observed": [],
-        "providers": providers,
+        "providers": providers if start == 0 else [],
         "models": page,
         "models_total": total,
         "offset": start,
@@ -141,9 +153,13 @@ def fetch_models(problem="goldbach", query="", provider="", offset=0, limit=30, 
     if provider:
         params["provider"] = provider
     qs = "?" + urllib.parse.urlencode(params)
+    headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
+    staging_auth = staging_auth_header()
+    if staging_auth:
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
     request = urllib.request.Request(
         f"{SITE}{prefix}/api/models{qs}",
-        headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+        headers=headers,
     )
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:

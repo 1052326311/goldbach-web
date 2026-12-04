@@ -79,7 +79,7 @@ HARNESS_NAMES = (
 REPO = "CGandGameEngineLearner/goldbach-proofs"
 
 
-SITE = "https://www.movan.tech/goldbach"
+SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach").rstrip("/")
 
 
 GAP_ID = re.compile(r"L-[a-z0-9]+(?:-[a-z0-9]+)*")
