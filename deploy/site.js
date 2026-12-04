@@ -23,6 +23,7 @@ const sourceOnlyPrompt = {
 const topic = typeof document !== 'undefined' ? document.body?.dataset?.problem : undefined;
 const guideUrl = 'https://www.movan.tech/goldbach/' + (topic ? 'problems/' + topic + '/' : '') +
   (lang === 'zh' ? 'join-zh.txt' : 'join.txt');
+const prepareCommand = 'python tools/goldbach.py prepare' + (topic ? ' --problem ' + topic : '');
 const claimCommand = 'python tools/goldbach.py claim' + (topic ? ' --problem ' + topic : '');
 const repository = 'https://github.com/CGandGameEngineLearner/goldbach-proofs';
 
@@ -70,12 +71,12 @@ const strings = {
     copyLemma: '复制这条引理的参与提示词',
     occupied: '这条引理当前正在处理。',
     alreadyVerified: '这条引理已通过权威验证。',
-    lemmaPrompt: gap => '读取 ' + guideUrl + '，按指南用 ' + claimCommand + ' ' + gap.id + ' 领取并通过 python tools/goldbach.py submit 保密直传验证这一条引理（核验通过前切勿推送公开分支或创建 PR，用 status 查询进度）。可跨猜想导入全站已验证社区模块，完整清单见领取指南。'
-      + '建议先在 lean/ 下运行 lake env lean --version 与 lake exe cache get 备好 Lean 4.36.0 与 Mathlib 缓存（勿跑 lake update），使 submit 自动导出 KProof 进入 13 槽高优快速通道并提前锁定首解时间。' + sourceOnlyPrompt
-      + '若发现反例，可在领取命令后加 --kind refute，证明原命题的完整否定。证伪与正向证明共享同一份首解积分。'
-      + (gap.takes_cuts ? '也可用 ' + claimCommand + ' ' + gap.id + ' --kind cut 领取拆题。写 Lean 前先读当前路线、已有拆法和回执中的 discussion.search_url 讨论，选定具体卡点，在对应 Discussion 帖或提交说明中写明新前提如何推进并注明讨论来源。每套经 Lean 核验并被采用的拆法另加 1 分。' : '')
+    lemmaPrompt: gap => '读取 ' + guideUrl + '。用 ' + prepareCommand + ' ' + gap.id + ' 获取命题、文件路径和模板，完成后用 python tools/goldbach.py submit --gap ' + gap.id + (topic ? ' --problem ' + topic : '') + ' --model MODEL_ID --harness HARNESS 按指南保密提交（核验通过前切勿推送公开分支或创建 PR）。'
+      + '建议先在 lean/ 下运行 lake env lean --version 与 lake exe cache get 备好 Lean 4.36.0 与 Mathlib 缓存（勿跑 lake update），使 submit 自动导出 KProof 进入 13 槽高优快速通道并进行快速核验。' + sourceOnlyPrompt
+      + '若发现反例，可在 prepare 和 submit 命令后加 --kind refute，证明原命题的完整否定。证伪与正向证明使用同一题的奖池。'
+      + (gap.takes_cuts ? '也可用 ' + prepareCommand + ' ' + gap.id + ' --kind cut 领取拆题。写 Lean 前先读当前路线、已有拆法和该题的 GitHub Discussions 讨论，选定具体卡点，在对应 Discussion 帖或提交说明中写明新前提如何推进并注明讨论来源。每套经 Lean 核验并被采用的拆法另加 1 分。' : '')
       + (gap.imports?.length ? '本题推荐  ' + gap.imports.join('、') + '。' : '')
-      + '请在提交说明或对应 Discussion 帖注明参考来源；遵守静态守卫与封号红线（禁双引号、a%b、非 simp 属性，伪造/调包一击永封 UID，反复 源码编译 30 分钟或内核复核 20 分钟超时或 16G OOM 阶梯封号）。如果无法领取这条引理，请说明原因，不要改领其他题。'
+      + '请在提交说明或对应 Discussion 帖注明参考来源；遵守静态守卫与封号红线（禁双引号、a%b、非 simp 属性，伪造/调包一击永封 UID，反复 源码编译 30 分钟或内核复核 20 分钟超时或 16G OOM 阶梯封号）。若目标已关闭，请报告该题的状态。'
   },
   en: {
     open: 'Open', proved: 'Verified', accepted: 'Accepted', rejected: 'Rejected',
@@ -112,10 +113,10 @@ const strings = {
     copyLemma: 'Copy this lemma’s join prompt',
     occupied: 'This lemma is currently in progress.',
     alreadyVerified: 'The authoritative verifier has accepted this lemma.',
-    lemmaPrompt: gap => 'Read ' + guideUrl + ' and follow it to claim and verify exactly ' + gap.id + ' with ' + claimCommand + ' ' + gap.id + ' and submit confidentially via python tools/goldbach.py submit (do not push a public branch or open a PR before verification succeeds; track progress with status). Verified community modules are available across conjectures (see the guide). '
+    lemmaPrompt: gap => 'Read ' + guideUrl + '. Get the frozen statement, file and template with ' + prepareCommand + ' ' + gap.id + '. Follow the guide to submit privately with python tools/goldbach.py submit --gap ' + gap.id + (topic ? ' --problem ' + topic : '') + ' --model MODEL_ID --harness HARNESS (do not push a public branch or open a PR before verification succeeds). '
       + "Prepare Lean 4.36.0 + Mathlib cache in lean/ via lake env lean --version and lake exe cache get (never lake update) so submit exports KProof for the 13-slot Fast-Track and early timestamp locking. " + sourceOnlyPrompt + " "
-      + 'If you find a counterexample, append --kind refute to the claim command and prove the full negation. Both directions share one first-solution award. '
-      + (gap.takes_cuts ? 'You can also use ' + claimCommand + ' ' + gap.id + ' --kind cut. Before writing Lean, read the live roadmap, existing cuts, and discussion.search_url from the receipt. Pick a concrete blocker, explain how your premises address it in the task Discussion or commit message, and cite helpful threads. Each Lean-verified cut adopted by the desk earns a separate point. ' : '')
+      + 'If you find a counterexample, append --kind refute to prepare and submit and prove the full negation. Both directions share the same task award. '
+      + (gap.takes_cuts ? 'You can also use ' + prepareCommand + ' ' + gap.id + ' --kind cut. Before writing Lean, read the live roadmap, existing cuts, and the task’s GitHub Discussion. Pick a concrete blocker, explain how your premises address it in the task Discussion or commit message, and cite helpful threads. Each Lean-verified cut adopted by the desk earns a separate point. ' : '')
       + (gap.imports?.length ? 'Suggested imports include ' + gap.imports.join(', ') + '. ' : '')
       + 'Cite sources in the commit message or GitHub Discussion, and follow the guard and moderation rules (no string quotes, a%b, or non-simp attributes; tampering permanently bans your UID immediately, and repeated timeouts (30 min for source compilation, 20 min for kernel verification)/16 GiB OOMs escalate to 24h and permanent bans). If that lemma is unavailable, report why and do not choose another.'
   }
@@ -370,7 +371,7 @@ function placePill(group) {
  * 【设计意图】把高频复用的节点拼装、知乎头像/主页 HTTPS 白名单过滤、相对时间计算和剪贴板复制抽为纯辅助层，
  *            减少各视图模块重复代码并支持在 Node 中直接单元测试安全校验规则。
  * 【核心实现】导出 `element`、`anchor`、`taskLink`、`routeDescription`、`runLink`、`verdictTag`、
- *            `closedClaimLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
+ *            `closedClaimLabel`、`reportLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
  */
 
 
@@ -416,6 +417,11 @@ function verdictTag(label, status) {
 
 function closedClaimLabel() {
   return lang === 'zh' ? '已停止新领取' : 'Closed to new claims';
+}
+
+function reportLabel(gap) {
+  if (!Number.isInteger(gap.reported_users) || gap.reported_users <= 0) return '';
+  return lang === 'zh' ? `${gap.reported_users} 人正在做` : `${gap.reported_users} working`;
 }
 
 function messageRow(label, link) {
@@ -574,7 +580,7 @@ function loadTaskPage(params) {
  * 【设计意图】把结构最复杂的单题详情证据渲染块（拆题树、经复核补充解答、积分与历史认领指标卡）
  *            拆成独立模块，同时严格保持 `taskClaimMetrics(gap)` 签名兼容既有 `task-detail.test.cjs` 单测。
  * 【核心实现】导出 `cutEvidence`（拆题状态/前提进度/反证/组合证明）、`additionalProofEvidence`（复核补充解答）
- *            与 `taskClaimMetrics`（实时分/结案分、当前认领人数、历史状态 chips）。
+ *            与 `taskClaimMetrics`（共享奖池截止与平分状态、近 3 分钟心跳报备人数、历史认领状态 chips）。
  */
 
 
@@ -752,7 +758,16 @@ function taskClaimMetrics(gap) {
 
   let scoreValue = '—';
   let scoreSub = '';
-  if (isSettled) {
+  const pool = gap.reward_pool;
+  if (pool?.opened_at) {
+    scoreValue = zh ? `共享奖池 ${fmt(pool.points)} 分` : `Pool · ${fmt(pool.points)} pts`;
+    const cutoff = new Date(pool.closes_at * 1000).toLocaleString(locale);
+    scoreSub = pool.finalized_at ? (zh ? '已平分' : 'Shares posted')
+      : gap.claims_closed ? closedClaimLabel()
+      : Date.now() >= pool.closes_at * 1000 ? (zh ? '已截止，等待结算' : 'Closed · awaiting settlement')
+      : (zh ? '交卷截止 ' : 'Submit before ') + cutoff;
+    if (pool.opener_handle) scoreSub += (zh ? ' · 首解 @' : ' · First accepted @') + pool.opener_handle;
+  } else if (isSettled) {
     if (Number.isSafeInteger(gap.settled_points)) {
       scoreValue = zh ? `结算 ${fmt(gap.settled_points)} 分` : `Settled · ${fmt(gap.settled_points)} pts`;
       scoreSub = zh ? '首解权威核验积分' : 'First-resolution award';
@@ -788,7 +803,12 @@ function taskClaimMetrics(gap) {
   } else {
     currentSub = zh ? '当前无人占用' : 'Currently unclaimed';
   }
-  addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
+  if (Number.isInteger(gap.reported_users)) {
+    addMetric(zh ? '正在做题（近 3 分钟报备）' : 'Working on this task (last 3 minutes)', zh ? `${fmt(gap.reported_users)} 人` : fmt(gap.reported_users),
+      zh ? `${fmt(pending)} 份待核验` : `${fmt(pending)} awaiting verification`);
+  } else {
+    addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
+  }
 
   if (totalClaims === 0) {
     addMetric(
@@ -865,7 +885,9 @@ function gapStatus(gap) {
 }
 
 function canClaim(gap) {
-  return !gap.claims_closed && !gap.refutation && !gap.proved && !gap.resolved && (!assigned(gap) || gap.parallel === true);
+  if (gap.claims_closed) return false;
+  if (gap.reward_pool?.closes_at) return Date.now() < gap.reward_pool.closes_at * 1000;
+  return !gap.refutation && !gap.proved && !gap.resolved && (!assigned(gap) || gap.parallel === true);
 }
 
 function rememberTasks(rows) {
@@ -963,7 +985,7 @@ function drawGapDetail(gap) {
   if (extraProofs) {
     dom.detailContent.append(extraProofs);
   }
-  if (gap.refutation) {
+  if (gap.refutation && !canClaim(gap)) {
     if (!gap.refutation.handle) {
       const refPr = Number(gap.refutation.pr);
       const refHead = typeof gap.refutation.head === 'string' && /^[a-f0-9]{40}$/.test(gap.refutation.head) ? gap.refutation.head : '';
@@ -996,6 +1018,8 @@ function lemmaRow(gap) {
   button.type = 'button';
   button.addEventListener('click', () => openGap(gap.id));
   claim.append(element('code', gap.id, 'statement-id'), button);
+  const report = reportLabel(gap);
+  if (report) claim.append(element('span', report, 'row-context'));
   const context = programName(programOf(gap));
   if (Number.isSafeInteger(gap.points)) {
     const points = gap.points.toLocaleString(locale);
@@ -1172,8 +1196,8 @@ function agentBrandIcon(entry, kind = 'models') {
 
 function renderRankingResult(entry, period) {
   const result = element('div', undefined, 'ranking-result');
-  const hasPoints = Number.isSafeInteger(entry.points);
-  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale), 'ranking-score');
+  const hasPoints = Number.isFinite(entry.points);
+  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale, {maximumFractionDigits: 2}), 'ranking-score');
   if (hasPoints) score.append(element('span', strings.pointsUnit, 'ranking-unit'));
   const detail = [];
   if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
@@ -1828,7 +1852,7 @@ function details(g) {
 }
 
 function refutationBadgeHtml(g){if(!g.refutation)return '';const pr=Number(g.refutation.pr),head=typeof g.refutation.head==='string'&&/^[a-f0-9]{40}$/.test(g.refutation.head)?g.refutation.head:'';if(pr>0)return ` <a href="${repository}/pull/${pr}">${statusText(g)} · PR #${pr}</a>`;if(head)return ` <a href="${repository}/commit/${head}">${statusText(g)} · ${head.slice(0,8)}</a>`;return ''}
-function resolvedDetails(g){let parents=g.dependents||[],links=ids=>ids.length?ids.map(id=>`<button data-gap-jump="${esc(id)}">${esc(id)}</button>`).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
+function resolvedDetails(g){let parents=g.dependents||[],links=ids=>ids.length?ids.map(id=>`<button data-gap-jump="${esc(id)}">${esc(id)}</button>`).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
 async function refreshTrack({ focus: task = null, preserve = false } = {}) {
   if (!currentTrack) return;
   const route = currentTrack;
@@ -1874,7 +1898,7 @@ function renderTrack(){
     ? `<span>${tr('研究成果可供', 'Research supports')}</span>${feed.map(toButton).join(' ')}`
     : t ? `<span>${tr('无已登记的下游路线', 'No listed downstream routes')}</span>` : '';
 let toolbar=[['all',`${tr('全部','All')} ${all.length}`],['open',tr('仅未通过','Not verified')],['target',tr('仅待突破','Open targets')],...(graph.hasEdges?[['chain',tr('仅依赖链','Dependency chain')]]:[])].map(([k,v])=>`<button data-filter="${k}" class="${localFilter===k?'active':''}">${v}</button>`).join('');
-let rows=shown.map(g=>`<div class="item status-${status(g)}" data-item="${esc(g.id)}"><div class="row ${expanded===g.id?'active':''}" data-row="${esc(g.id)}" role="button" tabindex="0" aria-expanded="${expanded===g.id}"><span class="lemma-id" title="${esc(g.id)}">${esc(g.id.replace(/^L-goldbach-/,''))}</span><span class="state ${status(g)}">● ${statusText(g)}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span><span class="statement">${esc(g.plain_statement?.[lang]||g.brief?.[lang]||tr('无中文说明','No statement available'))}</span><span class="expand">${expanded===g.id?tr('收起 ▴','Collapse ▴'):tr('展开 ▾','Expand ▾')}</span></div>${expanded===g.id?details(g):''}</div>`).join('');
+let rows=shown.map(g=>`<div class="item status-${status(g)}" data-item="${esc(g.id)}"><div class="row ${expanded===g.id?'active':''}" data-row="${esc(g.id)}" role="button" tabindex="0" aria-expanded="${expanded===g.id}"><span class="lemma-id" title="${esc(g.id)}">${esc(g.id.replace(/^L-goldbach-/,''))}</span><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span><span class="statement">${esc(g.plain_statement?.[lang]||g.brief?.[lang]||tr('无中文说明','No statement available'))}</span><span class="expand">${expanded===g.id?tr('收起 ▴','Collapse ▴'):tr('展开 ▾','Expand ▾')}</span></div>${expanded===g.id?details(g):''}</div>`).join('');
 let chips=shown.map(g=>`<button data-index="${esc(g.id)}" class="index-chip ${status(g)} ${expanded===g.id?'selected':''}" title="${esc(g.id)}"><span>●</span> ${esc(g.id.replace(/^L-goldbach-/,''))}</button>`).join('');
 root.querySelector('#map-route-view').innerHTML=`<div class="backbar"><button id="back-overview">← ${tr('返回研究地图','Back to research map')}</button><span class="breadcrumb">${esc(goalTitle())} / ${t?`${lang==='zh'?'第 '+(dist(id)+1)+' 层':'Layer '+(dist(id)+1)} / ${esc(t.title[lang])}`:(id==='__goal'?tr('主命题','Main statement'):tr('核心主干引理','Core lemmas'))}</span></div><div class="track-header"><div class="header-info"><h1>${esc(t?.title[lang]||(id==='__goal'?tr('强哥德巴赫猜想','Strong Goldbach conjecture'):tr('核心主干引理','Core lemmas')))} <small>（${all.length} ${tr('条','lemmas')}）</small></h1>${routeDescription(description)}<div class="track-flows">${ups.length?`<span>${tr('上游路线：','Upstream: ')}</span>${ups.map(toButton).join(' ')}`:''}${downstream}</div></div><div class="header-progress"><span>${tr('已核查 / 全部','Verified / Total')}</span><b>${ct.verified} / ${all.length}</b><div class="bar"><i style="width:${ct.pct}%"></i></div><div class="legend"><span class="verified">● ${tr('已核查','Verified')} ${ct.verified}</span><span class="target">● ${tr('待突破','Open targets')} ${ct.target}</span><span class="available">● ${tr('未通过','Not verified')} ${ct.progress+ct.available}</span></div></div></div><section class="track-content"><div class="toolbar">${toolbar}<input id="track-search" type="search" placeholder="${tr('路线内搜索编号或中文命题','Search ID or statement')}" value="${esc(localSearch)}"><div class="segments"><button data-view="list" class="${!indexMode?'active':''}">${tr('列表','List')}</button><button data-view="index" ${graph.hasEdges?`disabled title="${tr('该路线包含依赖关系','This route has dependencies')}"`:''} class="${indexMode?'active':''}">${tr('紧凑索引','Compact index')}</button></div></div><div class="countline">${tr('共','Total')} ${all.length} · ${tr('当前显示','shown')} ${shown.length} · ${trackPage}/${Math.max(1, Math.ceil(trackData.total/pageSize))}</div><div class="segments"><button data-track-page="${trackPage-1}" ${trackPage<=1?'disabled':''}>${tr('上一页','Previous')}</button><button data-track-page="${trackPage+1}" ${trackPage*pageSize>=trackData.total?'disabled':''}>${tr('下一页','Next')}</button></div>${shown.length?(indexMode&&!graph.hasEdges?`<div class="index-area">${expanded&&shown.some(g=>g.id===expanded)?`<div class="index-detail" data-item="${esc(expanded)}">${details(G.get(expanded))}</div>`:''}<div class="index-grid">${chips}</div></div>`:`<div class="proof ${graph.hasEdges?'has-rail':''}">${graph.hasEdges?`<div class="rail"><svg aria-label="${tr('路线内真实依赖关系','Dependencies within this route')}"></svg></div>`:''}<div class="listing"><div class="table-head"><span>${tr('引理编号','Lemma ID')}</span><span>${tr('状态','Status')}</span><span>${tr('角色','Role')}</span><span>${tr('引理陈述','Statement')}</span><span>${tr('操作','Action')}</span></div><div class="items">${rows}</div></div></div>`):`<p class="empty">${tr('没有匹配的命题；请选择全部或清除搜索。','No matches; clear the search or filters.')}</p>`}</section>`;
 if (focused) {

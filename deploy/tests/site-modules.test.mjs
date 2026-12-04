@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { lang, strings } from '../src/js/config.mjs';
-import { agentName, closedClaimLabel, rankingTimeText, zhihuUrl } from '../src/js/dom.mjs';
+import { agentName, closedClaimLabel, rankingTimeText, reportLabel, zhihuUrl } from '../src/js/dom.mjs';
 import { seedRankingFeeds } from '../src/js/rankings.mjs';
 import { activityTotalPages } from '../src/js/records.mjs';
 import { appState, dom } from '../src/js/state.mjs';
@@ -11,6 +11,8 @@ import { assigned, canClaim, gapStatus, programOf, rememberTasks } from '../src/
 test('config and dom pure helpers work without a browser DOM', () => {
   assert.equal(lang, 'en');
   assert.equal(closedClaimLabel(), 'Closed to new claims');
+  assert.equal(reportLabel({ reported_users: 0 }), '');
+  assert.equal(reportLabel({ reported_users: 3 }), '3 working');
   assert.equal(agentName('claude-code'), 'Claude Code');
   assert.equal(agentName('antigravity'), 'Google Antigravity');
   assert.equal(agentName('unknown'), 'Unknown / unrecorded');
@@ -53,6 +55,9 @@ test('tasks state transitions and eligibility rules operate cleanly on appState'
   assert.equal(canClaim({ id: 'L-goldbach-working', proved: false, parallel: true }), true);
   assert.equal(canClaim({ id: 'L-goldbach-done', proved: true }), false);
   assert.equal(canClaim({ id: 'L-goldbach-closed', proved: false, claims_closed: true }), false);
+  const futureCutoff = Math.floor(Date.now() / 1000) + 3600;
+  assert.equal(canClaim({ id: 'L-goldbach-pool', proved: true, reward_pool: { closes_at: futureCutoff } }), true);
+  assert.equal(canClaim({ id: 'L-goldbach-pool-ended', proved: true, reward_pool: { closes_at: 100 } }), false);
 });
 
 test('rankings feed seeding and records pagination operate on centralized appState', () => {

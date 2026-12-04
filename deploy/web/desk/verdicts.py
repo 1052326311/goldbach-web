@@ -4,9 +4,9 @@
 将 CI 核验机交互协议与最终裁决结算集中管理，与面向贡献者的认领/提交接口清晰隔离，便于对接未来弹性核验池或新内核验证器。
 
 【核心实现】
-- CI 调度与授权：`pending()`（拉取待核验队列）、`authorize()`（签发单次核验令牌）、`proof_siblings()`（同题并发提交查询）。
-- 核验过程与落库：`kernel_verified()`（快速通道首解锁定）、`record_diagnostic()`、`record_published()`、`record_verdict()` 与 `settle()`（含正向证明、反证与拆题组合结算）。
-- 研究目录派生：`research_gaps()` 汇总实时已证、拆题与可领状态。
+- CI 调度与授权：`pending()`（拉取待核验队列）、`authorize()`（校验上传收件回执 `received_at` 与 1 小时截止时间 `intake_closes_at` 后签发单次核验令牌）、`proof_siblings()`（同题并发提交查询）。
+- 核验过程与落库：`kernel_verified()`（快速通道首解锁定）、`record_diagnostic()`、`record_published()`、`record_verdict(..., intake_now)`（首个 ACCEPTED 自动开启 1 小时共享奖池并锁定总分）与 `settle()`（历史首解题、反证与拆题组合结算）。
+- 研究目录派生：`research_gaps()` 汇总实时已证、拆题、共享奖池与可领状态。
 """
 
 import json
@@ -116,7 +116,7 @@ class VerdictsMixin:
         conn.executemany(
             """UPDATE goldbach_leases SET released_at = ?, release_reason = 'superseded'
                WHERE gap = ? AND released_at IS NULL AND finished_at IS NULL
-                 AND run_id IS NULL AND expires_at > ?""",
+                 AND run_id IS NULL AND expires_at > ? AND reward_pool_id IS NULL""",
             [(now, key, now) for key, in settled],
         )
 
@@ -215,9 +215,20 @@ class VerdictsMixin:
                 and run_id > lease["run_id"]
                 and conn.execute("SELECT 1 FROM goldbach_check_failures WHERE run_id=?", (lease["run_id"],)).fetchone() is not None
             )
-            if not retry and (lease["run_id"] is not None or lease["expires_at"] <= now):
+            pool_id = lease["reward_pool_id"]
+            cutoff = None
+            if pool_id:
+                cutoff, = conn.execute(
+                    "SELECT COALESCE(intake_closes_at,closes_at) FROM reward_pools WHERE id=?",
+                    (pool_id,),
+                ).fetchone()
+                if lease["received_at"] is None:
+                    return error(503, "awaiting_upload_receipt")
+                if cutoff is not None and lease["received_at"] >= cutoff:
+                    return error(409, "reward_window_closed")
+            if not retry and (lease["run_id"] is not None or (not pool_id and lease["expires_at"] <= now)):
                 return error(409, "submission_unavailable")
-            if gap in self.resolved_gaps(conn):
+            if (not pool_id or cutoff is None) and gap in self.resolved_gaps(conn):
                 return error(409, "gap_already_proved")
             if conn.execute("SELECT 1 FROM goldbach_leases WHERE run_id = ?", (run_id,)).fetchone():
                 return error(409, "run_already_authorized")
@@ -413,7 +424,7 @@ class VerdictsMixin:
             gap["takes_cuts"] = gap["cut_reason"] is None
             yield gap
 
-    def record_verdict(self, record, conn):
+    def record_verdict(self, record, conn, *, intake_now=None):
         # An accepted rerun supersedes a rejection, while a failed rerun cannot erase credit.
         verdict = record["verdict"]
         now = int(time.time())
@@ -453,6 +464,16 @@ class VerdictsMixin:
                     record["manifest"].get("child_descriptions"),
                 )
                 return
+            if lease and lease["reward_pool_id"]:
+                if not lease["received_at"] or not positive_id(lease["github_uid"]):
+                    raise ValueError("shared reward requires a verified upload receipt")
+                # Public times use the Desk clock. CI receipts and watermarks use the intake clock.
+                intake_opened = max(intake_now if intake_now is not None else now, lease["received_at"])
+                conn.execute(
+                    """UPDATE reward_pools SET opener=?,points=?,opened_at=?,closes_at=?,intake_closes_at=?
+                       WHERE id=? AND opened_at IS NULL""",
+                    (lease["receipt_id"], lease["points"], now, now + 3600, intake_opened + 3600, lease["reward_pool_id"]),
+                )
             self.settle(conn, record["lemma_id"], kind, now)
 
     @staticmethod
@@ -462,7 +483,8 @@ class VerdictsMixin:
                              WHEN MAX(submitted_at IS NOT NULL) THEN 'submitted'
                              ELSE 'working' END
             FROM goldbach_leases
-            WHERE expires_at > ? AND released_at IS NULL AND finished_at IS NULL GROUP BY gap
+            WHERE (expires_at > ? OR (reward_pool_id IS NOT NULL AND received_at IS NOT NULL))
+              AND released_at IS NULL AND finished_at IS NULL GROUP BY gap
         """, (now,)))
 
     def progress_snapshot(self):

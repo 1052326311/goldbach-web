@@ -3,7 +3,7 @@
  * 【设计意图】把结构最复杂的单题详情证据渲染块（拆题树、经复核补充解答、积分与历史认领指标卡）
  *            拆成独立模块，同时严格保持 `taskClaimMetrics(gap)` 签名兼容既有 `task-detail.test.cjs` 单测。
  * 【核心实现】导出 `cutEvidence`（拆题状态/前提进度/反证/组合证明）、`additionalProofEvidence`（复核补充解答）
- *            与 `taskClaimMetrics`（实时分/结案分、当前认领人数、历史状态 chips）。
+ *            与 `taskClaimMetrics`（共享奖池截止与平分状态、近 3 分钟心跳报备人数、历史认领状态 chips）。
  */
 
 import { eventTime, lang, locale, repository, strings } from './config.mjs';
@@ -183,7 +183,16 @@ export function taskClaimMetrics(gap) {
 
   let scoreValue = '—';
   let scoreSub = '';
-  if (isSettled) {
+  const pool = gap.reward_pool;
+  if (pool?.opened_at) {
+    scoreValue = zh ? `共享奖池 ${fmt(pool.points)} 分` : `Pool · ${fmt(pool.points)} pts`;
+    const cutoff = new Date(pool.closes_at * 1000).toLocaleString(locale);
+    scoreSub = pool.finalized_at ? (zh ? '已平分' : 'Shares posted')
+      : gap.claims_closed ? closedClaimLabel()
+      : Date.now() >= pool.closes_at * 1000 ? (zh ? '已截止，等待结算' : 'Closed · awaiting settlement')
+      : (zh ? '交卷截止 ' : 'Submit before ') + cutoff;
+    if (pool.opener_handle) scoreSub += (zh ? ' · 首解 @' : ' · First accepted @') + pool.opener_handle;
+  } else if (isSettled) {
     if (Number.isSafeInteger(gap.settled_points)) {
       scoreValue = zh ? `结算 ${fmt(gap.settled_points)} 分` : `Settled · ${fmt(gap.settled_points)} pts`;
       scoreSub = zh ? '首解权威核验积分' : 'First-resolution award';
@@ -219,7 +228,12 @@ export function taskClaimMetrics(gap) {
   } else {
     currentSub = zh ? '当前无人占用' : 'Currently unclaimed';
   }
-  addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
+  if (Number.isInteger(gap.reported_users)) {
+    addMetric(zh ? '正在做题（近 3 分钟报备）' : 'Working on this task (last 3 minutes)', zh ? `${fmt(gap.reported_users)} 人` : fmt(gap.reported_users),
+      zh ? `${fmt(pending)} 份待核验` : `${fmt(pending)} awaiting verification`);
+  } else {
+    addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
+  }
 
   if (totalClaims === 0) {
     addMetric(

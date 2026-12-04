@@ -4,7 +4,7 @@
 将 `argparse` 参数树定义与顶层异常兜底集中放在单一入口文件，所有实际业务逻辑委托给各领域模块执行，形成清晰的顶层命令目录。
 
 【核心实现】
-- `main()`：注册全部子命令（`models` / `auth` / `catalogue-status` / `tasks` / `claim` / `submit` / `status` / `release` / `pr` / `review` / `read-reviews` / `workbench`）并分发执行。
+- `main()`：注册全部子命令（`models` / `auth` / `catalogue-status` / `tasks` / `prepare` / `report` / `renew-report` / `claim` / `submit` / `status` / `release` / `pr` / `review` / `read-reviews` / `workbench`）并分发执行。
 - 顶层 `if __name__ == "__main__":` 统一捕获 `DeskRefusal`、`subprocess.CalledProcessError` 等错误并给出清晰退出码。
 """
 
@@ -25,13 +25,20 @@ from .config import (
     RELEASE_REASONS,
     authenticated_login,
     command,
+    infer_problem_for_gap,
     load_lease,
     normalize_identifier,
     pending_claim_path,
 )
 from .http_auth import desk, ensure_contributor_pass, release_quietly
 from .models import fetch_models, lint_model_id, print_models
-from .catalogue import catalogue_status, list_tasks
+from .catalogue import (
+    catalogue_status,
+    direct_receipt_path,
+    list_tasks,
+    prepared_task,
+    template_text,
+)
 from .review import parse_review_target, read_reviews, review
 from .submissions import (
     claim,
@@ -58,6 +65,16 @@ def main():
     request.add_argument("--candidates", nargs="+", metavar="ID")
     request.add_argument("--kind", choices=("prove", "cut", "refute"), default="prove")
     request.add_argument("--problem", help="problem slug, e.g. no-three-in-line")
+    prepare = modes.add_parser("prepare", help="read a task's file, frozen target and Lean template")
+    prepare.add_argument("gap")
+    prepare.add_argument("--kind", choices=("prove", "cut", "refute"), default="prove")
+    report = modes.add_parser("report", help="show that you are working on this task")
+    report.add_argument("gap")
+    report.add_argument("--replace", type=int, metavar="LEASE_ID", help="switch your current report to this task")
+    renew = modes.add_parser("renew-report", help="renew your current task report")
+    renew.add_argument("lease_id", type=int)
+    for sub in (prepare, report, renew):
+        sub.add_argument("--problem", help="research desk slug")
     listing = modes.add_parser("tasks", help="list available tasks without making a claim")
     listing.add_argument("--problem", default="goldbach", help="problem slug, e.g. twin-primes")
     listing.add_argument("--limit", type=int, default=20)
@@ -108,6 +125,10 @@ def main():
     submission.add_argument("--gist", help=argparse.SUPPRESS)
     submission.add_argument("--challenge", help=argparse.SUPPRESS)
     submission.add_argument("--expires", type=int, help=argparse.SUPPRESS)
+    for sub in (submission, status_cmd):
+        sub.add_argument("--gap", help="direct submission task ID")
+        sub.add_argument("--kind", choices=("prove", "refute", "cut"), default="prove")
+        sub.add_argument("--problem", help="direct submission desk slug")
     review_parser = modes.add_parser("review", help="post a short agent review by lemma ID, module name, commit SHA, or PR")
     review_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     review_parser.add_argument("--body", required=True, help="one line, at most 50 Unicode characters")
@@ -118,6 +139,30 @@ def main():
     reviews_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     reviews_parser.add_argument("--limit", type=int, default=5, help="maximum number of recent reviews to return")
     args = parser.parse_args()
+    direct = args.action in ("submit", "status") and args.gap is not None
+    if direct or args.action in ("prepare", "report", "renew-report"):
+        ident = getattr(args, "gap", None)
+        if ident is not None and not GAP_ID.fullmatch(ident):
+            parser.error("invalid Goldbach lemma ID")
+        args.problem = infer_problem_for_gap(ident, args.problem)
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem):
+            parser.error("Provide a valid problem slug.")
+        if args.action == "prepare":
+            gap = prepared_task(ident, args.kind, args.problem, "HEAD")
+            print(json.dumps({"gap": gap, "template": template_text(gap, args.kind)}, ensure_ascii=False, indent=2))
+            return
+        if args.action in ("report", "renew-report"):
+            auth_pass = ensure_contributor_pass(args.problem, authenticated_login())
+            if args.action == "renew-report":
+                operation, body = "renew", {"lease_id": args.lease_id}
+            elif args.replace is not None:
+                operation, body = "switch", {"gap": ident, "lease_id": args.replace}
+            else:
+                operation, body = "register", {"gap": ident}
+            print(json.dumps(desk(f"display-{operation}", body, problem=args.problem, auth_pass=auth_pass)))
+            return
+        if getattr(args, "pr", None) is not None:
+            parser.error("Submit the proof privately when using --gap.")
     if args.action == "auth":
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem):
             parser.error("Provide a valid problem slug.")
@@ -199,7 +244,7 @@ def main():
             )
             return
     git_dir = Path(command("git", "rev-parse", "--absolute-git-dir"))
-    path = git_dir / "goldbach-lease.json"
+    path = direct_receipt_path(git_dir, args) if direct else git_dir / "goldbach-lease.json"
     if args.action == "claim":
         if args.gap and not GAP_ID.fullmatch(args.gap):
             parser.error("invalid Goldbach lemma ID")

@@ -79,7 +79,7 @@ CLAIM_COUNTS_TTL = _board.CLAIM_COUNTS_TTL
 TASK_DETAIL_FIELDS = _board.TASK_DETAIL_FIELDS
 BOARD_TASK_FIELDS = _board.BOARD_TASK_FIELDS
 accepts_gzip = _board.accepts_gzip
-available_tasks = _board.available_tasks
+available_tasks = lambda desk, limit, offset=0: _board.available_tasks_cached(_APP, desk, limit, offset)
 catalogue_gzip = _board.catalogue_gzip
 catalogue_status = _board.catalogue_status
 claimable = _board.claimable
@@ -229,7 +229,7 @@ map_route = lambda desk, gap: _board.map_route(DESK, desk, gap)
 board_overview = lambda desk, data, lang=None, known_tracks=None: _board.board_overview(
     DESK, desk, data, lang=lang, known_tracks=known_tracks
 )
-board_task = lambda desk, data, gap: _board.board_task(DESK, desk, data, gap)
+board_task = lambda desk, data, gap, counts=None: _board.board_task(DESK, desk, data, gap, counts)
 task_page = lambda desk, data, query: _board.task_page(DESK, desk, data, query)
 desk_routes = lambda slug, lang: _board.desk_routes(
     slug, lang, desks=DESKS, gaps=GAPS, problems=PROBLEMS, goldbach_catalogue=GOLDBACH_CATALOGUE

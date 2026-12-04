@@ -3,7 +3,7 @@
  * 【设计意图】把高频复用的节点拼装、知乎头像/主页 HTTPS 白名单过滤、相对时间计算和剪贴板复制抽为纯辅助层，
  *            减少各视图模块重复代码并支持在 Node 中直接单元测试安全校验规则。
  * 【核心实现】导出 `element`、`anchor`、`taskLink`、`routeDescription`、`runLink`、`verdictTag`、
- *            `closedClaimLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
+ *            `closedClaimLabel`、`reportLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
  */
 
 import { harnessLabels, lang, relativeTime, repository, strings } from './config.mjs';
@@ -50,6 +50,11 @@ export function verdictTag(label, status) {
 
 export function closedClaimLabel() {
   return lang === 'zh' ? '已停止新领取' : 'Closed to new claims';
+}
+
+export function reportLabel(gap) {
+  if (!Number.isInteger(gap.reported_users) || gap.reported_users <= 0) return '';
+  return lang === 'zh' ? `${gap.reported_users} 人正在做` : `${gap.reported_users} working`;
 }
 
 export function messageRow(label, link) {

@@ -1,23 +1,23 @@
-"""跨研究台身份归因、五级反作弊惩罚与封禁管理（ModerationMixin）。
+"""跨研究台身份归因与极简管理员黑名单（ModerationMixin · 方案 A）。
 
 【设计意图】
-把风控、UID 身份映射、违规阶梯封禁与跨台清退独立成模块，确保安全策略升级时不影响正常认领与积分计算代码。
+新版「开放做题 + 1 小时宽限期共享积分 + 心跳报备」已从机制上化解抢坑作弊，原有 5 级自动封号与自动降速容易误伤挑战大证明的正常研究者。
+因此本模块精简为：仅保留 GitHub UID 身份映射与管理员手动黑名单兜底；上游 CI 的 `/api/desk/moderation-event` 改为纯审计记诊断并返回 200，不再自动封禁或限流。
 
 【核心实现】
-- GitHub 用户名 ↔ UID 稳定映射：`record_identity()`、`lookup_uid()`、`actor_aliases()`。
-- 五级阶梯惩罚与状态判定：`strike_info()`、`ban_status()`、`ban_actor()`、`record_moderation_event()`（涵盖一击永封篡改、超时/OOM 阶梯封禁）。
-- 违规清退：`evict_actor_leases()` 自动释放被封禁账号在各研究台的活跃租约。
+- GitHub 用户名 ↔ UID 稳定映射：`record_identity()`、`lookup_uid()`。
+- 管理员手动黑名单与跨台退租：`ban_status()`、`ban_actor()`、`_revoke_open_leases_across_desks()`（配合 `deploy/ban_actor.py` 应急使用）。
+- CI 兼容审计入口：`strike_info()` 恒返回无惩罚状态；`record_moderation_event()` 仅落盘 `private_diagnostic` 与审计日志，不触发自动封禁。
 """
 
 from contextlib import closing
+import logging
 from pathlib import Path
 import sqlite3
 
 from .protocol import (
     HEAD,
-    TEMP_BAN_SECONDS,
     canonical_handle,
-    effective_strikes,
     error,
     positive_id,
 )
@@ -73,30 +73,18 @@ class ModerationMixin:
             }
 
     def strike_info(self, github_uid, handle, now):
-        uid = github_uid if positive_id(github_uid) else self.lookup_uid(handle)
-        keys = []
-        if uid is not None:
-            keys.append(f"uid:{uid}")
-        if handle:
-            keys.append(f"handle:{handle}")
-        best_strikes, best_anchor = 0, now
-        if keys:
-            placeholders = ",".join("?" for _ in keys)
-            with self.moderation_tx() as mconn:
-                rows = mconn.execute(
-                    f"SELECT strikes, last_strike_at, decayed_at FROM actor_strikes WHERE actor_key IN ({placeholders})",
-                    keys,
-                ).fetchall()
-            for row in rows:
-                cur, anchor = effective_strikes(row["strikes"], row["last_strike_at"], row["decayed_at"], now)
-                if cur > best_strikes:
-                    best_strikes, best_anchor = cur, anchor
-        return {"strikes": best_strikes, "throttled": best_strikes >= 3, "anchor": best_anchor}
+        """Automatic strike escalation is disabled; keep a zero-strike stub for API/CI compatibility."""
+        return {"strikes": 0, "throttled": False, "anchor": now}
 
     def _revoke_open_leases_across_desks(self, github_uid, handle, now):
         state_dir = Path(self.db_path).parent
         for db_file in sorted(state_dir.glob("*.sqlite3")):
-            if db_file.name in {"actor-moderation.sqlite3", "contributor-links.sqlite3", "page-views.sqlite3"}:
+            if db_file.name in {
+                "actor-moderation.sqlite3",
+                "contributor-links.sqlite3",
+                "page-views.sqlite3",
+                "task-display.sqlite3",
+            }:
                 continue
             with closing(sqlite3.connect(db_file, timeout=15)) as conn, conn:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(goldbach_leases)")}
@@ -115,6 +103,7 @@ class ModerationMixin:
                     """, (now, handle))
 
     def ban_actor(self, *, github_uid=None, handle=None, reason, now, duration_seconds=None):
+        """Manual admin blacklist entry (used via deploy/ban_actor.py for emergency abuse response)."""
         uid = github_uid if positive_id(github_uid) else self.lookup_uid(handle)
         expires = None if duration_seconds is None else int(now + duration_seconds)
         keys = []
@@ -137,6 +126,7 @@ class ModerationMixin:
         return expires
 
     def record_moderation_event(self, body, supplied, raw_body, now):
+        """CI-compatible audit endpoint: store private_diagnostic and log, without automatic bans or strikes."""
         if not self.signed(supplied, raw_body):
             return error(401, "invalid_signature")
         event_kind = body.get("kind")
@@ -181,63 +171,13 @@ class ModerationMixin:
                         (detail_short, gap, head),
                     )
 
-        if event_kind == "tamper":
-            self.ban_actor(
-                github_uid=github_uid,
-                handle=handle,
-                reason=detail_short or "protocol_tamper",
-                now=now,
-                duration_seconds=None,
-            )
-            return 200, {"action": "permanent_ban", "strikes": 5, "throttled": True, "expires_at": None}
-
-        actor_key = f"uid:{github_uid}" if github_uid is not None else f"handle:{handle}"
-        with self.moderation_tx(write=True) as mconn:
-            keys = [actor_key]
-            if github_uid is not None:
-                keys.append(f"handle:{handle}")
-            placeholders = ",".join("?" for _ in keys)
-            rows = mconn.execute(
-                f"SELECT strikes, last_strike_at, decayed_at FROM actor_strikes WHERE actor_key IN ({placeholders})",
-                keys,
-            ).fetchall()
-            cur = 0
-            for row in rows:
-                eff, _ = effective_strikes(row["strikes"], row["last_strike_at"], row["decayed_at"], now)
-                cur = max(cur, eff)
-            new_strikes = cur + 1
-            for key in set(keys):
-                mconn.execute(
-                    "INSERT OR REPLACE INTO actor_strikes VALUES (?, ?, ?, ?, ?, ?)",
-                    (key, github_uid, handle, new_strikes, now, now),
-                )
-
-        expires_at = None
-        if new_strikes <= 2:
-            action = "warn"
-        elif new_strikes == 3:
-            action = "throttled"
-        elif new_strikes == 4:
-            action = "temp_ban_24h"
-            expires_at = self.ban_actor(
-                github_uid=github_uid,
-                handle=handle,
-                reason=detail_short or "stage2_resource_limit_strike_4",
-                now=now,
-                duration_seconds=TEMP_BAN_SECONDS,
-            )
-        else:
-            action = "permanent_ban"
-            self.ban_actor(
-                github_uid=github_uid,
-                handle=handle,
-                reason=detail_short or "stage2_resource_limit_strike_5",
-                now=now,
-                duration_seconds=None,
-            )
+        logging.info(
+            "Audit-only moderation event desk=%s kind=%s handle=%s uid=%s run_id=%s gap=%s",
+            self.slug, event_kind, handle, github_uid, run_id, gap,
+        )
         return 200, {
-            "action": action,
-            "strikes": new_strikes,
-            "throttled": new_strikes >= 3,
-            "expires_at": expires_at,
+            "action": "logged",
+            "strikes": 0,
+            "throttled": False,
+            "expires_at": None,
         }

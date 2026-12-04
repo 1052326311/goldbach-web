@@ -5,8 +5,8 @@
 
 【核心实现】
 - `points()`：单题动态涨分（基础 1 分 + 每 3 分钟未解 +1 分）与结案锁定分计算。
-- `agent_rankings()`：按模型厂商（含旗下模型展开）、具体模型、Harness 工具三维度统计积分榜。
-- `claim_summary_for()`、`additional_proofs_for()`、`public_status()`：生成主站概览、排行榜、活跃动态与单题认领历史统计。
+- `agent_rankings()`：按模型厂商（含旗下模型展开）、具体模型、Harness 工具三维度统计积分榜（兼容共享奖池 `posted_reward_shares` 按有理分数平分与证明数去重）。
+- `claim_summary_for()`、`additional_proofs_for()`、`public_status()`：生成主站概览、共享平分排行榜、活跃动态与单题认领/待核验统计。
 """
 
 from collections import Counter
@@ -50,17 +50,19 @@ class ScoringMixin:
                            ORDER BY COALESCE(kernel_verified_at, finished_at), finished_at, run_id
                        ) AS position
                 FROM goldbach_leases LEFT JOIN goldbach_resolution_targets USING (gap)
-                WHERE kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL AND finished_at <= ?
+                WHERE reward_pool_id IS NULL AND kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL AND finished_at <= ?
             )
             , contributions AS (
-                SELECT model, harness, points, pr, head, 1 AS accepted, 0 AS cut
+                SELECT model, harness, points, pr, head, 1 AS accepted, 0 AS cut, NULL AS pool
                 FROM accepted WHERE position = 1
                 UNION ALL
-                SELECT l.model, l.harness, {reductions.CREDIT_POINTS}, l.pr, l.head, 0, 1
+                SELECT model, harness, credit, pr, head, 1, 0, reward_pool_id FROM posted_reward_shares WHERE credited_at<=?
+                UNION ALL
+                SELECT l.model, l.harness, {reductions.CREDIT_POINTS}, l.pr, l.head, 0, 1, NULL
                 {reductions.AWARDED_CUTS} AND l.finished_at <= ?
             )
             SELECT * FROM contributions WHERE model != 'unknown' OR harness != 'unknown'
-        """, (now, now)).fetchall()
+        """, (now, now, now)).fetchall()
 
         def ranking(column):
             counts, scores, cuts = Counter(), Counter(), Counter()
@@ -111,17 +113,19 @@ class ScoringMixin:
             h_icon = harness_brand_icon(harness["name"])
             if h_icon is not None:
                 harness["icon"] = h_icon
+        proofs = sum(row["accepted"] for row in winners if row["pool"] is None)
+        proofs += len({row["pool"] for row in winners if row["pool"] is not None})
         return {
             "models": models,
             "harnesses": harnesses,
-            "proofs": sum(row["accepted"] for row in winners),
+            "proofs": proofs,
             "providers": sorted(providers.values(), key=lambda row: (-row["points"], -row["accepted"], row["name"])),
         }
 
     def claim_summary_for(self, conn, gap_id, now):
         rows = conn.execute("""
-            SELECT github_uid, lower(handle) AS handle_key, submitted_at,
-                   released_at, finished_at, verdict, expires_at
+            SELECT github_uid, lower(handle) AS handle_key, submitted_at, direct_submission,
+                   reward_pool_id, received_at, released_at, finished_at, verdict, expires_at
             FROM goldbach_leases
             WHERE gap = ?
         """, (gap_id,)).fetchall()
@@ -146,9 +150,14 @@ class ScoringMixin:
         interrupted = 0
         for row in rows:
             actor = actor_key(row)
+            still_live = row["expires_at"] > now or (row["reward_pool_id"] is not None and row["received_at"] is not None)
+            if row["direct_submission"]:
+                if row["released_at"] is None and row["finished_at"] is None and still_live:
+                    pending += 1
+                continue
             all_actors.add(actor)
             if row["released_at"] is None and row["finished_at"] is None:
-                if row["expires_at"] > now:
+                if still_live:
                     active_actors.add(actor)
                     if row["submitted_at"] is None:
                         working += 1
@@ -169,7 +178,7 @@ class ScoringMixin:
         winner = conn.execute("""
             SELECT COALESCE(points, 1) AS points
             FROM goldbach_leases LEFT JOIN goldbach_resolution_targets USING (gap)
-            WHERE kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL
+            WHERE reward_pool_id IS NULL AND kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL
               AND finished_at <= ? AND COALESCE(target, goldbach_leases.gap) = ?
             ORDER BY COALESCE(kernel_verified_at, finished_at), finished_at, run_id
             LIMIT 1
@@ -190,7 +199,7 @@ class ScoringMixin:
             "active_claimers": len(active_actors),
             "settled_points": settled_points,
             "claim_history": {
-                "total_claims": len(rows),
+                "total_claims": sum(not row["direct_submission"] for row in rows),
                 "unique_claimers": len(all_actors),
                 "accepted": accepted,
                 "rejected": rejected,
@@ -229,7 +238,10 @@ class ScoringMixin:
         now = int(time.time())
         with self.transaction() as conn:
             sessions, active = conn.execute("""
-                SELECT COUNT(*), COALESCE(SUM(expires_at > ? AND released_at IS NULL AND finished_at IS NULL), 0)
+                SELECT COUNT(*), COALESCE(SUM(
+                    (expires_at > ? OR (reward_pool_id IS NOT NULL AND received_at IS NOT NULL))
+                    AND released_at IS NULL AND finished_at IS NULL
+                ), 0)
                 FROM goldbach_leases
             """, (now,)).fetchone()
             assignments = self.active_assignments(conn, now)
@@ -240,7 +252,7 @@ class ScoringMixin:
                         SELECT claimed_at AS at, 'claimed' AS kind, gap AS lemma_id,
                                NULL AS handle, NULL AS pr, NULL AS run_id,
                                NULL AS head_sha, NULL AS reason, 0 AS stage
-                        FROM goldbach_leases
+                        FROM goldbach_leases WHERE direct_submission=0
                         UNION ALL
                         SELECT submitted_at, 'submitted', gap, NULL, NULL, NULL, NULL, NULL, 1
                         FROM goldbach_leases WHERE submitted_at IS NOT NULL
@@ -281,6 +293,7 @@ class ScoringMixin:
                                NULL, 3
                         FROM goldbach_leases
                         WHERE expires_at <= ? AND released_at IS NULL AND finished_at IS NULL
+                          AND NOT (reward_pool_id IS NOT NULL AND received_at IS NOT NULL)
                     )
                     SELECT at, kind, lemma_id, handle, pr, run_id, head_sha, reason FROM events
                     ORDER BY at DESC, stage DESC, lemma_id LIMIT 30
@@ -295,11 +308,13 @@ class ScoringMixin:
                                    ORDER BY COALESCE(kernel_verified_at, finished_at), finished_at, run_id
                                ) AS position
                         FROM goldbach_leases LEFT JOIN goldbach_resolution_targets USING (gap)
-                        WHERE kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL AND finished_at <= ?
+                        WHERE reward_pool_id IS NULL AND kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL AND finished_at <= ?
                     )
                     , contributions AS (
                         SELECT handle, finished_at, points, 1 AS proof, 0 AS cut
                         FROM accepted WHERE position = 1
+                        UNION ALL
+                        SELECT handle, credited_at, credit, 1, 0 FROM posted_reward_shares WHERE credited_at<=?
                         UNION ALL
                         SELECT l.handle, l.finished_at, {reductions.CREDIT_POINTS}, 0, 1
                         {reductions.AWARDED_CUTS} AND l.finished_at <= ?
@@ -322,8 +337,13 @@ class ScoringMixin:
                     FROM dated GROUP BY handle
                     HAVING SUM(points) > 0 OR SUM(proof) > 0 OR SUM(cut) > 0
                     ORDER BY points DESC, accepted DESC, latest_accepted_at DESC, handle
-                """, (now, now, now, now, now, now - 3600))
+                """, (now, now, now, now, now, now, now - 3600))
             ]
+            shared_extra = conn.execute(
+                """SELECT count(*)-count(DISTINCT reward_pool_id)
+                   FROM posted_reward_shares WHERE credited_at<=?""",
+                (now,),
+            ).fetchone()[0]
             agent_rankings = self.agent_rankings(conn, now)
         all_time = [
             {
@@ -357,7 +377,7 @@ class ScoringMixin:
                 "all_time": all_time,
                 "hour": hour,
                 "contributors": len(all_time),
-                "proofs": sum(row["accepted"] for row in all_time),
+                "proofs": sum(row["accepted"] for row in all_time) - shared_extra,
                 "latest_accepted_at": max((row["latest_accepted_at"] for row in all_time), default=None),
             },
         }

@@ -10,18 +10,23 @@
 
 import hashlib
 import json
+import os
 import re
+import secrets
 import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 
 from .config import (
     GAP_ID,
     SITE,
+    authenticated_login,
     command,
+    current_branch,
     save,
 )
-from .http_auth import NoRedirect, load_public_json, manifest_digest
+from .http_auth import NoRedirect, desk, load_public_json, manifest_digest
 
 
 def catalogue_status(problem, cache_dir):
@@ -137,3 +142,61 @@ def remove_released_stub(gap, kind):
     except OSError:
         pass
     return True
+
+
+def prepared_task(ident, kind, problem, base, cut_id=None):
+    request = {"gap": ident, "kind": kind}
+    if kind == "cut":
+        request["cut_id"] = cut_id or secrets.token_hex(12)
+    response = desk("prepare-task", request, problem=problem)
+    gap = response["gap"]
+    registry = (
+        json.loads(command("git", "show", f"{base}:research/gaps.json"))
+        if problem == "goldbach"
+        else json.loads(command("git", "show", f"{base}:research/problems.json"))[problem]
+    )
+    expected = next((entry for entry in registry["gaps"] if entry["id"] == ident), None)
+    if gap.get("id") != ident or response.get("kind") != kind or not matching_task(gap, expected, kind, problem):
+        raise SystemExit("The published target differs from the local catalogue. Update the checkout and retry.")
+    return gap
+
+
+def direct_receipt_path(git_dir, args):
+    head = command("git", "rev-parse", "HEAD")
+    key = hashlib.sha256("\n".join([args.problem, args.gap, args.kind, head]).encode()).hexdigest()
+    path = git_dir / f"goldbach-direct-{key}.json"
+    if path.is_file():
+        return path
+    if args.action == "status":
+        raise SystemExit("No direct submission receipt for this task at the current commit.")
+    base = command("git", "merge-base", "HEAD", "origin/main")
+    cut_id = None
+    if args.kind == "cut":
+        added = command("git", "diff", "--diff-filter=A", "--name-only", base, head)
+        match = re.fullmatch(r"lean/Conjectures/Cuts/Cut([0-9a-f]{24})\.lean", added)
+        if not match:
+            raise SystemExit("Commit the single Cut file returned by prepare.")
+        cut_id = match[1]
+    gap = prepared_task(args.gap, args.kind, args.problem, base, cut_id)
+    state = {
+        "direct": True,
+        "problem": args.problem,
+        "kind": args.kind,
+        "gap": gap,
+        "base": base,
+        "branch": current_branch(),
+        "handle": authenticated_login(),
+        "token": secrets.token_urlsafe(32),
+    }
+    # Publish a complete receipt once, even when two processes submit this checkout concurrently.
+    fd, tmp = tempfile.mkstemp(dir=git_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(state, out)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(tmp)
+    return path

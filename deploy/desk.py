@@ -5,8 +5,8 @@
 拆分后本文件只保留薄门面与事务封装，让各业务领域彼此隔离（例如改积分规则不再触碰认领或核验主路径）。
 
 【核心实现】
-- 提供 `Desk` 门面类，通过多继承装配 6 个业务 Mixin（Moderation / AuthRecover / Claim / Submissions / Verdicts / Scoring）。
-- 提供 SQLite 事务上下文 `transaction()` / `moderation_tx()`、网络标识哈希 `network_key()`、Webhook 验签 `signed()` 以及 `/api/desk/*` 路由分发 `dispatch()`。
+- 提供 `Desk` 门面类，通过多继承装配 8 个业务 Mixin（Moderation / Rewards / Display / AuthRecover / Claim / Submissions / Verdicts / Scoring）。
+- 提供 SQLite 事务上下文 `transaction()` / `moderation_tx()`、独立报备库 `display_db`、网络标识哈希 `network_key()`、Webhook 验签 `signed()` 以及 `/api/desk/*` 路由分发 `dispatch()`。
 - 通过 `_DeskModuleView` 向后兼容所有历史重导出与测试期 `unittest.mock.patch("deploy.desk.*")` 补丁。
 """
 
@@ -23,9 +23,11 @@ if __package__:
     from . import github_identity, reductions
     from .web.desk import auth_recover as _auth_recover
     from .web.desk import claim as _claim
+    from .web.desk import display as _display
     from .web.desk import models as _models
     from .web.desk import moderation as _moderation
     from .web.desk import protocol as _protocol
+    from .web.desk import rewards as _rewards
     from .web.desk import schema as _schema
     from .web.desk import scoring as _scoring
     from .web.desk import submissions as _submissions
@@ -35,9 +37,11 @@ else:
     import reductions
     from web.desk import auth_recover as _auth_recover
     from web.desk import claim as _claim
+    from web.desk import display as _display
     from web.desk import models as _models
     from web.desk import moderation as _moderation
     from web.desk import protocol as _protocol
+    from web.desk import rewards as _rewards
     from web.desk import schema as _schema
     from web.desk import scoring as _scoring
     from web.desk import submissions as _submissions
@@ -132,6 +136,8 @@ _DESK_MOD = _DeskModuleView(globals())
 
 class Desk(
     _moderation.ModerationMixin,
+    _rewards.RewardsMixin,
+    _display.DisplayMixin,
     _auth_recover.AuthRecoverMixin,
     _claim.ClaimMixin,
     _submissions.SubmissionsMixin,
@@ -160,6 +166,8 @@ class Desk(
                 if len(targets) == 1:
                     self.refutation_targets[gap_id] = targets[0]
         self.secret = secret
+        self.display_db = Path(db_path).with_name("task-display.sqlite3")
+        _schema.init_display_db(self.display_db)
         self.moderation_db = Path(db_path).with_name("actor-moderation.sqlite3")
         _schema.init_moderation_db(self.moderation_db)
         _schema.init_desk_db(self, openings)
@@ -197,6 +205,17 @@ class Desk(
         now = int(time.time())
         if path == "/api/desk/claim":
             return self.claim(body, client_ip, now, headers.get("X-Goldbach-Fleet"), headers.get("X-Goldbach-Auth"))
+        if path == "/api/desk/reward-receipt":
+            return self.reward_receipt(body, headers.get("X-Goldbach-Signature", ""), raw_body, now)
+        if path == "/api/desk/publication-window":
+            return self.publication_window(body, headers.get("X-Goldbach-Signature", ""), raw_body, now)
+        if path == "/api/desk/prepare-task":
+            with self.transaction() as conn:
+                return self.direct_task(conn, body)
+        if path == "/api/desk/submit-direct":
+            return self.submit_direct(body, headers.get("Authorization", ""), headers.get("X-Goldbach-Auth"), client_ip, now)
+        if path in {"/api/desk/display-register", "/api/desk/display-renew", "/api/desk/display-switch"}:
+            return self.display_lease(path.rsplit("-", 1)[1], body, headers.get("X-Goldbach-Auth"), now)
         if path == "/api/desk/auth-challenge":
             return self.auth_challenge(body, client_ip, now)
         if path == "/api/desk/auth-verify":

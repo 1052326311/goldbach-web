@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const siteSource = fs.readFileSync(path.join(__dirname, '../site.js'), 'utf8');
-const fnMatch = siteSource.match(/function taskClaimMetrics\(gap\)\s*\{[\s\S]*?\n  return grid;\n\}/);
+const fnMatch = siteSource.match(/function taskClaimMetrics\(gap\)\s*\{[\s\S]*?\r?\n  return grid;\r?\n\}/);
 assert.ok(fnMatch, 'taskClaimMetrics(gap) should exist in site.js');
 
 function escapeHtml(text) {
@@ -48,6 +48,19 @@ function renderMetrics(gap, lang = 'zh') {
   vm.runInNewContext(fnMatch[0], context);
   return context.taskClaimMetrics(gap);
 }
+
+test('shows shared funds awaiting verification after the upload cutoff', () => {
+  const gap = {resolved: true, reward_pool: {points: 100, opened_at: 10, closes_at: 3610, finalized_at: null}};
+  const html = renderMetrics(gap).outerHTML;
+  assert.match(html, /共享奖池 100 分/);
+  assert.match(html, /已截止，等待结算/);
+});
+
+test('renders independent task reports and pending verifications', () => {
+  const html = renderMetrics({ reported_users: 2, active_claims: 5, pending_verifications: 3 }).outerHTML;
+  assert.match(html, /2 人</);
+  assert.match(html, /3 份待核验/);
+});
 
 test('renders live score, anonymized active claimers, and history breakdown in Chinese', () => {
   const node = renderMetrics({

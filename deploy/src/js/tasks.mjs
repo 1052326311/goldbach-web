@@ -9,7 +9,7 @@
 
 import { loadDisclosure, loadTaskDetail, loadTaskPage } from './api.mjs';
 import { PAGE_SIZE, lang, locale, repository, strings } from './config.mjs';
-import { anchor, bindPromptCopy, closedClaimLabel, element, messageRow, runLink, verdictTag } from './dom.mjs';
+import { anchor, bindPromptCopy, closedClaimLabel, element, messageRow, reportLabel, runLink, verdictTag } from './dom.mjs';
 import { additionalProofEvidence, cutEvidence, taskClaimMetrics } from './evidence.mjs';
 import { appState, dom } from './state.mjs';
 
@@ -44,7 +44,9 @@ export function gapStatus(gap) {
 }
 
 export function canClaim(gap) {
-  return !gap.claims_closed && !gap.refutation && !gap.proved && !gap.resolved && (!assigned(gap) || gap.parallel === true);
+  if (gap.claims_closed) return false;
+  if (gap.reward_pool?.closes_at) return Date.now() < gap.reward_pool.closes_at * 1000;
+  return !gap.refutation && !gap.proved && !gap.resolved && (!assigned(gap) || gap.parallel === true);
 }
 
 export function rememberTasks(rows) {
@@ -142,7 +144,7 @@ export function drawGapDetail(gap) {
   if (extraProofs) {
     dom.detailContent.append(extraProofs);
   }
-  if (gap.refutation) {
+  if (gap.refutation && !canClaim(gap)) {
     if (!gap.refutation.handle) {
       const refPr = Number(gap.refutation.pr);
       const refHead = typeof gap.refutation.head === 'string' && /^[a-f0-9]{40}$/.test(gap.refutation.head) ? gap.refutation.head : '';
@@ -175,6 +177,8 @@ export function lemmaRow(gap) {
   button.type = 'button';
   button.addEventListener('click', () => openGap(gap.id));
   claim.append(element('code', gap.id, 'statement-id'), button);
+  const report = reportLabel(gap);
+  if (report) claim.append(element('span', report, 'row-context'));
   const context = programName(programOf(gap));
   if (Number.isSafeInteger(gap.points)) {
     const points = gap.points.toLocaleString(locale);

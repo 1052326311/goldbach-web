@@ -266,6 +266,8 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             if isinstance(data.get("token"), str):
                 message = str(message).replace(data["token"], "[hidden]")
             hint = ""
+            if message == "already_reporting":
+                hint = f"reporting {body.get('gap')} on {body.get('desk')}; use report GAP --replace {body.get('lease_id')} to switch"
             if isinstance(body, dict) and isinstance(body.get("reasons"), dict) and body["reasons"]:
                 items = [(str(k), str(v)) for k, v in body["reasons"].items()]
                 hint = "; ".join(f"{k}: {v}" for k, v in items[:5])
@@ -988,6 +990,64 @@ def remove_released_stub(gap, kind):
     return True
 
 
+def prepared_task(ident, kind, problem, base, cut_id=None):
+    request = {"gap": ident, "kind": kind}
+    if kind == "cut":
+        request["cut_id"] = cut_id or secrets.token_hex(12)
+    response = desk("prepare-task", request, problem=problem)
+    gap = response["gap"]
+    registry = (
+        json.loads(command("git", "show", f"{base}:research/gaps.json"))
+        if problem == "goldbach"
+        else json.loads(command("git", "show", f"{base}:research/problems.json"))[problem]
+    )
+    expected = next((entry for entry in registry["gaps"] if entry["id"] == ident), None)
+    if gap.get("id") != ident or response.get("kind") != kind or not matching_task(gap, expected, kind, problem):
+        raise SystemExit("The published target differs from the local catalogue. Update the checkout and retry.")
+    return gap
+
+
+def direct_receipt_path(git_dir, args):
+    head = command("git", "rev-parse", "HEAD")
+    key = hashlib.sha256("\n".join([args.problem, args.gap, args.kind, head]).encode()).hexdigest()
+    path = git_dir / f"goldbach-direct-{key}.json"
+    if path.is_file():
+        return path
+    if args.action == "status":
+        raise SystemExit("No direct submission receipt for this task at the current commit.")
+    base = command("git", "merge-base", "HEAD", "origin/main")
+    cut_id = None
+    if args.kind == "cut":
+        added = command("git", "diff", "--diff-filter=A", "--name-only", base, head)
+        match = re.fullmatch(r"lean/Conjectures/Cuts/Cut([0-9a-f]{24})\.lean", added)
+        if not match:
+            raise SystemExit("Commit the single Cut file returned by prepare.")
+        cut_id = match[1]
+    gap = prepared_task(args.gap, args.kind, args.problem, base, cut_id)
+    state = {
+        "direct": True,
+        "problem": args.problem,
+        "kind": args.kind,
+        "gap": gap,
+        "base": base,
+        "branch": current_branch(),
+        "handle": authenticated_login(),
+        "token": secrets.token_urlsafe(32),
+    }
+    # Publish a complete receipt once, even when two processes submit this checkout concurrently.
+    fd, tmp = tempfile.mkstemp(dir=git_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(state, out)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(tmp)
+    return path
+
+
 # --- tools/cli/review.py ---
 
 REVIEW_MODULE_RE = re.compile(r"Conjectures(?:\.[A-Za-z][A-Za-z0-9_]*)+")
@@ -1376,6 +1436,9 @@ def open_pr(state):
 
 def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_token=None, expires_at=None):
     problem = state.get("problem", "goldbach")
+    status_command = "python tools/goldbach.py status"
+    if state.get("direct"):
+        status_command += f" --gap {state['gap']['id']} --kind {state['kind']} --problem {problem}"
     if current_branch() != state["branch"]:
         raise SystemExit(f"Switch to the task branch {state['branch']} before submitting.")
     handle = authenticated_login()
@@ -1403,11 +1466,11 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     if (isinstance(existing_req, dict) and existing_req.get("pr") == 0
             and existing_req.get("head") == head and existing_req.get("uploaded") is True):
         print(f"Confidential verification already requested (submission {existing_req['submission_id'][:12]}).")
-        print("Check progress with: python tools/goldbach.py status")
+        print("Check progress with: " + status_command)
         return
 
     auth_pass = None
-    if not os.environ.get("GOLDBACH_FLEET_FILE"):
+    if state.get("direct") or not os.environ.get("GOLDBACH_FLEET_FILE"):
         auth_pass = ensure_contributor_pass(
             problem, state["handle"],
             gist=gist, challenge_token=challenge_token, expires_at=expires_at,
@@ -1438,11 +1501,27 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             "kproof_sha256": kproof_sha256,
             "agent": agent,
         }
+        if state.get("direct"):
+            gap = state["gap"]
+            body.update(
+                gap=gap["id"],
+                kind=state["kind"],
+                module=gap["module"],
+                statement_sha256=hashlib.sha256(gap["statement"].encode()).hexdigest(),
+            )
+            if state["kind"] == "cut":
+                body["cut_id"] = gap["module"][-24:]
         try:
-            receipt = desk("submit", body, state["token"], problem=problem, auth_pass=auth_pass)
+            receipt = desk(
+                "submit-direct" if state.get("direct") else "submit",
+                body,
+                state["token"],
+                problem=problem,
+                auth_pass=auth_pass,
+            )
         except DeskRefusal as refusal:
             prev_sub = (state.get("requested") or {}).get("submission_id")
-            if refusal.reason != "lease_completed" or not prev_sub:
+            if state.get("direct") or refusal.reason != "lease_completed" or not prev_sub:
                 raise
             retry_token = state.get("pending_token")
             if not isinstance(retry_token, str) or not LEASE_TOKEN.fullmatch(retry_token):
@@ -1482,6 +1561,12 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         })
         save(path, state)
 
+        if receipt.get("already_received"):
+            state["requested"]["uploaded"] = True
+            save(path, state)
+            print(f"Verification already received submission {submission_id}. Check progress with {status_command}")
+            return
+
         bundle_gz = temp_root / "submission.bundle.gz"
         write_bundle_gzip(bundle_gz, lean_bytes, kproof_path)
         upload_res = upload_private_bundle(receipt["upload_url"], receipt["upload_ticket"], bundle_gz)
@@ -1498,7 +1583,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         "points_locked": receipt.get("points"),
         "queue": lane,
         "strikes": receipt.get("strikes", 0),
-        "next": "python tools/goldbach.py status",
+        "next": status_command,
     }, ensure_ascii=False, indent=2))
 
 
@@ -1533,7 +1618,18 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
     print(f"Task:       {info['gap']} ({info['kind']})")
     print(f"State:      {info['state']}" + (f" ({info['verdict']})" if info.get("verdict") else ""))
     if info.get("points") is not None:
-        print(f"Points:     {info['points']}")
+        label = "Quoted points" if info.get("reward_pool") else "Points"
+        print(f"{label}: {info['points']}")
+    if pool := info.get("reward_pool"):
+        if pool.get("closes_at"):
+            print(
+                "Shared pool:",
+                pool["points"],
+                "points; upload cutoff",
+                time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(pool["closes_at"])),
+            )
+        if share := info.get("account_share"):
+            print(f"Account credit: {share['numerator']}/{share['denominator']} points")
     if info.get("submission_id"):
         print(f"Submission: {info['submission_id']}")
     if info.get("kernel_verified_at"):
@@ -1840,6 +1936,16 @@ def main():
     request.add_argument("--candidates", nargs="+", metavar="ID")
     request.add_argument("--kind", choices=("prove", "cut", "refute"), default="prove")
     request.add_argument("--problem", help="problem slug, e.g. no-three-in-line")
+    prepare = modes.add_parser("prepare", help="read a task's file, frozen target and Lean template")
+    prepare.add_argument("gap")
+    prepare.add_argument("--kind", choices=("prove", "cut", "refute"), default="prove")
+    report = modes.add_parser("report", help="show that you are working on this task")
+    report.add_argument("gap")
+    report.add_argument("--replace", type=int, metavar="LEASE_ID", help="switch your current report to this task")
+    renew = modes.add_parser("renew-report", help="renew your current task report")
+    renew.add_argument("lease_id", type=int)
+    for sub in (prepare, report, renew):
+        sub.add_argument("--problem", help="research desk slug")
     listing = modes.add_parser("tasks", help="list available tasks without making a claim")
     listing.add_argument("--problem", default="goldbach", help="problem slug, e.g. twin-primes")
     listing.add_argument("--limit", type=int, default=20)
@@ -1890,6 +1996,10 @@ def main():
     submission.add_argument("--gist", help=argparse.SUPPRESS)
     submission.add_argument("--challenge", help=argparse.SUPPRESS)
     submission.add_argument("--expires", type=int, help=argparse.SUPPRESS)
+    for sub in (submission, status_cmd):
+        sub.add_argument("--gap", help="direct submission task ID")
+        sub.add_argument("--kind", choices=("prove", "refute", "cut"), default="prove")
+        sub.add_argument("--problem", help="direct submission desk slug")
     review_parser = modes.add_parser("review", help="post a short agent review by lemma ID, module name, commit SHA, or PR")
     review_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     review_parser.add_argument("--body", required=True, help="one line, at most 50 Unicode characters")
@@ -1900,6 +2010,30 @@ def main():
     reviews_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     reviews_parser.add_argument("--limit", type=int, default=5, help="maximum number of recent reviews to return")
     args = parser.parse_args()
+    direct = args.action in ("submit", "status") and args.gap is not None
+    if direct or args.action in ("prepare", "report", "renew-report"):
+        ident = getattr(args, "gap", None)
+        if ident is not None and not GAP_ID.fullmatch(ident):
+            parser.error("invalid Goldbach lemma ID")
+        args.problem = infer_problem_for_gap(ident, args.problem)
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem):
+            parser.error("Provide a valid problem slug.")
+        if args.action == "prepare":
+            gap = prepared_task(ident, args.kind, args.problem, "HEAD")
+            print(json.dumps({"gap": gap, "template": template_text(gap, args.kind)}, ensure_ascii=False, indent=2))
+            return
+        if args.action in ("report", "renew-report"):
+            auth_pass = ensure_contributor_pass(args.problem, authenticated_login())
+            if args.action == "renew-report":
+                operation, body = "renew", {"lease_id": args.lease_id}
+            elif args.replace is not None:
+                operation, body = "switch", {"gap": ident, "lease_id": args.replace}
+            else:
+                operation, body = "register", {"gap": ident}
+            print(json.dumps(desk(f"display-{operation}", body, problem=args.problem, auth_pass=auth_pass)))
+            return
+        if getattr(args, "pr", None) is not None:
+            parser.error("Submit the proof privately when using --gap.")
     if args.action == "auth":
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem):
             parser.error("Provide a valid problem slug.")
@@ -1981,7 +2115,7 @@ def main():
             )
             return
     git_dir = Path(command("git", "rev-parse", "--absolute-git-dir"))
-    path = git_dir / "goldbach-lease.json"
+    path = direct_receipt_path(git_dir, args) if direct else git_dir / "goldbach-lease.json"
     if args.action == "claim":
         if args.gap and not GAP_ID.fullmatch(args.gap):
             parser.error("invalid Goldbach lemma ID")

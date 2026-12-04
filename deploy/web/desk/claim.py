@@ -32,7 +32,6 @@ from .protocol import (
     canonical_handle,
     error,
     fleet_pass,
-    positive_id,
     verify_contributor_pass,
 )
 
@@ -49,7 +48,9 @@ class ClaimMixin:
     @staticmethod
     def claim_counts(conn, now, gap=None, token_hash=None):
         query = """SELECT gap, COUNT(*) - COUNT(submitted_at), COUNT(submitted_at)
-                   FROM goldbach_leases WHERE expires_at > ? AND released_at IS NULL AND finished_at IS NULL"""
+                   FROM goldbach_leases
+                   WHERE (expires_at > ? OR (reward_pool_id IS NOT NULL AND received_at IS NOT NULL))
+                     AND released_at IS NULL AND finished_at IS NULL"""
         args = [now]
         if gap is not None:
             query += " AND gap = ?"
@@ -61,7 +62,7 @@ class ClaimMixin:
 
     def _claim_receipt(self, selected, gap, kind, token, expires, absolute, now, conn):
         active, pending = self.claim_counts(conn, now, selected, self.token_hash(token)).get(selected, (0, 0))
-        return {
+        receipt = {
             "discussion": {
                 "search_url": "https://github.com/search?" + urlencode({
                     "q": f'repo:CGandGameEngineLearner/goldbach-proofs in:title "{selected}"',
@@ -78,6 +79,14 @@ class ClaimMixin:
             "kind": kind,
             "lease": {"token": token, "expires_at": expires, "absolute_expires_at": absolute},
         }
+        if kind != "cut" and (pool := self.reward_pool(conn, gap)):
+            receipt["arbitration"] = {
+                "other_active_leases": active,
+                "first_accepted_proof_wins": False,
+                "note": "On-time private uploads that pass verification share the pool equally per GitHub UID.",
+            }
+            receipt["gap"].update(self.pool_summary(conn, gap))
+        return receipt
 
     def _validate_claim_request(self, body, client_ip, now, fleet, auth):
         handle = canonical_handle(body.get("handle"))
@@ -337,10 +346,11 @@ class ClaimMixin:
                 module, gap, mod_err = self._resolve_nonprove_module(conn, body, handle, selected, kind, gap)
                 if mod_err is not None:
                     return mod_err
+            pool = self.reward_pool(conn, gap, allocate=True) if kind != "cut" and not gap.get("answer_review") else None
             conn.execute("""
                 INSERT INTO goldbach_leases
-                    (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at, kind, target_module, github_uid)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at, kind, target_module, github_uid, reward_pool_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 self.token_hash(token),
                 selected,
@@ -353,5 +363,6 @@ class ClaimMixin:
                 kind,
                 module,
                 github_uid,
+                pool["id"] if pool else None,
             ))
             return 201, self._claim_receipt(selected, gap, kind, token, expires, absolute, now, conn)

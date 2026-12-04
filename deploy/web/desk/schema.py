@@ -4,8 +4,9 @@
 直接回应「表结构与业务逻辑深度耦合」痛点：把所有 `CREATE TABLE`、`ALTER TABLE` 增量迁移、索引构建和历史数据回填集中到独立模块，业务模块只管读写、不再掺杂建表逻辑。
 
 【核心实现】
-- `init_moderation_db()`：初始化跨研究台共享的 `actor-moderation.sqlite3`（身份映射表、惩罚状态表、封禁事件表）。
-- `init_desk_db()`：初始化单个猜想研究台库（租约、提交、裁决、积分调整、额外证明、拆题树、工作台心跳等全部表与索引），并自动补齐历史开放时间与结算积分。
+- `init_moderation_db()`：初始化跨研究台共享的 `actor-moderation.sqlite3`（身份映射表、审记事件表、手动封禁名单表）。
+- `init_display_db()`：初始化独立心跳报备库 `task-display.sqlite3`（`task_display_leases`，隔离高频 60 秒在线人数续租写锁）。
+- `init_desk_db()`：初始化单个猜想研究台库（租约、提交、裁决、共享奖池 `reward_pools` / 份额表 `reward_shares` 及视图 `public_reward_pools` / `posted_reward_shares`、积分调整、额外证明、拆题树、工作台心跳等全部表与索引）。
 """
 
 from contextlib import closing
@@ -18,6 +19,27 @@ else:
     import reductions
 
 from .protocol import NO_RESEARCH_DEADLINE
+
+
+def init_display_db(display_db):
+    """Initialize the cross-desk task-display heartbeat lease database (`task-display.sqlite3`)."""
+    with closing(sqlite3.connect(display_db)) as display, display:
+        display.execute("PRAGMA journal_mode=WAL")
+        display.executescript("""
+            CREATE TABLE IF NOT EXISTS task_display_leases (
+                lease_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                github_uid INTEGER NOT NULL UNIQUE,
+                desk TEXT NOT NULL,
+                gap TEXT NOT NULL,
+                statement_sha256 TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                renewed_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                CHECK(created_at <= renewed_at AND renewed_at < expires_at)
+            );
+            CREATE INDEX IF NOT EXISTS display_by_task
+                ON task_display_leases(desk, gap, statement_sha256, expires_at);
+        """)
 
 
 def init_moderation_db(moderation_db):
@@ -111,6 +133,42 @@ def init_desk_db(desk, openings):
             conn.execute("ALTER TABLE goldbach_leases ADD COLUMN github_uid INTEGER")
         if "source_sha256" not in columns:
             conn.execute("ALTER TABLE goldbach_leases ADD COLUMN source_sha256 TEXT")
+        if "reward_pool_id" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN reward_pool_id INTEGER")
+        if "received_at" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN received_at INTEGER")
+        if "receipt_id" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN receipt_id TEXT")
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS reward_pools (
+                id INTEGER PRIMARY KEY, target TEXT NOT NULL, version TEXT NOT NULL,
+                opener TEXT, points INTEGER, opened_at INTEGER, closes_at INTEGER, finalized_at INTEGER,
+                UNIQUE(target,version), CHECK(closes_at=opened_at+3600)
+            );
+            CREATE TABLE IF NOT EXISTS reward_shares (
+                pool_id INTEGER NOT NULL REFERENCES reward_pools(id), github_uid INTEGER NOT NULL,
+                submission TEXT NOT NULL UNIQUE, numerator INTEGER NOT NULL CHECK(numerator>0),
+                denominator INTEGER NOT NULL CHECK(denominator>0), PRIMARY KEY(pool_id,github_uid)
+            );
+            CREATE INDEX IF NOT EXISTS pending_pool ON reward_pools(closes_at) WHERE finalized_at IS NULL;
+            CREATE INDEX IF NOT EXISTS pool_submissions ON goldbach_leases(reward_pool_id,received_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS shared_receipt ON goldbach_leases(receipt_id) WHERE receipt_id IS NOT NULL;
+            CREATE VIEW IF NOT EXISTS public_reward_pools AS
+                SELECT p.*, l.handle AS opener_handle FROM reward_pools p
+                LEFT JOIN goldbach_leases l ON l.receipt_id=p.opener;
+            CREATE VIEW IF NOT EXISTS posted_reward_shares AS
+                SELECT l.*, p.finalized_at AS credited_at, s.numerator, s.denominator,
+                       (1.0*s.numerator/s.denominator) AS credit
+                FROM reward_shares s JOIN goldbach_leases l ON l.receipt_id=s.submission
+                JOIN reward_pools p ON p.id=s.pool_id WHERE p.finalized_at IS NOT NULL;
+        """)
+        pool_columns = {row[1] for row in conn.execute("PRAGMA table_info(reward_pools)")}
+        if "intake_closes_at" not in pool_columns:
+            conn.execute("ALTER TABLE reward_pools ADD COLUMN intake_closes_at INTEGER")
+        if "settlement_retry_at" not in pool_columns:
+            conn.execute("ALTER TABLE reward_pools ADD COLUMN settlement_retry_at INTEGER NOT NULL DEFAULT 0")
+        if "direct_submission" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN direct_submission INTEGER NOT NULL DEFAULT 0")
         if "kproof_sha256" not in columns:
             conn.execute("ALTER TABLE goldbach_leases ADD COLUMN kproof_sha256 TEXT")
         if "kernel_verified_at" not in columns:

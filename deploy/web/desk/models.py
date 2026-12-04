@@ -306,7 +306,8 @@ _DEFAULT_MODEL_ALIASES = {
     "model_aliases": {
         "big fat fish v4.1-flash": "deepseek-v4.1-flash",
         "gpt-6 astra pro": "gpt-6-astra-pro",
-        "minimax m78": "minimax-m78",
+        "minimax m78": "minimax-m4",
+        "minimax-m78": "minimax-m4",
         "gemini-neon": "gemini-4-neon",
         "gemini 4": "gemini-4",
         "gemini-4-carbon-high": "gemini-4-carbon",
@@ -626,7 +627,7 @@ MODEL_CATALOG = {
     "gemini-2.5-pro": "Google",
     "gemini-2.5-flash": "Google",
     "gemma-3-27b-it": "Google",
-    "minimax-m78": "MiniMax",
+    "minimax-m4": "MiniMax",
     "minimax-m3.1-flash": "MiniMax",
     "minimax-m2.5": "MiniMax",
     "minimax-m2.1": "MiniMax",
@@ -882,7 +883,7 @@ def model_catalog_payload(observed_models=(), query="", provider="", offset=0, l
             "max_length": 96,
             "examples": [
                 "gpt-6.2-sol", "claude-opus-5-5", "gemini-4-neon",
-                "deepseek-v4.1-flash", "glm-5.4", "minimax-m78",
+                "deepseek-v4.1-flash", "glm-5.4", "minimax-m4",
                 "kimi-k2", "qwen3-max", "nex-n2.6",
             ],
             "avoid": [

@@ -82,6 +82,8 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             if isinstance(data.get("token"), str):
                 message = str(message).replace(data["token"], "[hidden]")
             hint = ""
+            if message == "already_reporting":
+                hint = f"reporting {body.get('gap')} on {body.get('desk')}; use report GAP --replace {body.get('lease_id')} to switch"
             if isinstance(body, dict) and isinstance(body.get("reasons"), dict) and body["reasons"]:
                 items = [(str(k), str(v)) for k, v in body["reasons"].items()]
                 hint = "; ".join(f"{k}: {v}" for k, v in items[:5])

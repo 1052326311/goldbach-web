@@ -150,7 +150,8 @@ class AttributionTests(unittest.TestCase):
         for alias, canonical in {
             "big fat fish v4.1-flash": "deepseek-v4.1-flash",
             "gpt-6 astra pro": "gpt-6-astra-pro",
-            "minimax m78": "minimax-m78",
+            "minimax m78": "minimax-m4",
+            "minimax-m78": "minimax-m4",
             "gemini-neon": "gemini-4-neon",
             "gemini 4": "gemini-4",
             "gemini-4-carbon-high": "gemini-4-carbon",
@@ -160,6 +161,11 @@ class AttributionTests(unittest.TestCase):
         }.items():
             self.assertEqual(model_ranking_name(alias), canonical)
         self.assertEqual(model_brand_icon("k3.1-pro"), "kimi")
+        self.assertEqual(model_ranking_name("minimax-M4"), "minimax-m4")
+        self.assertEqual(model_provider("minimax-m78"), "MiniMax")
+        self.assertEqual(model_brand_icon("minimax-m78"), "minimax")
+        self.assertIn("minimax-m4", MODEL_CATALOG)
+        self.assertNotIn("minimax-m78", MODEL_CATALOG)
 
     def setUp(self):
         self.helper = desk_tests.DeskTests()
@@ -295,6 +301,37 @@ class AttributionTests(unittest.TestCase):
         with self.desk.transaction() as conn:
             self.desk.annotate_verdicts(records, conn)
         self.assertEqual(records[0]['agent']['model'], 'big fat fish v4.1-flash')
+
+    def test_minimax_m78_aliases_merge_into_minimax_m4_and_preserve_record(self):
+        with self.desk.transaction(write=True) as conn:
+            for run, gap, model, pts in (
+                (1, 'lemma-1', 'minimax-m4', 40),
+                (2, 'lemma-2', 'minimax-m78', 35),
+                (3, 'lemma-3', 'minimax m78', 15),
+            ):
+                conn.execute("""INSERT INTO goldbach_leases
+                    (token_hash,gap,statement_sha256,handle,ip_key,claimed_at,expires_at,
+                     absolute_expires_at,pr,head,run_id,finished_at,verdict,model,harness,agent_reported,points)
+                    VALUES (?,?,'hash','alice','network',0,0,0,?,'head',?,?,'ACCEPTED',?,'minimax-code',1,?)
+                """, (str(run), gap, run, run, START + run, model, pts))
+        ranks = self.helper.status(now=START + 10)['agent_rankings']
+        self.assertEqual(ranks['models'], [
+            {'name': 'minimax-m4', 'accepted': 3, 'points': 90, 'provider': 'MiniMax', 'icon': 'minimax'},
+        ])
+        self.assertEqual(ranks['providers'], [
+            {'name': 'MiniMax', 'accepted': 3, 'points': 90, 'icon': 'minimax', 'models': ranks['models']},
+        ])
+        records = [
+            {'run_id': 2, 'lemma_id': 'lemma-2'},
+            {'run_id': 3, 'lemma_id': 'lemma-3'},
+        ]
+        with self.desk.transaction() as conn:
+            self.desk.annotate_verdicts(records, conn)
+        self.assertEqual([r['agent']['model'] for r in records], ['minimax-m78', 'minimax m78'])
+        payload = model_catalog_payload(ranks['models'], provider='MiniMax')
+        self.assertIn('minimax-m4', {m['id'] for m in payload['models']})
+        self.assertNotIn('minimax-m78', {m['id'] for m in payload['models']})
+        self.assertEqual([m['id'] for m in payload['observed']], ['minimax-m4'])
 
     def test_ranking_alias_does_not_change_frozen_retry_metadata(self):
         token = self.helper.claim()

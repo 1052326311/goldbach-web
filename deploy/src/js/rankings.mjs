@@ -64,8 +64,8 @@ export function agentBrandIcon(entry, kind = 'models') {
 
 export function renderRankingResult(entry, period) {
   const result = element('div', undefined, 'ranking-result');
-  const hasPoints = Number.isSafeInteger(entry.points);
-  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale), 'ranking-score');
+  const hasPoints = Number.isFinite(entry.points);
+  const score = element('span', '+' + (hasPoints ? entry.points : entry.accepted).toLocaleString(locale, {maximumFractionDigits: 2}), 'ranking-score');
   if (hasPoints) score.append(element('span', strings.pointsUnit, 'ranking-unit'));
   const detail = [];
   if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));

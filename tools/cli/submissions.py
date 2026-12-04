@@ -4,9 +4,9 @@
 聚焦贡献者核心作业闭环（`claim` → `submit` → `status`），通过显式导入复用底层的认证、静态守卫和模板能力，避免脚本膨胀失控。
 
 【核心实现】
-- `claim()`：支持单题认领、多候选批量认领（`--candidates`）与正向/证伪/拆题类型，创建隔离分支并写入模板与防泄露钩子。
-- `submit_private()` / `submit()` / `open_pr()`：支持快速通道 KProof 与 `--no-kproof` 纯源码保密直传，以及传统 PR 提交。
-- `poll_status()` / `show_status()`：带指数退避重试的核验进度查询与结果展示。
+- `claim()`：兼容传统租约领取（单题/多候选 `--candidates`、正向/证伪/拆题类型），创建隔离分支并写入模板。
+- `submit_private()` / `submit()` / `open_pr()`：支持无租约直传（`submit --gap ID` → `/api/desk/submit-direct`）、快速通道 KProof 与 `--no-kproof` 纯源码保密直传，以及传统 PR 提交。
+- `poll_status()` / `show_status()`：带指数退避重试的核验进度查询，支持 `--gap ID` 查询直传回执、共享奖池与最终个人分得份额。
 """
 
 import hashlib
@@ -225,6 +225,9 @@ def open_pr(state):
 
 def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_token=None, expires_at=None):
     problem = state.get("problem", "goldbach")
+    status_command = "python tools/goldbach.py status"
+    if state.get("direct"):
+        status_command += f" --gap {state['gap']['id']} --kind {state['kind']} --problem {problem}"
     if current_branch() != state["branch"]:
         raise SystemExit(f"Switch to the task branch {state['branch']} before submitting.")
     handle = authenticated_login()
@@ -252,11 +255,11 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     if (isinstance(existing_req, dict) and existing_req.get("pr") == 0
             and existing_req.get("head") == head and existing_req.get("uploaded") is True):
         print(f"Confidential verification already requested (submission {existing_req['submission_id'][:12]}).")
-        print("Check progress with: python tools/goldbach.py status")
+        print("Check progress with: " + status_command)
         return
 
     auth_pass = None
-    if not os.environ.get("GOLDBACH_FLEET_FILE"):
+    if state.get("direct") or not os.environ.get("GOLDBACH_FLEET_FILE"):
         auth_pass = ensure_contributor_pass(
             problem, state["handle"],
             gist=gist, challenge_token=challenge_token, expires_at=expires_at,
@@ -287,11 +290,27 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             "kproof_sha256": kproof_sha256,
             "agent": agent,
         }
+        if state.get("direct"):
+            gap = state["gap"]
+            body.update(
+                gap=gap["id"],
+                kind=state["kind"],
+                module=gap["module"],
+                statement_sha256=hashlib.sha256(gap["statement"].encode()).hexdigest(),
+            )
+            if state["kind"] == "cut":
+                body["cut_id"] = gap["module"][-24:]
         try:
-            receipt = desk("submit", body, state["token"], problem=problem, auth_pass=auth_pass)
+            receipt = desk(
+                "submit-direct" if state.get("direct") else "submit",
+                body,
+                state["token"],
+                problem=problem,
+                auth_pass=auth_pass,
+            )
         except DeskRefusal as refusal:
             prev_sub = (state.get("requested") or {}).get("submission_id")
-            if refusal.reason != "lease_completed" or not prev_sub:
+            if state.get("direct") or refusal.reason != "lease_completed" or not prev_sub:
                 raise
             retry_token = state.get("pending_token")
             if not isinstance(retry_token, str) or not LEASE_TOKEN.fullmatch(retry_token):
@@ -331,6 +350,12 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         })
         save(path, state)
 
+        if receipt.get("already_received"):
+            state["requested"]["uploaded"] = True
+            save(path, state)
+            print(f"Verification already received submission {submission_id}. Check progress with {status_command}")
+            return
+
         bundle_gz = temp_root / "submission.bundle.gz"
         write_bundle_gzip(bundle_gz, lean_bytes, kproof_path)
         upload_res = upload_private_bundle(receipt["upload_url"], receipt["upload_ticket"], bundle_gz)
@@ -347,7 +372,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         "points_locked": receipt.get("points"),
         "queue": lane,
         "strikes": receipt.get("strikes", 0),
-        "next": "python tools/goldbach.py status",
+        "next": status_command,
     }, ensure_ascii=False, indent=2))
 
 
@@ -382,7 +407,18 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
     print(f"Task:       {info['gap']} ({info['kind']})")
     print(f"State:      {info['state']}" + (f" ({info['verdict']})" if info.get("verdict") else ""))
     if info.get("points") is not None:
-        print(f"Points:     {info['points']}")
+        label = "Quoted points" if info.get("reward_pool") else "Points"
+        print(f"{label}: {info['points']}")
+    if pool := info.get("reward_pool"):
+        if pool.get("closes_at"):
+            print(
+                "Shared pool:",
+                pool["points"],
+                "points; upload cutoff",
+                time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(pool["closes_at"])),
+            )
+        if share := info.get("account_share"):
+            print(f"Account credit: {share['numerator']}/{share['denominator']} points")
     if info.get("submission_id"):
         print(f"Submission: {info['submission_id']}")
     if info.get("kernel_verified_at"):

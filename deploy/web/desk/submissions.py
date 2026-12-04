@@ -5,13 +5,16 @@
 独立成模块并按动作拆成子方法后，每个状态转换路径一目了然。
 
 【核心实现】
-- 状态与在线统计：`lease_status()`（含最近失败核验诊断回传）、`online_workers()`（180 秒活跃窗口）。
-- `update_lease()` 分发至 `_handle_beat()`、`_handle_workbench_poll()`、`_handle_workbench_close()`、`_handle_release()`、`_handle_submit()`（同时支持公开 PR 与 `pr=0` 保密直传票据签发）。
+- 无租约保密直传：`direct_task()`（`/api/desk/prepare-task` 拉取冻结命题）与 `submit_direct()`（`/api/desk/submit-direct` 按 GitHub UID 直接建档并签发上传票据）。
+- 状态与在线统计：`lease_status()`（含共享奖池摘要、个人分得份额 `account_share` 与最近失败核验诊断）、`online_workers()`（180 秒活跃窗口）。
+- `update_lease()` 分发至 `_handle_beat()`、`_handle_workbench_poll()`、`_handle_workbench_close()`、`_handle_release()`、`_handle_submit()`（同时支持传统租约公开 PR 与保密直传）。
 """
 
+from contextlib import nullcontext
 import hmac
 import re
 import secrets
+import time
 
 if __package__ and __package__.startswith("deploy."):
     from ... import reductions
@@ -21,6 +24,7 @@ else:
 from .models import agent_metadata
 from .protocol import (
     HEAD,
+    NETWORK_HOURLY_LIMIT,
     RELEASE_REASONS,
     SHA256_HEX,
     SUBMISSION_SECONDS,
@@ -57,8 +61,8 @@ class SubmissionsMixin:
         elif lease["released_at"] is not None:
             state = "released"
         elif failed_check:
-            state = "error"
-        elif lease["expires_at"] <= now:
+            state = "retrying" if lease["reward_pool_id"] else "error"
+        elif lease["expires_at"] <= now and not (lease["reward_pool_id"] and lease["received_at"]):
             state = "expired"
         elif lease["kernel_verified_at"] is not None:
             state = "kernel_verified"
@@ -78,7 +82,7 @@ class SubmissionsMixin:
             "verdict": lease["verdict"],
             "points": lease["points"],
             "pr": lease["pr"],
-            "submission_id": lease["head"] if lease["pr"] == 0 else None,
+            "submission_id": (lease["receipt_id"] or lease["head"]) if lease["pr"] == 0 else None,
             "published_sha": lease["published_sha"],
             "run_id": lease["run_id"],
             "submitted_at": lease["submitted_at"],
@@ -94,6 +98,20 @@ class SubmissionsMixin:
                 **({"ban": ban} if ban is not None else {}),
             },
         }
+        if lease["reward_pool_id"]:
+            with self.transaction() as conn:
+                pool = conn.execute(
+                    "SELECT points,opened_at,closes_at,finalized_at FROM reward_pools WHERE id=?",
+                    (lease["reward_pool_id"],),
+                ).fetchone()
+                payload["reward_pool"] = dict(pool)
+                payload["received_at"] = lease["received_at"]
+                share = conn.execute(
+                    "SELECT numerator,denominator FROM reward_shares WHERE pool_id=? AND github_uid=?",
+                    (lease["reward_pool_id"], lease["github_uid"]),
+                ).fetchone()
+                if share:
+                    payload["account_share"] = dict(share)
         return 200, {k: v for k, v in payload.items() if v is not None}
 
     def _build_upload_ticket(self, conn, lease, github_uid, submission_id, source_sha256, kproof_sha256, sinfo, now):
@@ -114,6 +132,7 @@ class SubmissionsMixin:
             "handle": lease["handle"],
             "github_uid": github_uid,
             "submission_id": submission_id,
+            **({"shared_rewards": True} if lease["reward_pool_id"] else {}),
             "source_sha256": source_sha256,
             "kproof_sha256": kproof_sha256,
             "throttled": bool(sinfo["throttled"]),
@@ -154,7 +173,7 @@ class SubmissionsMixin:
 
     @staticmethod
     def _handle_release_action(conn, body, digest, lease, now):
-        if lease["run_id"] is not None:
+        if lease["run_id"] is not None or (lease["reward_pool_id"] and lease["received_at"]):
             return error(409, "check_already_started")
         reason = body.get("reason", "abandoned")
         if not isinstance(reason, str) or reason not in RELEASE_REASONS:
@@ -205,7 +224,13 @@ class SubmissionsMixin:
             return error(409, "lease_already_submitted")
 
         submission_id = secrets.token_hex(20)
+        if lease["reward_pool_id"]:
+            conn.execute("UPDATE goldbach_leases SET receipt_id=? WHERE token_hash=?", (submission_id, digest))
         points = reductions.CREDIT_POINTS if lease["kind"] == "cut" else self.points(lease["gap"], now, conn)
+        if lease["reward_pool_id"]:
+            locked, = conn.execute("SELECT points FROM reward_pools WHERE id=?", (lease["reward_pool_id"],)).fetchone()
+            if locked is not None:
+                points = locked
         expires = now + SUBMISSION_SECONDS
         conn.execute("""
             UPDATE goldbach_leases SET pr = 0, head = ?, submitted_at = ?, expires_at = ?,
@@ -287,12 +312,102 @@ class SubmissionsMixin:
             "absolute_expires_at": lease["absolute_expires_at"],
         }
 
-    def update_lease(self, action, body, authorization, now, *, auth=None, fleet=None):
+    def direct_task(self, conn, body, now=None):
+        gap_id, kind = body.get("gap"), body.get("kind", "prove")
+        if not isinstance(gap_id, str) or not isinstance(kind, str) or kind not in reductions.KINDS:
+            return error(400, "invalid_task")
+        gap = next(self.research_gaps(conn, gap_id), None)
+        if gap is None:
+            return error(404, "unknown_gap")
+        if gap.get("answer_review"):
+            return error(409, "answer_review_required")
+        if gap.get("claims_closed"):
+            return error(409, "task_closed")
+        pool = self.reward_pool(conn, gap) if kind != "cut" else None
+        cutoff = pool["closes_at"] if pool else None
+        if cutoff is not None:
+            if (now if now is not None else int(time.time())) >= cutoff:
+                return error(409, "reward_window_closed")
+        elif gap.get("refutation") or self.gap_is_resolved(conn, gap_id):
+            return error(409, "task_closed")
+        if kind == "cut":
+            if gap.get("cut_reason"):
+                return error(409, gap["cut_reason"])
+            nonce = body.get("cut_id")
+            if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{24}", nonce):
+                return error(400, "invalid_cut_id")
+            gap = reductions.target(gap, "Conjectures.Cuts.Cut" + nonce)
+        elif kind == "refute":
+            gap = reductions.target(gap, "Conjectures.Cuts.Refute" + reductions.digest(gap_id)[:24])
+        return 200, {"gap": gap, "kind": kind}
+
+    def submit_direct(self, body, authorization, auth, client_ip, now):
+        identity = verify_contributor_pass(self.secret, auth, now)
+        if not identity:
+            return error(401, "contributor_auth_required")
+        uid, handle = identity
+        token = TOKEN.fullmatch(authorization)
+        ip_key = self.network_key(client_ip)
+        if not token or not ip_key or "source_sha256" not in body or body.get("pr") is not None:
+            return error(400, "invalid_submission")
+        digest = self.token_hash(token[1])
+        with self.transaction(write=True) as conn:
+            existing = conn.execute("SELECT * FROM goldbach_leases WHERE token_hash=?", (digest,)).fetchone()
+            if existing is None:
+                status, result = self.direct_task(conn, body, now)
+                if status != 200:
+                    return status, result
+                gap = result["gap"]
+                sha = reductions.digest(gap["statement"])
+                if body.get("statement_sha256") != sha or body.get("module") != gap["module"]:
+                    return error(409, "task_version_changed")
+                # A direct submission enters the existing verification table only at submit time.
+                # The inner registration and ticket issue commit together or both roll back.
+                limit = conn.execute("""
+                    SELECT count(*) FROM goldbach_leases WHERE ip_key=? AND claimed_at>?
+                """, (ip_key, now - 3600)).fetchone()[0]
+                if limit >= NETWORK_HOURLY_LIMIT:
+                    return error(429, "network_submission_limit")
+                pool = self.reward_pool(conn, gap, allocate=True) if result["kind"] != "cut" else None
+                conn.execute("""
+                    INSERT INTO goldbach_leases(token_hash,gap,statement_sha256,handle,github_uid,ip_key,
+                        claimed_at,expires_at,absolute_expires_at,kind,target_module,direct_submission,reward_pool_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)
+                """, (digest, gap["id"], sha, handle, uid, ip_key, now, now + SUBMISSION_SECONDS,
+                      now + SUBMISSION_SECONDS, result["kind"], gap["module"], pool["id"] if pool else None))
+            elif (
+                not existing["direct_submission"]
+                or existing["github_uid"] != uid
+                or existing["gap"] != body.get("gap")
+                or existing["kind"] != body.get("kind", "prove")
+                or existing["target_module"] != body.get("module")
+                or existing["statement_sha256"] != body.get("statement_sha256")
+                or existing["submitted_at"] is None
+            ):
+                return error(409, "submission_key_conflict")
+            elif existing["run_id"] is not None or existing["received_at"] is not None:
+                try:
+                    agent = agent_metadata(body.get("agent"))
+                except ValueError as exc:
+                    return error(400, str(exc))
+                if (
+                    existing["source_sha256"] != body["source_sha256"]
+                    or existing["kproof_sha256"] != body.get("kproof_sha256")
+                    or any(existing[k] != v for k, v in agent.items())
+                ):
+                    return error(409, "submission_key_conflict")
+                return 200, {"submitted": True, "already_received": True, "submission_id": existing["receipt_id"] or existing["head"]}
+            status, result = self.update_lease("submit", body, authorization, now, auth=auth, connection=conn)
+            if status != 200:
+                conn.rollback()
+            return status, result
+
+    def update_lease(self, action, body, authorization, now, *, auth=None, fleet=None, connection=None):
         token = TOKEN.fullmatch(authorization)
         if token is None:
             return error(401, "invalid_lease")
         digest = self.token_hash(token[1])
-        with self.transaction(write=True) as conn:
+        with (nullcontext(connection) if connection is not None else self.transaction(write=True)) as conn:
             lease = conn.execute("SELECT * FROM goldbach_leases WHERE token_hash = ?", (digest,)).fetchone()
             if lease is None:
                 return error(401, "invalid_lease")
@@ -336,6 +451,16 @@ class SubmissionsMixin:
                     "expires_at": ban["expires_at"],
                     "permanent": ban["permanent"],
                 }
+
+            if lease["statement_sha256"] == reductions.digest(""):
+                return error(409, "reclaim_frozen_target")
+
+            if lease["reward_pool_id"]:
+                if not positive_id(github_uid) or "source_sha256" not in body or body.get("pr") not in (None, 0):
+                    return error(409, "shared_rewards_require_private_verified_submission")
+                cutoff, = conn.execute("SELECT closes_at FROM reward_pools WHERE id=?", (lease["reward_pool_id"],)).fetchone()
+                if cutoff is not None and now >= cutoff:
+                    return error(409, "reward_window_closed")
 
             if "source_sha256" in body and body.get("pr") in (None, 0):
                 return self._handle_private_submit(conn, body, digest, lease, github_uid, handle, auth, fleet, now)
