@@ -70,6 +70,11 @@ export function renderRankingResult(entry, period) {
   const detail = [];
   if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
   if (entry.cuts) detail.push(entry.cuts.toLocaleString(locale) + (lang === 'zh' ? ' 套拆题' : entry.cuts === 1 ? ' cut' : ' cuts'));
+  if (entry.heartbeat_points) {
+    detail.push(lang === 'zh'
+      ? `含心跳保底 +${entry.heartbeat_points.toLocaleString(locale)} 分`
+      : `incl. +${entry.heartbeat_points.toLocaleString(locale)} heartbeat bonus`);
+  }
   detail.push(period);
   result.append(score, element('span', detail.join(' · '), 'ranking-period'));
   return result;

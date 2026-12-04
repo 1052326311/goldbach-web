@@ -230,7 +230,8 @@ export function taskClaimMetrics(gap) {
   }
   if (Number.isInteger(gap.reported_users)) {
     addMetric(zh ? '正在做题（近 3 分钟报备）' : 'Working on this task (last 3 minutes)', zh ? `${fmt(gap.reported_users)} 人` : fmt(gap.reported_users),
-      zh ? `${fmt(pending)} 份待核验` : `${fmt(pending)} awaiting verification`);
+      zh ? `${fmt(pending)} 份待核验 · 连续心跳每满 1 小时保底 +1 分`
+        : `${fmt(pending)} awaiting verification · +1 guaranteed pt per continuous heartbeat hour`);
   } else {
     addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
   }

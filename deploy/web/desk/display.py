@@ -22,6 +22,8 @@ else:
     import reductions
 
 from .protocol import (
+    HEARTBEAT_BONUS_POINTS,
+    HEARTBEAT_BONUS_SECONDS,
     WORKBENCH_WINDOW,
     error,
     positive_id,
@@ -76,10 +78,11 @@ class DisplayMixin:
             deadline = now + WORKBENCH_WINDOW
             if action == "renew":
                 row = db.execute("""
-                    UPDATE task_display_leases SET renewed_at=max(renewed_at,?),expires_at=max(expires_at,?)
+                    UPDATE task_display_leases
+                    SET handle=?, renewed_at=max(renewed_at,?), expires_at=max(expires_at,?)
                     WHERE lease_id=? AND github_uid=? AND desk=? AND expires_at>?
-                    RETURNING lease_id,expires_at
-                """, (now, deadline, lease_id, uid, self.slug, now)).fetchone()
+                    RETURNING lease_id, gap, created_at, renewed_at, expires_at, credited_hours
+                """, (handle, now, deadline, lease_id, uid, self.slug, now)).fetchone()
             else:
                 if action == "switch":
                     deleted = db.execute(
@@ -90,13 +93,17 @@ class DisplayMixin:
                         return error(409, "stale_display_lease")
                 db.execute("DELETE FROM task_display_leases WHERE expires_at<=?", (now,))
                 row = db.execute("""
-                    INSERT INTO task_display_leases(github_uid,desk,gap,statement_sha256,created_at,renewed_at,expires_at)
-                    VALUES (?,?,?,?,?,?,?)
-                    ON CONFLICT(github_uid) DO UPDATE SET renewed_at=max(renewed_at,excluded.renewed_at),
+                    INSERT INTO task_display_leases(
+                        github_uid, desk, gap, statement_sha256, created_at, renewed_at, expires_at, handle, credited_hours
+                    )
+                    VALUES (?,?,?,?,?,?,?,?,0)
+                    ON CONFLICT(github_uid) DO UPDATE SET
+                        handle=excluded.handle,
+                        renewed_at=max(renewed_at,excluded.renewed_at),
                         expires_at=max(expires_at,excluded.expires_at)
                     WHERE desk=excluded.desk AND gap=excluded.gap AND statement_sha256=excluded.statement_sha256
-                    RETURNING lease_id,expires_at
-                """, (uid, self.slug, gap_id, sha, now, now, deadline)).fetchone()
+                    RETURNING lease_id, gap, created_at, renewed_at, expires_at, credited_hours
+                """, (uid, self.slug, gap_id, sha, now, now, deadline, handle)).fetchone()
             if row is None:
                 if action == "renew":
                     return error(410, "display_lease_inactive")
@@ -105,4 +112,58 @@ class DisplayMixin:
                     (uid,),
                 ).fetchone()
                 return 409, {"error": "already_reporting", "lease_id": active[0], "desk": active[1], "gap": active[2]}
-            return 200, {"lease_id": row[0], "expires_at": row[1]}
+            row_lease_id, row_gap, created_at, renewed_at, expires_at, credited_hours = row
+            elapsed = max(0, renewed_at - created_at)
+            completed_hours = elapsed // HEARTBEAT_BONUS_SECONDS
+            credited_now = 0
+            if completed_hours > credited_hours:
+                for hour_index in range(credited_hours + 1, completed_hours + 1):
+                    inserted = db.execute("""
+                        INSERT OR IGNORE INTO display_heartbeat_credits(
+                            desk, lease_id, hour_index, github_uid, handle, gap, points, credited_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (self.slug, row_lease_id, hour_index, uid, handle, row_gap, HEARTBEAT_BONUS_POINTS, now))
+                    if inserted.rowcount:
+                        credited_now += HEARTBEAT_BONUS_POINTS
+                db.execute(
+                    "UPDATE task_display_leases SET credited_hours=?, handle=? WHERE lease_id=?",
+                    (completed_hours, handle, row_lease_id),
+                )
+                credited_hours = completed_hours
+            total_bonus = db.execute(
+                "SELECT COALESCE(SUM(points), 0) FROM display_heartbeat_credits WHERE desk=? AND github_uid=?",
+                (self.slug, uid),
+            ).fetchone()[0]
+            return 200, {
+                "lease_id": row_lease_id,
+                "expires_at": expires_at,
+                "elapsed_seconds": elapsed,
+                "credited_hours": credited_hours,
+                "credited_now": credited_now,
+                "heartbeat_bonus_points": total_bonus,
+                "next_bonus_at": created_at + (credited_hours + 1) * HEARTBEAT_BONUS_SECONDS,
+            }
+
+    def heartbeat_ranking_totals(self, now):
+        with closing(sqlite3.connect(self.display_db, timeout=5)) as db:
+            rows = db.execute("""
+                SELECT lower(handle) AS key,
+                       MAX(handle) AS handle,
+                       SUM(points) AS points,
+                       SUM(CASE WHEN credited_at >= ? THEN points ELSE 0 END) AS hour_points,
+                       MAX(credited_at) AS latest_at,
+                       MAX(CASE WHEN credited_at >= ? THEN credited_at END) AS hour_latest
+                FROM display_heartbeat_credits
+                WHERE desk = ? AND credited_at <= ?
+                GROUP BY lower(handle)
+            """, (now - 3600, now - 3600, self.slug, now)).fetchall()
+        return {
+            key: {
+                "handle": handle,
+                "points": points,
+                "hour_points": hour_points,
+                "latest_at": latest_at,
+                "hour_latest": hour_latest,
+            }
+            for key, handle, points, hour_points, latest_at, hour_latest in rows
+        }

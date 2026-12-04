@@ -140,6 +140,12 @@ class PostRoutesMixin:
                 status, result = desk.dispatch(path, body, self.headers, str(self.client_ip()), raw)
                 if path == "/api/desk/published" and status == 200:
                     app.invalidate_desk_cache(desk, verdicts=True)
+                elif (
+                    status == 200
+                    and path in {"/api/desk/display-register", "/api/desk/display-renew"}
+                    and result.get("credited_now")
+                ):
+                    app.invalidate_desk_cache(desk)
                 elif status in (200, 201) and path in {
                     "/api/desk/claim",
                     "/api/desk/submit",

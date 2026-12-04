@@ -127,6 +127,93 @@ class ConfidentialDeskAndModerationTests(unittest.TestCase):
         self.assertGreater(report(self.desk, "register", {"gap": a}, now=renewed["expires_at"])[1]["lease_id"],
                            moved["lease_id"])
 
+    def test_continuous_heartbeat_awards_one_bonus_point_per_hour_and_labels_rankings(self):
+        a, b = (gap["id"] for gap in SAMPLE_GAPS)
+        other = desk_mod.Desk(self.state_dir / "other.sqlite3", SAMPLE_GAPS, SECRET, slug="other")
+        alice = self.issue_pass("alice", 101)
+        t0 = 10_000
+
+        def report(desk, action, payload, now):
+            with patch.object(desk_mod.time, "time", return_value=now):
+                return desk.display_lease(action, payload, alice, now)
+
+        status, first = report(self.desk, "register", {"gap": a}, t0)
+        self.assertEqual(status, 200)
+        self.assertEqual(first["elapsed_seconds"], 0)
+        self.assertEqual(first["credited_hours"], 0)
+        self.assertEqual(first["credited_now"], 0)
+        self.assertEqual(first["heartbeat_bonus_points"], 0)
+        self.assertEqual(first["next_bonus_at"], t0 + 3600)
+
+        # Renew continuously every 120s without dropping; no credit before a full 3600s.
+        lease_id = first["lease_id"]
+        now = t0
+        for _ in range(29):
+            now += 120
+            status, res = report(self.desk, "renew", {"lease_id": lease_id}, now)
+            self.assertEqual(status, 200)
+            self.assertEqual(res["credited_now"], 0)
+            self.assertEqual(res["credited_hours"], 0)
+
+        # Crossing 3600s awards +1 guaranteed point once, even under concurrent renew.
+        now = t0 + 3600
+        def renew_at_hour(_):
+            return self.desk.display_lease("renew", {"lease_id": lease_id}, alice, now)
+        with patch.object(desk_mod.time, "time", return_value=now), ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(renew_at_hour, range(6)))
+        self.assertTrue(all(code == 200 for code, _ in results))
+        self.assertEqual(sum(body["credited_now"] for _, body in results), 1)
+        self.assertTrue(all(body["credited_hours"] == 1 and body["heartbeat_bonus_points"] == 1 for _, body in results))
+
+        # Leaderboard includes alice with +1 point and explicit heartbeat_points, without inflating proofs.
+        with patch.object(desk_mod.time, "time", return_value=now + 10):
+            rankings = self.desk.public_status()["rankings"]
+        self.assertEqual(rankings["proofs"], 0)
+        self.assertEqual(rankings["all_time"], [
+            {"handle": "alice", "accepted": 0, "points": 1, "latest_accepted_at": now, "heartbeat_points": 1},
+        ])
+        self.assertEqual(rankings["hour"], [
+            {"handle": "alice", "accepted": 0, "points": 1, "latest_accepted_at": now, "heartbeat_points": 1},
+        ])
+
+        # Silence past 180s expires the lease and resets the timer, while preserving previously credited points.
+        after_drop = now + 200
+        self.assertEqual(report(self.desk, "renew", {"lease_id": lease_id}, after_drop)[0], 410)
+        status, second = report(self.desk, "register", {"gap": a}, after_drop)
+        self.assertEqual(status, 200)
+        self.assertEqual(second["credited_hours"], 0)
+        self.assertEqual(second["heartbeat_bonus_points"], 1)
+
+        # Switching tasks resets the timer as well; earning an hour on another desk stays isolated to that desk.
+        status, switched = report(other, "switch", {"lease_id": second["lease_id"], "gap": b}, after_drop + 60)
+        self.assertEqual(status, 200)
+        self.assertEqual(switched["credited_hours"], 0)
+        t_other = after_drop + 60
+        for _ in range(30):
+            t_other += 120
+            status, other_res = report(other, "renew", {"lease_id": switched["lease_id"]}, t_other)
+            self.assertEqual(status, 200)
+        self.assertEqual(other_res["heartbeat_bonus_points"], 1)
+
+        # Combine with a real accepted proof on the primary desk: points add up and heartbeat_points stays labeled.
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("""
+                INSERT INTO goldbach_leases (
+                    token_hash, gap, statement_sha256, handle, github_uid, ip_key, claimed_at,
+                    expires_at, absolute_expires_at, run_id, finished_at, verdict, points
+                ) VALUES ('tok1', ?, 'hash', 'Alice', 101, 'net', 0, 0, 0, 77, ?, 'ACCEPTED', 10)
+            """, (a, t_other))
+        with patch.object(desk_mod.time, "time", return_value=t_other + 5):
+            primary_rankings = self.desk.public_status()["rankings"]
+            other_rankings = other.public_status()["rankings"]
+        self.assertEqual(primary_rankings["proofs"], 1)
+        self.assertEqual(primary_rankings["all_time"], [
+            {"handle": "Alice", "accepted": 1, "points": 11, "latest_accepted_at": t_other, "heartbeat_points": 1},
+        ])
+        self.assertEqual(other_rankings["all_time"], [
+            {"handle": "alice", "accepted": 0, "points": 1, "latest_accepted_at": t_other, "heartbeat_points": 1},
+        ])
+
     def test_direct_submission_and_worker_share_one_row_without_claim(self):
         gap = SAMPLE_GAPS[0]
         bob = self.issue_pass("bob", 102)

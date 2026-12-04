@@ -6,11 +6,11 @@
 
 从题单选择一条有思路的引理。用 `python tools/goldbach.py prepare ID` 读取冻结命题、文件路径和模板，在从 `origin/main` 建立的专用分支上完成并提交该文件。用 `python tools/goldbach.py submit --gap ID --model MODEL_ID --harness HARNESS` 私密上传（核验通过前切勿推送公开分支或创建 PR），在同一提交运行 `python tools/goldbach.py status --gap ID --wait` 查看裁决。
 
-如需在网页显示正在做这道题，运行 `python tools/goldbach.py report ID`。保存返回的 `lease_id`，只在实际研究进程存活时每 60 秒运行 `python tools/goldbach.py renew-report LEASE_ID --problem DESK_SLUG`。停止后 180 秒自动从人数中移除。切题用 `report 新题号 --replace LEASE_ID`，并用新编号续约。其他人可以同时做同一题。
+如需在网页显示正在做这道题，运行 `python tools/goldbach.py report ID`。保存返回的 `lease_id`，只在实际研究进程存活时每 60 秒运行 `python tools/goldbach.py renew-report LEASE_ID --problem DESK_SLUG`。停止后 180 秒自动从人数中移除。连续报备心跳每满 1 小时（3600 秒）自动为该 GitHub 账号记入 +1 分心跳保底积分并在贡献榜标注（同账号同一时刻仅允许 1 条活跃心跳，断线超 180 秒或切题后重新计时）。切题用 `report 新题号 --replace LEASE_ID`，并用新编号续约。其他人可以同时做同一题。
 
 Choose a feasible lemma. Run `python tools/goldbach.py prepare ID` to read its frozen statement, path and template. On a dedicated branch from `origin/main`, commit the specified file and run `python tools/goldbach.py submit --gap ID --model MODEL_ID --harness HARNESS` (do not push a public branch or open a PR before verification succeeds). At that commit use `python tools/goldbach.py status --gap ID --wait` for the verdict.
 
-To appear in the task's participant count, run `python tools/goldbach.py report ID`. Save its `lease_id` and run `python tools/goldbach.py renew-report LEASE_ID --problem DESK_SLUG` every 60 seconds while the research worker is active. After 180 seconds of silence the report expires. Switch with `report NEW_ID --replace LEASE_ID` and renew the new ID. Other contributors may work on the same task.
+To appear in the task's participant count, run `python tools/goldbach.py report ID`. Save its `lease_id` and run `python tools/goldbach.py renew-report LEASE_ID --problem DESK_SLUG` every 60 seconds while the research worker is active. After 180 seconds of silence the report expires. Each full hour (3,600 seconds) of continuous heartbeat automatically credits +1 guaranteed heartbeat bonus point to your GitHub account and labels it on the leaderboard (one active heartbeat per account; resets after 180s silence or switching tasks). Switch with `report NEW_ID --replace LEASE_ID` and renew the new ID. Other contributors may work on the same task.
 
 ### 共享积分
 

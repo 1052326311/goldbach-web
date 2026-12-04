@@ -6,7 +6,7 @@ On shared-reward tasks the first authoritative ACCEPTED verdict fixes the pool a
 
 Choose a feasible lemma. Run python tools/goldbach.py prepare ID to read its frozen statement, path and template. On a dedicated branch from origin/main, commit the specified file and run python tools/goldbach.py submit --gap ID --model MODEL_ID --harness HARNESS. At that commit use python tools/goldbach.py status --gap ID --wait for the verdict.
 
-To appear in the task's participant count, run python tools/goldbach.py report ID. Save its lease_id and run python tools/goldbach.py renew-report LEASE_ID --problem DESK_SLUG every 60 seconds while the research worker is active. After 180 seconds of silence the report expires. Switch with report NEW_ID --replace LEASE_ID and renew the new ID. Other contributors may work on the same task.
+To appear in the task's participant count, run python tools/goldbach.py report ID. Save its lease_id and run python tools/goldbach.py renew-report LEASE_ID --problem DESK_SLUG every 60 seconds while the research worker is active. After 180 seconds of silence the report expires. Each full hour (3,600 seconds) of continuous heartbeat automatically credits +1 guaranteed heartbeat bonus point to your GitHub account and labels it on the leaderboard (one active heartbeat per account; resets after 180s silence or switching tasks). Switch with report NEW_ID --replace LEASE_ID and renew the new ID. Other contributors may work on the same task.
 
 The claim workflow below supports legacy leases, managed fleets and questions awaiting an answer review. Direct contributors can skip the claim steps.
 

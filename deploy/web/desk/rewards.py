@@ -146,3 +146,53 @@ class RewardsMixin:
                 "wait_seconds": max(0, row["closes_at"] - now),
                 "canonical": bool(row["canonical"]),
             }
+
+
+def merge_heartbeat_rankings(first_acceptances, heartbeat_totals):
+    """Merge proof/cut/share leaderboard rows with continuous-heartbeat bonus totals."""
+    merged = {}
+    for row in first_acceptances:
+        key = row["handle"].lower()
+        entry = merged.get(key)
+        if entry is None:
+            merged[key] = {
+                "handle": row["handle"], "accepted": row["accepted"], "cuts": row["cuts"],
+                "points": row["points"], "heartbeat_points": 0,
+                "latest_accepted_at": row["latest_accepted_at"],
+                "hour_accepted": row["hour_accepted"], "hour_cuts": row["hour_cuts"],
+                "hour_points": row["hour_points"], "hour_heartbeat_points": 0,
+                "hour_latest": row["hour_latest"],
+            }
+        else:
+            entry["accepted"] += row["accepted"]
+            entry["cuts"] += row["cuts"]
+            entry["points"] += row["points"]
+            entry["latest_accepted_at"] = max(entry["latest_accepted_at"], row["latest_accepted_at"])
+            entry["hour_accepted"] += row["hour_accepted"]
+            entry["hour_cuts"] += row["hour_cuts"]
+            entry["hour_points"] += row["hour_points"]
+            if row["hour_latest"]:
+                entry["hour_latest"] = max(entry["hour_latest"] or 0, row["hour_latest"])
+    for key, hb in heartbeat_totals.items():
+        entry = merged.get(key)
+        if entry is None:
+            merged[key] = {
+                "handle": hb["handle"], "accepted": 0, "cuts": 0,
+                "points": hb["points"], "heartbeat_points": hb["points"],
+                "latest_accepted_at": hb["latest_at"],
+                "hour_accepted": 0, "hour_cuts": 0,
+                "hour_points": hb["hour_points"], "hour_heartbeat_points": hb["hour_points"],
+                "hour_latest": hb["hour_latest"],
+            }
+        else:
+            entry["points"] += hb["points"]
+            entry["heartbeat_points"] += hb["points"]
+            entry["latest_accepted_at"] = max(entry["latest_accepted_at"], hb["latest_at"])
+            if hb["hour_points"]:
+                entry["hour_points"] += hb["hour_points"]
+                entry["hour_heartbeat_points"] += hb["hour_points"]
+                entry["hour_latest"] = max(entry["hour_latest"] or 0, hb["hour_latest"])
+    return sorted(
+        merged.values(),
+        key=lambda row: (-row["points"], -row["accepted"], -row["latest_accepted_at"], row["handle"]),
+    )

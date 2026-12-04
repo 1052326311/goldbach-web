@@ -345,12 +345,16 @@ class ScoringMixin:
                 (now,),
             ).fetchone()[0]
             agent_rankings = self.agent_rankings(conn, now)
+        from .rewards import merge_heartbeat_rankings
+
+        ranked_all = merge_heartbeat_rankings(first_acceptances, self.heartbeat_ranking_totals(now))
         all_time = [
             {
                 **{key: row[key] for key in ("handle", "accepted", "points", "latest_accepted_at")},
                 **({"cuts": row["cuts"]} if row["cuts"] else {}),
+                **({"heartbeat_points": row["heartbeat_points"]} if row["heartbeat_points"] else {}),
             }
-            for row in first_acceptances
+            for row in ranked_all
         ]
         hour = sorted(
             (
@@ -360,8 +364,9 @@ class ScoringMixin:
                     "points": row["hour_points"],
                     "latest_accepted_at": row["hour_latest"],
                     **({"cuts": row["hour_cuts"]} if row["hour_cuts"] else {}),
+                    **({"heartbeat_points": row["hour_heartbeat_points"]} if row["hour_heartbeat_points"] else {}),
                 }
-                for row in first_acceptances
+                for row in ranked_all
                 if row["hour_accepted"] or row["hour_cuts"] or row["hour_points"] > 0
             ),
             key=lambda row: (-row["points"], -row["accepted"], -row["latest_accepted_at"], row["handle"]),

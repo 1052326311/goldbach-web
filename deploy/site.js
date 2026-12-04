@@ -824,7 +824,8 @@ function taskClaimMetrics(gap) {
   }
   if (Number.isInteger(gap.reported_users)) {
     addMetric(zh ? '正在做题（近 3 分钟报备）' : 'Working on this task (last 3 minutes)', zh ? `${fmt(gap.reported_users)} 人` : fmt(gap.reported_users),
-      zh ? `${fmt(pending)} 份待核验` : `${fmt(pending)} awaiting verification`);
+      zh ? `${fmt(pending)} 份待核验 · 连续心跳每满 1 小时保底 +1 分`
+        : `${fmt(pending)} awaiting verification · +1 guaranteed pt per continuous heartbeat hour`);
   } else {
     addMetric(zh ? '目前认领情况' : 'Current claims', currentPrimary, currentSub);
   }
@@ -1221,6 +1222,11 @@ function renderRankingResult(entry, period) {
   const detail = [];
   if (hasPoints && Number.isSafeInteger(entry.accepted)) detail.push(strings.verifiedCount(entry.accepted));
   if (entry.cuts) detail.push(entry.cuts.toLocaleString(locale) + (lang === 'zh' ? ' 套拆题' : entry.cuts === 1 ? ' cut' : ' cuts'));
+  if (entry.heartbeat_points) {
+    detail.push(lang === 'zh'
+      ? `含心跳保底 +${entry.heartbeat_points.toLocaleString(locale)} 分`
+      : `incl. +${entry.heartbeat_points.toLocaleString(locale)} heartbeat bonus`);
+  }
   detail.push(period);
   result.append(score, element('span', detail.join(' · '), 'ranking-period'));
   return result;

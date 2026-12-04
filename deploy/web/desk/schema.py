@@ -72,13 +72,36 @@ def init_display_db(display_db):
                     created_at INTEGER NOT NULL,
                     renewed_at INTEGER NOT NULL,
                     expires_at INTEGER NOT NULL,
+                    handle TEXT NOT NULL DEFAULT '',
+                    credited_hours INTEGER NOT NULL DEFAULT 0,
                     CHECK(created_at <= renewed_at AND renewed_at < expires_at)
                 );
                 CREATE INDEX IF NOT EXISTS display_by_task
                     ON task_display_leases(desk, gap, statement_sha256, expires_at);
                 CREATE INDEX IF NOT EXISTS display_by_expires
                     ON task_display_leases(expires_at);
+                CREATE TABLE IF NOT EXISTS display_heartbeat_credits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    desk TEXT NOT NULL,
+                    lease_id INTEGER NOT NULL,
+                    hour_index INTEGER NOT NULL CHECK(hour_index >= 1),
+                    github_uid INTEGER NOT NULL,
+                    handle TEXT NOT NULL,
+                    gap TEXT NOT NULL,
+                    points INTEGER NOT NULL DEFAULT 1 CHECK(points > 0),
+                    credited_at INTEGER NOT NULL,
+                    UNIQUE(lease_id, hour_index)
+                );
+                CREATE INDEX IF NOT EXISTS heartbeat_credits_desk_time
+                    ON display_heartbeat_credits(desk, credited_at);
+                CREATE INDEX IF NOT EXISTS heartbeat_credits_uid
+                    ON display_heartbeat_credits(github_uid, credited_at);
             """)
+            display_cols = {row[1] for row in display.execute("PRAGMA table_info(task_display_leases)")}
+            if "handle" not in display_cols:
+                display.execute("ALTER TABLE task_display_leases ADD COLUMN handle TEXT NOT NULL DEFAULT ''")
+            if "credited_hours" not in display_cols:
+                display.execute("ALTER TABLE task_display_leases ADD COLUMN credited_hours INTEGER NOT NULL DEFAULT 0")
 
 
 def init_moderation_db(moderation_db):
