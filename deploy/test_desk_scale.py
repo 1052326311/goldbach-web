@@ -21,6 +21,7 @@ from contextlib import closing
 from http.client import HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlencode
+from unittest.mock import patch
 
 from deploy.desk import QUEUE_BATCH, fleet_pass
 
@@ -102,11 +103,13 @@ with Server(('127.0.0.1', 0), FixtureHandler) as server:
         self.server.wait(timeout=10)
         self.server.stdout.close()
 
-    def request(self, path, body=None, *, token=None, signed=False, ip=None, ticket=None, expected=200, text=False):
+    def request(self, path, body=None, *, token=None, signed=False, ip=None, ticket=None, auth=None, extra_headers=None, expected=200, text=False):
         raw = json.dumps(body).encode() if body is not None else None
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
+        if auth:
+            headers["X-Goldbach-Auth"] = auth
         if signed:
             headers["X-Goldbach-Signature"] = "sha256=" + hmac.new(self.secret, raw, hashlib.sha256).hexdigest()
         if ip:
@@ -114,6 +117,8 @@ with Server(('127.0.0.1', 0), FixtureHandler) as server:
             headers["X-Goldbach-Client-IP"] = ip
         if ticket:
             headers["X-Goldbach-Fleet"] = ticket
+        if extra_headers:
+            headers.update(extra_headers)
         with closing(HTTPSConnection("127.0.0.1", self.port, timeout=45, context=self.context)) as conn:
             conn.request("POST" if raw is not None else "GET", path, body=raw, headers=headers)
             response = conn.getresponse()
@@ -124,6 +129,68 @@ with Server(('127.0.0.1', 0), FixtureHandler) as server:
                       else json.load(response))
             self.assertEqual(response.status, expected, (path, result.get("error")))
             return result
+
+
+class SharedRewardDeskTest(DeskServerTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"GOLDBACH_SHARED_REWARDS": "1"}))
+        super().setUp()
+
+    def test_closed_task_with_open_pool_is_excluded_from_task_list(self):
+        gaps = json.loads((self.folder / "gaps.json").read_text(encoding="utf-8"))["gaps"]
+        gap = next(g for g in gaps if g.get("claims_closed") and g.get("statement"))
+        version = hashlib.sha256(gap["statement"].encode()).hexdigest()
+        now = int(time.time())
+        with closing(sqlite3.connect(self.folder / "verdicts.sqlite3")) as db, db:
+            db.execute("""INSERT INTO reward_pools(target,version,opened_at,closes_at,points)
+                          VALUES (?,?,?,?,?)""", (gap["id"], version, now, now + 3600, 99999999))
+        detail = self.request("/api/task?lemma=" + gap["id"])
+        self.assertTrue(detail["claims_closed"])
+        self.assertEqual(detail["reward_pool"]["closes_at"], now + 3600)
+        self.assertNotIn(gap["id"], [g["id"] for g in self.request("/api/tasks?limit=100")["tasks"]])
+        self.request("/api/desk/prepare-task", {"gap": gap["id"]}, expected=409)
+
+    def test_private_submission_opens_public_grace_period_and_holds_source(self):
+        from deploy.desk import contributor_pass
+        desk = "/problems/log-rank"
+        ident = self.request(desk + "/api/tasks?limit=1")["tasks"][0]["id"]
+        task = self.request(desk + "/api/desk/prepare-task", {"gap": ident})["gap"]
+        now = int(time.time())
+        sha = hashlib.sha256(task["statement"].encode()).hexdigest()
+        body = {"gap": ident, "module": task["module"], "statement_sha256": sha, "source_sha256": "a" * 64,
+                "agent": {"model": "demo", "harness": "codex"}}
+        auth = contributor_pass(self.secret, 42, "alice", now + 3600)
+        sub = self.request(desk + "/api/desk/submit-direct", body, auth=auth, token=secrets.token_urlsafe(32))
+        head = sub["submission_id"]
+        receipt = {"gap": ident, "submission": head, "received_at": now, "source_sha256": "a" * 64}
+        self.request("/api/desk/reward-receipt", receipt, expected=401)
+        self.request("/api/desk/reward-receipt", receipt, signed=True)
+        self.request("/api/desk/authorize", {"gap": ident, "pr": 0, "head": head, "handle": "alice", "run_id": 501,
+                     "statement_sha256": sha, "module": task["module"]}, signed=True)
+        record = {"lemma_id": ident, "run_id": 501, "run_attempt": 1, "verdict": "ACCEPTED",
+                  "head_sha": head, "module": task["module"],
+                  "manifest": {"rests_on": [{"module": task["module"], "sha256": "a" * 64}], "defs": []}}
+        payload_raw = json.dumps(record).encode()
+        body_sig = hmac.new(self.secret, payload_raw, hashlib.sha256).hexdigest()
+        for sample in (now + 4000, now + 4001):
+            intake_mac = hmac.new(self.secret, f"intake:{body_sig}:{sample}".encode("ascii"), hashlib.sha256).hexdigest()
+            self.request("/api/verdict", record, signed=True, extra_headers={"X-Goldbach-Intake-Time": f"{sample}.{intake_mac}"})
+        detail = self.request(desk + "/api/task?lemma=" + ident)
+        self.assertTrue(detail["resolved"])
+        pool = detail["reward_pool"]
+        self.assertEqual(pool["closes_at"] - pool["opened_at"], 3600)
+        self.assertEqual(pool["points"], sub["points"])
+        self.assertEqual(pool["opener_handle"], "alice")
+        self.assertIsNone(pool["finalized_at"])
+        self.assertIn(ident, {g["id"] for g in self.request(desk + "/api/tasks?limit=100")["tasks"]})
+        self.assertTrue(self.request(desk + "/api/desk/prepare-task", {"gap": ident}))
+        gate = self.request("/api/desk/publication-window", {"gap": ident, "run_id": 501}, signed=True)
+        self.assertTrue(gate["canonical"])
+        self.assertEqual(gate["closes_at"], pool["closes_at"])
+        self.assertEqual(gate["intake_closes_at"], now + 7600)
+        self.assertGreater(gate["wait_seconds"], 0)
+        self.request("/api/desk/reward-cutoff", {"through": now}, expected=401)
+        self.request("/api/desk/reward-cutoff", {"through": now}, signed=True)
 
 
 class DeskScaleTest(DeskServerTestCase):
@@ -595,7 +662,7 @@ class DeskScaleTest(DeskServerTestCase):
             )
             conn.commit()
         with closing(HTTPSConnection("127.0.0.1", self.port, context=self.context)) as conn:
-            conn.request("GET", "/sponsors/logo/7.png", headers={"Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
+            conn.request("GET", "/sponsors/logo/7-0.png", headers={"Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
             response = conn.getresponse()
             webp_body = response.read()
             self.assertEqual(response.status, 200)
@@ -605,7 +672,7 @@ class DeskScaleTest(DeskServerTestCase):
             self.assertEqual(webp_body[:4], b"RIFF")
             webp_etag = response.headers.get("ETag")
         with closing(HTTPSConnection("127.0.0.1", self.port, context=self.context)) as conn:
-            conn.request("GET", "/sponsors/logo/7.png",
+            conn.request("GET", "/sponsors/logo/7-0.png",
                          headers={"Accept": "image/webp", "If-None-Match": webp_etag})
             response = conn.getresponse()
             response.read()

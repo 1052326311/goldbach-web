@@ -16,6 +16,8 @@ except ImportError:
     from .. import reductions
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
+from .logging_util import emit_event
+
 
 class PostRoutesMixin:
     def track_post(self):
@@ -35,9 +37,13 @@ class PostRoutesMixin:
             if not isinstance(body, dict) or not isinstance(body.get("key"), str) or body["key"] not in app.TRACK_KEYS:
                 raise ValueError()
             app.record_link_click(body["key"])
+            if body["key"] == "js-error":
+                emit_event("frontend_js_error", level="WARN")
         except (ValueError, TypeError, KeyError, OSError, RecursionError):
             return self.reply(400, b'{"error":"invalid request body"}')
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", detail=f"link_click: {error}")
             self.log_error("Link click counter unavailable")
             return self.reply(503, b'{"error":"clicks unavailable"}')
         return self.reply(200, b'{"ok":true}')
@@ -100,6 +106,17 @@ class PostRoutesMixin:
                 status, result = 200, {"status": "stored"}
             elif path in ("/api/desk/auth-device-start", "/api/desk/auth-device-poll"):
                 status, result = self.github_device_post(desk, path, body)
+            elif path == "/api/desk/reward-cutoff" and slug == "goldbach":
+                if not desk.signed(self.headers.get("X-Goldbach-Signature", ""), raw):
+                    return self.reply(401, b"{}")
+                through = body.get("through")
+                if type(through) is not int or through < 1:
+                    return self.reply(400, b"{}")
+                now = int(time.time())
+                for scope in app.DESKS.values():
+                    if scope.finalize_rewards(through, now):
+                        app.invalidate_desk_cache(scope, verdicts=True)
+                status, result = 200, {"stored": True}
             elif path == "/api/desk/pending" and slug == "goldbach":
                 status, result = app.queue_pending(raw, self.headers)
             else:
@@ -108,6 +125,8 @@ class PostRoutesMixin:
                     in {
                         "/api/desk/authorize",
                         "/api/desk/proof-siblings",
+                        "/api/desk/reward-receipt",
+                        "/api/desk/publication-window",
                         "/api/desk/kernel-verified",
                         "/api/desk/diagnostic",
                         "/api/desk/moderation-event",
@@ -121,9 +140,16 @@ class PostRoutesMixin:
                 status, result = desk.dispatch(path, body, self.headers, str(self.client_ip()), raw)
                 if path == "/api/desk/published" and status == 200:
                     app.invalidate_desk_cache(desk, verdicts=True)
+                elif (
+                    status == 200
+                    and path in {"/api/desk/display-register", "/api/desk/display-renew"}
+                    and result.get("credited_now")
+                ):
+                    app.invalidate_desk_cache(desk)
                 elif status in (200, 201) and path in {
                     "/api/desk/claim",
                     "/api/desk/submit",
+                    "/api/desk/submit-direct",
                     "/api/desk/release",
                     "/api/desk/authorize",
                     "/api/desk/recover",
@@ -135,6 +161,8 @@ class PostRoutesMixin:
         except (ValueError, TypeError, KeyError, OSError):
             return self.reply(400, b'{"error":"invalid request body"}')
         except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", desk=slug, detail=f"desk_post: {error}")
             self.log_error("Desk unavailable: %s", error)
             return self.reply(503, b'{"error":"task desk temporarily unavailable"}')
         return self.reply(status, json.dumps(result, ensure_ascii=False).encode())
@@ -152,6 +180,16 @@ class PostRoutesMixin:
             if not hmac.compare_digest(signature.encode(), supplied):
                 return self.reply(401, b"{}")
             record = json.loads(body)
+            intake_now = None
+            clock_header = self.headers.get("X-Goldbach-Intake-Time")
+            if clock_header is not None:
+                sample = re.fullmatch(r"([1-9][0-9]{0,14})\.([a-f0-9]{64})", clock_header)
+                if not sample:
+                    raise ValueError()
+                message = f"intake:{signature.removeprefix('sha256=')}:{sample[1]}".encode("ascii")
+                if not hmac.compare_digest(sample[2], hmac.new(app.SECRET, message, hashlib.sha256).hexdigest()):
+                    return self.reply(401, b"{}")
+                intake_now = int(sample[1])
             lemma = record["lemma_id"]
             verdict = record["verdict"]
             run_id = record["run_id"]
@@ -240,11 +278,12 @@ class PostRoutesMixin:
                     and not conn.execute("SELECT 1 FROM verdicts WHERE run_id=? AND attempt=?", (run_id, attempt)).fetchone()
                     and desk.conflicts_with_accepted_result(conn, lemma, kind)
                 ):
+                    emit_event("verdict_conflict", level="ERROR", desk=desk.slug, gap=lemma, run_id=run_id, kind=kind)
                     self.log_error("Conflicting accepted result requires maintainer review: %s run %s", lemma, run_id)
                     return self.reply(409, b'{"error":"opposing_result_requires_review"}')
                 inserted = conn.execute("INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?)", (run_id, attempt, stored_body))
                 if inserted.rowcount == 1:
-                    desk.record_verdict(record, conn)
+                    desk.record_verdict(record, conn, intake_now=intake_now)
                 else:
                     existing = json.loads(
                         conn.execute("SELECT body FROM verdicts WHERE run_id=? AND attempt=?", (run_id, attempt)).fetchone()[0]
@@ -259,6 +298,8 @@ class PostRoutesMixin:
                     if existing != stored_record and not published_match:
                         return self.reply(409, b'{"error":"conflicting verdict for this attempt"}')
         except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", desk=desk.slug, detail=f"verdict_store: {error}")
             self.log_error("Verdict store unavailable: %s", error)
             return self.reply(503, b'{"error":"verdict store temporarily unavailable"}')
         if inserted.rowcount == 1:

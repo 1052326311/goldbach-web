@@ -1,5 +1,6 @@
-"""Short-lived, site-wide counts for the public presence widget."""
+"""Short-lived, site-wide counts for the public presence widget (legacy leases + task-display heartbeats)."""
 
+from contextlib import closing
 import sqlite3
 import time
 from collections import OrderedDict
@@ -16,6 +17,7 @@ class SitePresence:
         self.lock = Lock()
         self.agent_lock = Lock()
         self.agent_count = None
+        self.reported_count = None
         self.refresh_at = 0
 
     def visitor_count(self, visitor=None):
@@ -33,21 +35,40 @@ class SitePresence:
     def snapshot(self, visitor=None):
         visitors = self.visitor_count(visitor)
 
-        # One small read per desk per ten seconds, shared by all visitors.
+        # One small read per desk (plus shared task-display DB) per ten seconds, shared by all visitors.
         with self.agent_lock:
             if time.monotonic() >= self.refresh_at:
                 wall_time = int(time.time())
-                count = 0
+                legacy_count = 0
+                reported_count = 0
+                seen_display_dbs = set()
                 try:
                     for desk in self.desks:
                         with desk.transaction() as conn:
-                            count += conn.execute("""
+                            legacy_count += conn.execute("""
                                 SELECT COUNT(*) FROM goldbach_leases
                                 WHERE submitted_at IS NULL AND released_at IS NULL
                                   AND finished_at IS NULL AND expires_at > ?
                             """, (wall_time,)).fetchone()[0]
-                    self.agent_count = count
+                        display_db = getattr(desk, "display_db", None)
+                        if display_db is not None:
+                            key = str(display_db)
+                            if key not in seen_display_dbs:
+                                seen_display_dbs.add(key)
+                                with closing(sqlite3.connect(display_db, timeout=5)) as dconn:
+                                    reported_count += dconn.execute(
+                                        "SELECT COUNT(*) FROM task_display_leases WHERE expires_at > ?",
+                                        (wall_time,),
+                                    ).fetchone()[0]
+                    self.reported_count = reported_count
+                    self.agent_count = legacy_count + reported_count
                 except sqlite3.Error:
                     self.agent_count = None
+                    self.reported_count = None
                 self.refresh_at = time.monotonic() + 10
-            return {"visitors": visitors, "agents": self.agent_count, "window_seconds": self.window}
+            return {
+                "visitors": visitors,
+                "agents": self.agent_count,
+                "reported_agents": self.reported_count,
+                "window_seconds": self.window,
+            }

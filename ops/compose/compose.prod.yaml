@@ -3,7 +3,8 @@ services:
     image: ${PROD_IMAGE:-goldbach-prod:runtime}
     pull_policy: never
     restart: unless-stopped
-    network_mode: none
+    # Production requires outbound HTTPS for GitHub Device OAuth & Zhihu OAuth;
+    # inbound traffic still enters solely via the bind-mounted Unix socket (no published ports).
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -19,6 +20,10 @@ services:
       RELEASE_ROOT: /receipt
       STATE_DIRECTORY: /state
       CREDENTIALS_DIRECTORY: /credentials
+      GOLDBACH_SHARED_REWARDS: ${GOLDBACH_SHARED_REWARDS:-0}
+      GOLDBACH_GITHUB_CLIENT_ID: ${GOLDBACH_GITHUB_CLIENT_ID:-}
+      GOLDBACH_INITIAL_ADMIN_PROFILE: ${GOLDBACH_INITIAL_ADMIN_PROFILE:-}
+      MALLOC_ARENA_MAX: "2"
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: /content/objects.git

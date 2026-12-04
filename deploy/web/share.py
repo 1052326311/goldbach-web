@@ -163,16 +163,17 @@ def share_recent_lemmas(desk, handle, lang, limit=3):
     with desk.transaction() as conn:
         rows = conn.execute("""
             WITH accepted AS (
-                SELECT gap, finished_at, COALESCE(points, 1) AS points,
+                SELECT gap, handle, finished_at, COALESCE(points, 1) AS points,
                        ROW_NUMBER() OVER (
                            PARTITION BY COALESCE(target, goldbach_leases.gap)
                            ORDER BY COALESCE(kernel_verified_at, finished_at), finished_at, run_id
                        ) AS position
                 FROM goldbach_leases LEFT JOIN goldbach_resolution_targets USING (gap)
-                WHERE kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL AND finished_at <= ?
-                  AND lower(handle) = lower(?)
+                WHERE reward_pool_id IS NULL AND kind != 'cut' AND verdict = 'ACCEPTED' AND run_id IS NOT NULL AND finished_at <= ?
             ), combined AS (
-                SELECT gap, finished_at, points FROM accepted WHERE position = 1
+                SELECT gap, finished_at, points FROM accepted WHERE position = 1 AND lower(handle)=lower(?)
+                UNION ALL
+                SELECT gap, credited_at, credit FROM posted_reward_shares WHERE credited_at<=? AND lower(handle)=lower(?)
                 UNION ALL
                 SELECT ap.gap,
                        ap.original_submitted_at AS finished_at,
@@ -184,7 +185,7 @@ def share_recent_lemmas(desk, handle, lang, limit=3):
             )
             SELECT gap, finished_at, points FROM combined
             ORDER BY finished_at DESC LIMIT ?
-        """, (now, handle, now, now, handle, limit)).fetchall()
+        """, (now, handle, now, handle, now, now, handle, limit)).fetchall()
         lemmas = []
         for row in rows:
             descriptor = next(desk.research_gaps(conn, row["gap"]), None)

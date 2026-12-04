@@ -10,6 +10,7 @@ from http.client import HTTPSConnection
 from unittest.mock import patch
 
 from deploy.test_desk_scale import DeskServerTestCase
+from deploy.desk import contributor_pass
 from tools import goldbach as cli
 
 
@@ -38,6 +39,20 @@ class WorkbenchTests(DeskServerTestCase):
 
     def count(self):
         return self.summary()["online_instances"]
+
+    def test_public_task_counts_follow_display_report_only(self):
+        tasks = self.request("/api/tasks?limit=1")["tasks"]
+        gap = tasks[0]["id"]
+        self.assertEqual(tasks[0]["reported_users"], 0)
+        auth = contributor_pass(self.secret, 123, "alice", int(time.time()) + 600)
+        self.request("/api/desk/display-register", {"gap": gap}, expected=401)
+        lease = self.request("/api/desk/display-register", {"gap": gap}, auth=auth)
+        self.request("/api/desk/display-renew", {"lease_id": lease["lease_id"]}, auth=auth)
+        self.assertEqual(self.request("/api/task?lemma=" + gap)["reported_users"], 1)
+        self.assertEqual(self.request("/api/tasks?limit=1")["tasks"][0]["reported_users"], 1)
+        page = self.request("/api/task-page?focus=" + gap)
+        self.assertEqual(next(g for g in page["gaps"] if g["id"] == gap)["reported_users"], 1)
+        self.assertEqual(self.count(), 0)
 
     def test_private_summary_requires_current_admin_session(self):
         self.summary(status=403, host="www.movan.tech")

@@ -17,7 +17,7 @@ APP=Path(os.environ['PRODUCTION_APP'])
 SLUG=re.compile(r'[a-z]+(?:-[a-z]+)*')
 def pick(d,keys):return {k:d[k] for k in keys.split() if k in d}
 def rank(r):
-    v=pick(r,'handle name accepted points latest_accepted_at cuts provider icon')
+    v=pick(r,'handle name accepted points latest_accepted_at cuts heartbeat_points provider icon')
     if 'models' in r:v['models']=[rank(m) for m in r['models']]
     return v
 def record(r):

@@ -5,8 +5,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const siteSource = fs.readFileSync(path.join(__dirname, '../site.js'), 'utf8');
-const fnMatch = siteSource.match(/function taskClaimMetrics\(gap\)\s*\{[\s\S]*?\n  return grid;\n\}/);
+const fnMatch = siteSource.match(/function taskClaimMetrics\(gap\)\s*\{[\s\S]*?\r?\n  return grid;\r?\n\}/);
 assert.ok(fnMatch, 'taskClaimMetrics(gap) should exist in site.js');
+const rankFnMatch = siteSource.match(/function renderRankingResult\(entry, period\)\s*\{[\s\S]*?\r?\n  return result;\r?\n\}/);
+assert.ok(rankFnMatch, 'renderRankingResult(entry, period) should exist in site.js');
 
 function escapeHtml(text) {
   return String(text ?? '').replace(/[&<>"']/g, ch => ({
@@ -28,9 +30,8 @@ function makeDomNode(tag, text, className) {
     },
     get outerHTML() {
       const cls = this.className ? ` class="${escapeHtml(this.className)}"` : '';
-      const inner = children.length
-        ? children.map(child => child.outerHTML).join('')
-        : escapeHtml(this.textContent);
+      const inner = (this.textContent ? escapeHtml(this.textContent) : '')
+        + children.map(child => child.outerHTML).join('');
       return `<${tag}${cls}>${inner}</${tag}>`;
     },
   };
@@ -48,6 +49,48 @@ function renderMetrics(gap, lang = 'zh') {
   vm.runInNewContext(fnMatch[0], context);
   return context.taskClaimMetrics(gap);
 }
+
+function renderRanking(entry, period, lang = 'zh') {
+  const context = {
+    lang,
+    locale: lang === 'zh' ? 'zh-CN' : 'en-US',
+    Number,
+    element: makeDomNode,
+    strings: {
+      pointsUnit: lang === 'zh' ? '分' : 'pts',
+      verifiedCount: n => lang === 'zh' ? `${n} 条已通过` : `${n} ${n === 1 ? 'proof' : 'proofs'}`,
+    },
+  };
+  vm.runInNewContext(rankFnMatch[0], context);
+  return context.renderRankingResult(entry, period);
+}
+
+test('shows shared funds awaiting verification after the upload cutoff', () => {
+  const gap = {resolved: true, reward_pool: {points: 100, opened_at: 10, closes_at: 3610, finalized_at: null}};
+  const html = renderMetrics(gap).outerHTML;
+  assert.match(html, /共享奖池 100 分/);
+  assert.match(html, /已截止，等待结算/);
+});
+
+test('renders independent task reports and pending verifications', () => {
+  const html = renderMetrics({ reported_users: 2, active_claims: 5, pending_verifications: 3 }).outerHTML;
+  assert.match(html, /2 人</);
+  assert.match(html, /3 份待核验/);
+  assert.match(html, /连续心跳每满 1 小时保底 \+1 分/);
+  const enHtml = renderMetrics({ reported_users: 1, pending_verifications: 0 }, 'en').outerHTML;
+  assert.match(enHtml, /\+1 guaranteed pt per continuous heartbeat hour/);
+});
+
+test('labels heartbeat bonus points on leaderboard entries in Chinese and English', () => {
+  const zhHtml = renderRanking({ points: 11, accepted: 1, heartbeat_points: 2 }, '累计', 'zh').outerHTML;
+  assert.match(zhHtml, /\+11<span class="ranking-unit">分<\/span>/);
+  assert.match(zhHtml, /含心跳保底 \+2 分/);
+  const enHtml = renderRanking({ points: 1, accepted: 0, heartbeat_points: 1 }, 'All time', 'en').outerHTML;
+  assert.match(enHtml, /\+1<span class="ranking-unit">pts<\/span>/);
+  assert.match(enHtml, /incl\. \+1 heartbeat bonus/);
+  const plainHtml = renderRanking({ points: 5, accepted: 1 }, '累计', 'zh').outerHTML;
+  assert.doesNotMatch(plainHtml, /心跳保底/);
+});
 
 test('renders live score, anonymized active claimers, and history breakdown in Chinese', () => {
   const node = renderMetrics({
