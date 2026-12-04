@@ -38,10 +38,11 @@ class DeskTests(unittest.TestCase):
         self.desk.gaps = {g["id"]: {**g, "parallel": True} for g in GAPS}
 
         def claim_one(i):
-            return self.request("claim", {"handle": f"agent-{i}", "candidates": ids},
-                                ip=f"10.{i}.1.1")
+            body = {"handle": f"agent-{i}", "candidates": ids}
+            content = json.dumps(body, separators=(",", ":")).encode()
+            return self.desk.dispatch(BASE + "claim", body, {}, f"10.{i}.1.1", content)
 
-        with ThreadPoolExecutor(max_workers=12) as workers:
+        with patch("deploy.desk.time.time", return_value=START), ThreadPoolExecutor(max_workers=12) as workers:
             receipts = list(workers.map(claim_one, range(100)))
         self.assertTrue(all(code == 201 for code, _ in receipts), [r for r in receipts if r[0] != 201])
         for gap in ids:
