@@ -330,3 +330,60 @@ class WebModulesTests(unittest.TestCase):
         self.assertEqual(len(js_sources), 13)
         for js_file in js_sources:
             self.assertIn("export ", js_file.read_text(encoding="utf-8"), f"{js_file.name} missing ES Module export")
+
+    def test_sync_public_logos_mirrors_wall_and_caches(self):
+        import http.server
+        import threading
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sync_public_logos", ROOT / "ops/snapshots/sync_public_logos.py")
+        sync_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync_mod)
+        import sponsors as sp
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        html_body = (
+            '<section class="shell sponsor-wall sponsor-wall-participant" id="supporting-orgs">'
+            '<div class="sponsor-grid"><figure><img src="sponsors/logo/6-1.png" alt="">'
+            '<figcaption>Lab Alpha</figcaption></figure></div></section>'
+            '<section class="shell sponsor-wall sponsor-wall-sponsor" id="sponsor-orgs">'
+            '<div class="sponsor-grid"><figure><a href="https://example.org">'
+            '<img src="sponsors/logo/3-0.png" alt="知乎科学"></a>'
+            '<figcaption>知乎科学</figcaption></figure></div></section>'
+        ).encode("utf-8")
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                if self.path == "/?lang=zh":
+                    body, ctype = html_body, "text/html"
+                elif self.path in ("/sponsors/logo/6-1.png", "/sponsors/logo/3-0.png"):
+                    body, ctype = png_bytes, "image/png"
+                else:
+                    self.send_response(404); self.end_headers(); return
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_port}"
+            with tempfile.TemporaryDirectory() as folder:
+                db_path = Path(folder) / "contributor-links.sqlite3"
+                total1, dl1 = sync_mod.sync_from_origin(origin, db_path)
+                self.assertEqual((total1, dl1), (2, 2))
+                total2, dl2 = sync_mod.sync_from_origin(origin, db_path)
+                self.assertEqual((total2, dl2), (2, 0))
+                wall_html = sp.wall(db_path, "zh", "")
+                self.assertIn("sponsors/logo/6-1.png", wall_html)
+                self.assertIn("sponsors/logo/3-0.png", wall_html)
+                self.assertIn("sponsors/logo/3-0.png", sp.coinitiator_lockup(db_path, "zh", ""))
+                self.assertEqual(sp.public_logo_record(db_path, "6", "1")[0], png_bytes)
+        finally:
+            server.shutdown()
+            server.server_close()

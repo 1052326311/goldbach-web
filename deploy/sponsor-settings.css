@@ -115,7 +115,7 @@ h2 { font-size: 1.1rem; margin-bottom: 1rem; }
 .upload input { width: 100%; min-width: 0; padding: .6rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--field-bg); color: inherit; font: inherit; }
 .upload input[type=file] { border-style: dashed; }
 .hint { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
-.upload select { width: 100%; padding: .6rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--field-bg); color: inherit; font: inherit; }
+.upload .preview { width: 5rem; }
 .partition { display: inline-block; margin-left: .3rem; border: 1px solid var(--line); border-radius: 1rem; padding: .24rem .58rem; font-size: .82rem; }
 .upload button { margin-top: 1rem; }
 .upload-feedback { margin-top: .8rem; padding: .65rem; border-radius: .4rem; background: var(--danger-bg); color: var(--danger-ink); }

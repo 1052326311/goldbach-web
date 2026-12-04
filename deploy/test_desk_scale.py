@@ -662,7 +662,7 @@ class DeskScaleTest(DeskServerTestCase):
             )
             conn.commit()
         with closing(HTTPSConnection("127.0.0.1", self.port, context=self.context)) as conn:
-            conn.request("GET", "/sponsors/logo/7.png", headers={"Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
+            conn.request("GET", "/sponsors/logo/7-0.png", headers={"Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
             response = conn.getresponse()
             webp_body = response.read()
             self.assertEqual(response.status, 200)
@@ -672,7 +672,7 @@ class DeskScaleTest(DeskServerTestCase):
             self.assertEqual(webp_body[:4], b"RIFF")
             webp_etag = response.headers.get("ETag")
         with closing(HTTPSConnection("127.0.0.1", self.port, context=self.context)) as conn:
-            conn.request("GET", "/sponsors/logo/7.png",
+            conn.request("GET", "/sponsors/logo/7-0.png",
                          headers={"Accept": "image/webp", "If-None-Match": webp_etag})
             response = conn.getresponse()
             response.read()

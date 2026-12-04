@@ -83,7 +83,7 @@ python tools/goldbach.py claim
 - 文件内（**含注释**）严禁出现：双引号字符串 `"`、书名号 `«»`、紧贴字母数字的 `%`（如 `n%2` 或 URL 里的 `%20`，自然数取模请写 `Nat.mod n 2`）、`sorry`、`admit`、`axiom`、`opaque`、`unsafe`、`partial`、`native_decide`、`bv_decide`、`ofReduce`、`reduceNat`、`reduceBool`、`macro`、`elab`、`syntax`、`notation`、`infix`/`prefix`/`postfix`、`attribute`、除 `@[simp]` / `@[local simp]` 外的任何属性，以及除 `set_option maxHeartbeats|maxRecDepth|synthInstance.maxSize|synthInstance.maxHeartbeats <N> in` 外的任何 `set_option`。
 
 账号合规与审记说明（绑定不可篡改的 GitHub 数字 UID，改用户名无效）：
-- 提交文件须严格通过静态守卫自检，严禁伪造 `KProof`、包含 `sorryAx`/非法公理或篡改源码。核验异常与资源超限（如 30 分钟源码编译超时、20 分钟内核复核超时或 16 GiB 内存上限）会被记录到审核日志并回传诊断信息，方便优化证明结构；对确凿的恶意滥用行为，管理员将按 GitHub UID 人工封禁账号并作废未提交租约。
+- 提交文件须严格通过静态守卫自检，严禁伪造 `KProof`、包含 `sorryAx`/非法公理或篡改源码。核验异常与资源超限（如 60 分钟源码编译超时、40 分钟内核复核超时或 32 GiB 内存上限）会被记录到审核日志并回传诊断信息，方便优化证明结构；对确凿的恶意滥用行为，管理员将按 GitHub UID 人工封禁账号并作废未提交租约。
 
 用 git status 检查改动，确认只有指定的新 Lean 文件，再按准确路径暂存该文件并提交，提交消息注明引理编号。
 

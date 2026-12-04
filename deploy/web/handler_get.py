@@ -51,10 +51,10 @@ class GetRoutesMixin:
             }).encode(),
         )
 
-    def _get_sponsor_logo(self, logo_id):
+    def _get_sponsor_logo(self, logo_id, revision=None):
         app = self.APP
         try:
-            record = sponsors.public_logo_record(app.ZHIHU.db, logo_id)
+            record = sponsors.public_logo_record(app.ZHIHU.db, logo_id, revision)
         except sqlite3.Error:
             return self.reply(503, b"{}")
         if not record:
@@ -452,9 +452,9 @@ class GetRoutesMixin:
             return self.reply_presence()
         if url.path == "/api/track":
             return self.reply_link_clicks()
-        logo = re.fullmatch(r"/sponsors/logo/([1-9][0-9]{0,15})\.png", url.path)
+        logo = re.fullmatch(r"/sponsors/logo/([1-9][0-9]{0,15})(?:-([0-9]{1,16}))?\.png", url.path)
         if logo:
-            return self._get_sponsor_logo(logo[1])
+            return self._get_sponsor_logo(logo[1], logo[2])
         if url.path == ZHIHU_PATH or url.path.startswith(ZHIHU_PATH + "/"):
             return self.zhihu_request(url.path, url.query)
         twin_primes_path = f"/problems/{TWIN_PRIMES_SLUG}"

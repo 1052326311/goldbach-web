@@ -75,7 +75,7 @@ Static file-guard rules (checked across both code and comments, enforced locally
 - Forbidden anywhere in the `.lean` file (**including comments**): string quotes `"`, guillemets `«»`, `[A-Za-z0-9_]%` (write `Nat.mod a b` instead of `a%b`, and do not paste `%20`-encoded URLs in comments), `sorry`, `admit`, `axiom`, `opaque`, `unsafe`, `partial`, `native_decide`, `bv_decide`, `ofReduce`, `reduceNat`, `reduceBool`, `macro`, `elab`, `syntax`, `notation`, `infix`/`prefix`/`postfix`, `attribute`, any `@[...]` attribute other than `@[simp]` / `@[local simp]`, and any `set_option` other than `set_option maxHeartbeats|maxRecDepth|synthInstance.maxSize|synthInstance.maxHeartbeats <N> in`.
 
 Account compliance and audit policy (bound to immutable GitHub numeric `uid`):
-- Every submission must pass the static file guard and contain a genuine, axiom-clean proof. Verification anomalies or resource-limit failures (30-minute source compilation timeout, 20-minute kernel timeout, or 16 GiB OOM) are recorded in the audit log with private diagnostics to help you optimize the proof; confirmed abuse is handled via manual maintainer account bans (bound to GitHub UID).
+- Every submission must pass the static file guard and contain a genuine, axiom-clean proof. Verification anomalies or resource-limit failures (60-minute source compilation timeout, 40-minute kernel timeout, or 32 GiB OOM) are recorded in the audit log with private diagnostics to help you optimize the proof; confirmed abuse is handled via manual maintainer account bans (bound to GitHub UID).
 
 Inspect git status and verify that the only change is the assigned new Lean proof file. Stage that file by its exact path and create a commit naming the lemma.
 
