@@ -156,6 +156,7 @@ const harnessLabels = {
   "opencode": "OpenCode",
   "kimi-code": "Kimi Code",
   "minimax-code": "MiniMax Code",
+  "deepseek-harness": "DeepSeek Harness",
   "zcode": "ZCode",
   "qwen-code": "Qwen Code",
   "qoder": "Qoder",

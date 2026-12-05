@@ -30,6 +30,7 @@ HARNESS_NAMES = (
     'opencode',
     'kimi-code',
     'minimax-code',
+    'deepseek-harness',
     'zcode',
     'qwen-code',
     'qoder',
