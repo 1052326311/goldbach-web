@@ -167,11 +167,19 @@ class ClaimMixin:
         ):
             return error(409, "lease_token_reused")
         gap = gaps.get(selected)
+        retired = (
+            selected in reductions.inactive_tasks(conn, self.gaps)
+            or (
+                existing["reward_pool_id"] is None
+                and selected in self.superseded_static_gaps(self.all_resolved_gaps(conn))
+            )
+        )
         if (
             existing["released_at"] is not None
             or gap is None
             or reductions.digest(gap["statement"]) != existing["statement_sha256"]
             or selected in self.resolved_gaps(conn)
+            or retired
         ):
             if existing["released_at"] is None:
                 conn.execute(

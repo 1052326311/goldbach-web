@@ -1342,40 +1342,44 @@ def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, glob
                 sr_parents_of.setdefault(inp, set()).add(pid)
 
     superseded = set()
-    for cid, cgap in static_gaps.items():
-        if cid in resolved_ids or cgap.get("claims_closed") or cgap.get("role") != "lemma":
-            continue
-        direct = set(dependents.get(cid, ())) | sr_parents_of.get(cid, set())
-        if not direct:
-            continue
-        queue = list(direct)
-        visited = {cid}
-        terminal_settled = 0
-        still_needed = False
-        while queue:
-            u = queue.pop(0)
-            if u in visited:
+    changed = True
+    while changed:
+        changed = False
+        for cid, cgap in all_gaps.items():
+            if cid in superseded or cid in resolved_ids or cgap.get("claims_closed") or cgap.get("role") != "lemma":
                 continue
-            visited.add(u)
-            ugap = all_gaps.get(u)
-            if ugap is None:
-                still_needed = True
-                break
-            is_implication = ugap.get("role") == "conditional" or u in bridge_targets_of
-            if is_implication:
-                nxt = (set(dependents.get(u, ())) | bridge_targets_of.get(u, set())) - visited
-                if not nxt:
+            direct = set(dependents.get(cid, ())) | sr_parents_of.get(cid, set())
+            if not direct:
+                continue
+            queue = list(direct)
+            visited = {cid}
+            terminal_settled = 0
+            still_needed = False
+            while queue:
+                u = queue.pop(0)
+                if u in visited:
+                    continue
+                visited.add(u)
+                ugap = all_gaps.get(u)
+                if ugap is None:
                     still_needed = True
                     break
-                queue.extend(nxt)
-            else:
-                if u not in resolved_ids:
-                    still_needed = True
-                    break
-                terminal_settled += 1
-        if not still_needed and terminal_settled > 0:
-            superseded.add(cid)
-    return superseded
+                is_implication = ugap.get("role") == "conditional" or u in bridge_targets_of
+                if is_implication:
+                    outs = (set(dependents.get(u, ())) | bridge_targets_of.get(u, set())) - {cid}
+                    if not outs:
+                        still_needed = True
+                        break
+                    queue.extend(outs - visited)
+                else:
+                    if u not in resolved_ids and u not in superseded:
+                        still_needed = True
+                        break
+                    terminal_settled += 1
+            if not still_needed and terminal_settled > 0:
+                superseded.add(cid)
+                changed = True
+    return superseded & static_gaps.keys()
 
 
 def task_dispatch_metrics(
@@ -1402,6 +1406,8 @@ def task_dispatch_metrics(
 
     def _premise_blocked(cid):
         cgap = _lookup_gap(cid)
+        if not cgap:
+            return cid not in resolved_ids
         if cid in refuted_ids or cgap.get("refutation"):
             return True
         # Stalled or manually closed unresolved children (e.g. PR #23 closed cut families)
@@ -1439,39 +1445,60 @@ def task_dispatch_metrics(
             for c_list in valid:
                 _register_reduction(pid, c_list)
 
+    sr_ready_parents = {}
     for pid, pgap in all_gaps.items():
         if pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
             continue
+        valid_srs = []
+        ready_prog = None
         for sr in pgap.get("static_reductions", ()):
             inputs = sr.get("inputs", ())
             bridge = sr.get("bridge")
             if not inputs or not bridge:
                 continue
-            c_list = [*inputs, bridge]
+            c_list = list(dict.fromkeys([*inputs, bridge]))
             if any(_premise_blocked(c) for c in c_list):
                 continue
+            if all(c in resolved_ids for c in c_list):
+                ready_prog = f"{len(c_list)}/{len(c_list)}"
+                break
+            valid_srs.append(c_list)
+        if ready_prog is not None:
+            # Pure-web deployments have no CI static-reduction auto-assembler: once any
+            # sufficient reduction has all premises resolved, unlock and prioritize the target.
+            sr_ready_parents[pid] = ready_prog
+            continue
+        for c_list in valid_srs:
             parents_awaiting.add(pid)
             _register_reduction(pid, c_list)
 
     metrics = {}
     for gid, gap in gaps_by_id.items():
-        unproved_deps = [
-            d for d in gap.get("depends_on", ())
-            if (d in gaps_by_id or d in all_gaps) and d not in resolved_ids
-        ]
+        unproved_deps = (
+            []
+            if gid in sr_ready_parents
+            else [
+                d for d in gap.get("depends_on", ())
+                if (d in gaps_by_id or d in all_gaps) and d not in resolved_ids
+            ]
+        )
         awaiting = gid in parents_awaiting
         if awaiting:
             readiness, tier = "awaiting_premises", 2
-        elif unproved_deps:
-            readiness, tier = "deps_incomplete", 1
-        else:
+        elif gid in sr_ready_parents or not unproved_deps:
             readiness, tier = "ready", 0
+        else:
+            readiness, tier = "deps_incomplete", 1
         best_score, best_prog = premise_best.get(gid, (0, None))
+        if gid in sr_ready_parents and not awaiting:
+            best_score = max(best_score, 1200)
+            best_prog = sr_ready_parents[gid]
         raw_deps = set(dependents.get(gid, ())) | extra_dependents.get(gid, set())
         blocking_count = sum(
             1 for v in raw_deps
             if (v in gaps_by_id or v in all_gaps)
             and v not in resolved_ids and v not in refuted_ids and v not in superseded_ids
+            and v not in sr_ready_parents
             and not _lookup_gap(v).get("refutation")
         )
         metrics[gid] = {

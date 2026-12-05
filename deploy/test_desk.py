@@ -1328,6 +1328,144 @@ class DeskTests(unittest.TestCase):
             row = conn.execute("SELECT state, reason FROM reductions WHERE run=504").fetchone()
             self.assertEqual((row["state"], row["reason"]), ("surplus", "parent_removed"))
 
+    def test_static_reduction_unlocks_when_all_premises_proved_including_multi_path(self):
+        gaps = [
+            {"id": "L-goldbach-i1", "statement": "True 1", "role": "lemma"},
+            {"id": "L-goldbach-b1", "statement": "True 2", "role": "conditional"},
+            {"id": "L-goldbach-i2", "statement": "True 3", "role": "lemma"},
+            {"id": "L-goldbach-b2", "statement": "True 4", "role": "conditional"},
+            {
+                "id": "L-goldbach-single-sr",
+                "statement": "True 5",
+                "role": "target",
+                "depends_on": ["L-goldbach-i1", "L-goldbach-b1"],
+                "static_reductions": [{"inputs": ["L-goldbach-i1"], "bridge": "L-goldbach-b1"}],
+            },
+            {
+                "id": "L-goldbach-multi-sr",
+                "statement": "True 6",
+                "role": "target",
+                "depends_on": ["L-goldbach-i1", "L-goldbach-b1", "L-goldbach-i2", "L-goldbach-b2"],
+                "static_reductions": [
+                    {"inputs": ["L-goldbach-i1"], "bridge": "L-goldbach-b1"},
+                    {"inputs": ["L-goldbach-i2"], "bridge": "L-goldbach-b2"},
+                ],
+            },
+            {"id": "L-goldbach-dead-cut-parent", "statement": "True 7", "role": "target"},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET)
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS verdicts (run_id INTEGER, attempt INTEGER, body BLOB)")
+            # Attach a live cut whose premise was later deleted from the catalogue.
+            conn.execute(
+                "INSERT INTO reductions VALUES (601, 'L-goldbach-dead-cut-parent', 'Conjectures.Cuts.Cut601', 'live', NULL)"
+            )
+            conn.execute("INSERT INTO cut_premises VALUES (601, 0, 'L-goldbach-deleted-premise')")
+            before = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        # Before premises are proved, both static-reduction targets await premises; deleted cut premise does NOT pin parent.
+        self.assertEqual(before["L-goldbach-single-sr"]["readiness"], "awaiting_premises")
+        self.assertEqual(before["L-goldbach-multi-sr"]["readiness"], "awaiting_premises")
+        self.assertEqual(before["L-goldbach-dead-cut-parent"]["readiness"], "ready")
+
+        # Once SR1 (i1 + b1) is completely proved, BOTH single-SR and multi-SR targets immediately unlock to ready!
+        with self.desk.transaction(write=True) as conn:
+            for rid, gid in ((610, "L-goldbach-i1"), (611, "L-goldbach-b1")):
+                conn.execute(
+                    "INSERT INTO verdicts VALUES (?, 1, ?)",
+                    (rid, json.dumps({"lemma_id": gid, "verdict": "ACCEPTED", "kind": "prove"}).encode()),
+                )
+            after = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        self.assertEqual(after["L-goldbach-single-sr"]["readiness"], "ready")
+        self.assertEqual(after["L-goldbach-single-sr"]["reduction_progress"], "2/2")
+        self.assertEqual(after["L-goldbach-single-sr"]["near_assembly_score"], 1200)
+        self.assertNotIn("unproved_deps", after["L-goldbach-single-sr"])
+        self.assertEqual(after["L-goldbach-multi-sr"]["readiness"], "ready")
+        self.assertEqual(after["L-goldbach-multi-sr"]["reduction_progress"], "2/2")
+        self.assertNotIn("unproved_deps", after["L-goldbach-multi-sr"])
+        # Unused alternative SR2 premises stop getting near_assembly_score or blocking_count once SR1 is satisfied.
+        self.assertEqual(after["L-goldbach-i2"]["near_assembly_score"], 0)
+        self.assertEqual(after["L-goldbach-b2"]["near_assembly_score"], 0)
+        self.assertEqual(after["L-goldbach-b2"]["blocking_count"], 0)
+
+        # Auto-claim prioritizes the 100%-ready static-reduction target ahead of unused alternative premises!
+        code, rec = self.request("claim", {"handle": "alice"})
+        self.assertEqual(code, 201)
+        self.assertIn(rec["gap"]["id"], {"L-goldbach-single-sr", "L-goldbach-multi-sr"})
+
+    def test_superseded_static_determinism_multihop_and_resume_rejection(self):
+        # Diamond H -> B (conditional/bridge) -> P and H -> P, plus 2-hop chain L1 -> L2 -> P.
+        gaps = [
+            {"id": "L-goldbach-h", "statement": "True 1", "role": "lemma"},
+            {"id": "L-goldbach-b", "statement": "True 2", "role": "conditional", "depends_on": ["L-goldbach-h"]},
+            {"id": "L-goldbach-l1", "statement": "True 3", "role": "lemma"},
+            {"id": "L-goldbach-l2", "statement": "True 4", "role": "lemma", "depends_on": ["L-goldbach-l1"]},
+            {
+                "id": "L-goldbach-p",
+                "statement": "True 5",
+                "role": "target",
+                "depends_on": ["L-goldbach-h", "L-goldbach-b", "L-goldbach-l2"],
+                "static_reductions": [{"inputs": ["L-goldbach-h"], "bridge": "L-goldbach-b"}],
+            },
+            # Cross-desk consumer whose settlement happens on another desk (so local leases stay unreleased).
+            {"id": "L-goldbach-xaux", "statement": "True 6", "role": "lemma"},
+            {"id": "L-goldbach-xaux-pool", "statement": "True 7", "role": "lemma"},
+        ]
+        # Deterministic regardless of node ordering (verify both dict insertion orders).
+        gmap_fwd = {g["id"]: g for g in gaps}
+        gmap_rev = {g["id"]: g for g in reversed(gaps)}
+        self.assertEqual(
+            reductions.superseded_static_tasks(gmap_fwd, {"L-goldbach-p"}),
+            {"L-goldbach-h", "L-goldbach-l1", "L-goldbach-l2"},
+        )
+        self.assertEqual(
+            reductions.superseded_static_tasks(gmap_rev, {"L-goldbach-p"}),
+            {"L-goldbach-h", "L-goldbach-l1", "L-goldbach-l2"},
+        )
+
+        # Resume rejection when a cross-desk parent settles (without releasing local lease),
+        # while protecting active reward-pool leases.
+        self.desk = Desk(self.db, gaps, SECRET)
+        ext_resolved = set()
+        ext_target = {
+            "id": "L-twin-primes-parent",
+            "role": "target",
+            "depends_on": ["L-goldbach-xaux", "L-goldbach-xaux-pool"],
+        }
+        full_graph = {**self.desk.gaps, "L-twin-primes-parent": ext_target}
+        self.desk.external_resolved_fn = lambda: set(ext_resolved)
+        self.desk.global_graph_fn = lambda: (full_graph, None)
+
+        code1, rec1 = self.request("claim", {"handle": "alice", "gap": "L-goldbach-xaux"})
+        self.assertEqual(code1, 201)
+        tok1 = rec1["lease"]["token"]
+        code2, rec2 = self.request("claim", {"handle": "bob", "gap": "L-goldbach-xaux-pool"})
+        self.assertEqual(code2, 201)
+        tok2 = rec2["lease"]["token"]
+        with self.desk.transaction(write=True) as conn:
+            conn.execute(
+                """INSERT INTO reward_pools (target, version, opener, points, opened_at, closes_at)
+                   VALUES ('L-goldbach-xaux-pool', 'v1', 'r1', 10, ?, ?)""",
+                (START, START + 3600),
+            )
+            pid = conn.execute("SELECT id FROM reward_pools WHERE target='L-goldbach-xaux-pool'").fetchone()[0]
+            conn.execute(
+                "UPDATE goldbach_leases SET reward_pool_id=? WHERE token_hash=?",
+                (pid, self.desk.token_hash(tok2)),
+            )
+
+        # Now the cross-desk target is proved on twin-primes.
+        ext_resolved.add("L-twin-primes-parent")
+        # Non-pool lease resume MUST be rejected and marked superseded.
+        self.assertEqual(
+            self.request("claim", {"handle": "alice", "gap": "L-goldbach-xaux", "token": tok1}),
+            (409, {"error": "no_available_gap"}),
+        )
+        # Active reward-pool lease resume remains protected.
+        code2_res, _ = self.request("claim", {"handle": "bob", "gap": "L-goldbach-xaux-pool", "token": tok2})
+        self.assertEqual(code2_res, 201)
+
 
 if __name__ == "__main__":
     unittest.main()

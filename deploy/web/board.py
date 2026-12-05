@@ -161,12 +161,16 @@ def desk_resolved_fast(cache, target_desk):
     cached = cache.resolved_cache.get(target_desk)
     if cached and cached[0] > now_mono:
         return cached[1]
+    with cache.refresh_lock:
+        start_gen = cache.gen.get(target_desk, 0)
     if not target_desk.db_path.exists():
         resolved = set()
     else:
         with target_desk.transaction() as conn:
             resolved = target_desk.resolved_gaps(conn)
-    cache.resolved_cache[target_desk] = (now_mono + RESOLVED_CACHE_TTL, resolved)
+    with cache.refresh_lock:
+        if cache.gen.get(target_desk, 0) == start_gen:
+            cache.resolved_cache[target_desk] = (time.monotonic() + RESOLVED_CACHE_TTL, resolved)
     return resolved
 
 
@@ -274,6 +278,8 @@ def build_task_routes(desks, gaps, problems, goldbach_catalogue):
 
 def research_status(app, desk, *, compact=False, board=False, index=False):
     cache = app.BOARD_CACHE
+    with cache.refresh_lock:
+        start_gen = cache.gen.get(desk, 0)
     db = desk.db_path
     results = []
     latest = {}
@@ -350,7 +356,9 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
                 if g.get("assembly") or g.get("refutation", {}).get("status") == "verified"
             )
             resolved = desk.resolution_group(settled)
-            cache.resolved_cache[desk] = (time.monotonic() + RESOLVED_CACHE_TTL, resolved)
+            with cache.refresh_lock:
+                if cache.gen.get(desk, 0) == start_gen:
+                    cache.resolved_cache[desk] = (time.monotonic() + RESOLVED_CACHE_TTL, resolved)
             now = int(time.time())
             for gap in descriptors:
                 key = gap["id"]

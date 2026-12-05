@@ -655,6 +655,7 @@ function cutEvidence(gap) {
     cut_limit: zh ? '有效拆法数已达上限' : 'Live cut limit reached',
     cut_inactive: zh ? '所属拆法已停用' : 'Cut branch is inactive',
     superseded_by_parent: zh ? '下游目标已由其他路径解决' : 'Downstream target already settled',
+    parent_removed: zh ? '父题已移除' : 'Parent task removed',
     claims_closed: closedClaimLabel(gap),
     settled: zh ? '此题已结案' : 'This task is settled'
   };
@@ -728,7 +729,7 @@ function cutEvidence(gap) {
   for (const red of staticReds) {
     const inputs = Array.isArray(red.inputs) ? red.inputs : [];
     const bridgeId = red.bridge;
-    const allPremises = bridgeId ? [...inputs, bridgeId] : inputs;
+    const allPremises = [...new Set(bridgeId ? [...inputs, bridgeId] : inputs)];
     const nodes = gap.dependency_nodes || {};
     const provedCount = allPremises.filter(id => nodes[id]?.proved || nodes[id]?.resolved).length;
     const row = element('p', (zh ? '静态归约' : 'Static reduction') +
