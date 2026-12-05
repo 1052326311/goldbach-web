@@ -64,7 +64,6 @@ CLI_MODULES = (
     "review.py",
     "submissions.py",
     "recovery.py",
-    "task_manage.py",
     "entrypoint.py",
 )
 

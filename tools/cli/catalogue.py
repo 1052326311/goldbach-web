@@ -72,19 +72,6 @@ def list_tasks(problem, limit):
     return {**payload, "tasks": tasks}
 
 
-def dynamic_proof_location(problem, ident):
-    prefix = f"L-{problem}-"
-    suffix = ident.removeprefix(prefix)
-    if suffix == ident or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", suffix) or len(ident) > 64:
-        return None
-    name = "".join(word.capitalize() for word in re.sub(r"(?<=\d)-(?=\d)", "-part-", suffix).split("-"))
-    if name[0].isdigit():
-        name = "Lemma" + name
-    slug_pascal = "".join(word.capitalize() for word in problem.split("-"))
-    module = f"Conjectures.{slug_pascal}.{name}"
-    return {"module": module, "file": f"lean/{module.replace('.', '/')}.lean"}
-
-
 def matching_task(gap, expected, kind, problem):
     ident, statement, module = (gap.get(key, "") for key in ("id", "statement", "module"))
     if not GAP_ID.fullmatch(ident) or not statement or not isinstance(module, str):
@@ -93,13 +80,6 @@ def matching_task(gap, expected, kind, problem):
         if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
             return False
         ordinary_module = expected["module"]
-    elif gap.get("dynamic") is True:
-        loc = dynamic_proof_location(problem, ident)
-        if not loc or not all(re.fullmatch(
-                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
-                for name in gap.get("imports", [])):
-            return False
-        ordinary_module = loc["module"]
     else:
         key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
         if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
