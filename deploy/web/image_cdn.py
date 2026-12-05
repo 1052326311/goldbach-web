@@ -20,7 +20,7 @@ PUBLIC_FILES = {"goldbach-icon.svg": "image/svg+xml", "wechat.svg": "image/svg+x
 
 
 def enabled():
-    default = "1" if os.environ.get("WEB_ENV") == "production" else "0"
+    default = "1" if os.environ.get("WEB_ENV") in ("production", "staging") else "0"
     return os.environ.get("GOLDBACH_IMAGE_CDN", default) == "1"
 
 

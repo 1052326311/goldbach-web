@@ -324,9 +324,12 @@ def main(argv=None) -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--upload", action="store_true", help="Publish and verify the built frontend, then export preview HTML")
     parser.add_argument("--dry-run", action="store_true", help="Show prospective object keys without uploads or local writes")
+    parser.add_argument("--staging", action="store_true", help="Record the verified frontend for the offline staging site")
     parser.add_argument("--preview-dir", type=Path, help="Output directory for local release HTML")
     group.add_argument("--check", action="store_true", help="Fail if assembled files differ from modular sources.")
     args = parser.parse_args(argv)
+    if args.staging and not args.upload:
+        parser.error("--staging requires --upload")
     if args.dry_run:
         if args.check:
             parser.error("--dry-run and --check are separate build modes")
@@ -368,7 +371,7 @@ def main(argv=None) -> int:
         print(f"OK: {len(BUNDLES)} assembled bundles and prompt artifacts match modular sources.")
     elif args.upload or os.getenv("GOLDBACH_PUBLISH_ASSETS") == "1":
         from tools.publish_frontend import publish_local
-        publish_local(args.preview_dir)
+        publish_local(args.preview_dir, staging=args.staging)
     return 0
 
 

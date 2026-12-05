@@ -28,8 +28,8 @@ SECTION_RE = re.compile(
 FIGURE_RE = re.compile(r"<figure>(.*?)</figure>", re.S)
 HREF_RE = re.compile(r'<a\s+href="([^"]+)"')
 SRC_RE = re.compile(
-    r'<img\b[^>]*?\ssrc="(?:' + re.escape(IMAGE_CDN) + r'/uploads/sponsors/|(?:[^"<>\s]*/)?sponsors/logo/)'
-    r'([1-9][0-9]{0,15})(?:-([0-9]{1,16}))?\.png"'
+    r'<img\b[^>]*?\ssrc="(?:(?P<cdn>' + re.escape(IMAGE_CDN) + r')/uploads/sponsors/|(?:[^"<>\s]*/)?sponsors/logo/)'
+    r'(?P<ident>[1-9][0-9]{0,15})(?:-(?P<revision>[0-9]{1,16}))?\.png"'
 )
 CAPTION_RE = re.compile(r"<figcaption>(.*?)</figcaption>", re.S)
 
@@ -44,8 +44,9 @@ def parse_public_wall(html):
                 continue
             href = HREF_RE.search(fig)
             items.append({
-                "id": int(src[1]),
-                "revision": int(src[2] or 0),
+                "id": int(src["ident"]),
+                "revision": int(src["revision"] or 0),
+                "on_cdn": src["cdn"] is not None and src["revision"] is not None,
                 "kind": kind,
                 "position": position,
                 "name": unescape(cap[1]).strip(),
@@ -136,6 +137,10 @@ def sync_from_origin(origin, db_path):
             keep_ids = {it["id"] for it in items}
             with db:
                 db.execute("BEGIN IMMEDIATE")
+                sponsors.logo_publication.setup_mirrored_cdn(db)
+                db.execute("DELETE FROM mirrored_cdn_logos")
+                db.executemany("INSERT INTO mirrored_cdn_logos(logo_id,revision) VALUES(?,?)",
+                               [(item["id"], item["revision"]) for item in items if item["on_cdn"]])
                 if keep_ids:
                     placeholders = ",".join("?" for _ in keep_ids)
                     db.execute(

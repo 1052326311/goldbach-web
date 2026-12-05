@@ -37,10 +37,19 @@ def next_logo_id(db):
 
 
 def published_column():
+    if os.getenv("WEB_ENV") == "staging":
+        return """EXISTS (SELECT 1 FROM mirrored_cdn_logos m
+                          WHERE m.logo_id=sponsor_logos.id AND m.revision=sponsor_logos.revision)"""
     return PUBLISHED if enabled() else "0"
 
 
-def display_url(ident, revision, prefix, published):
+def display_url(ident, revision, prefix, published, owner=None):
+    if os.getenv("WEB_ENV") == "staging":
+        name = f"{ident}-{revision}.png"
+        if (image_cdn.enabled() and owner == f"mirror:{ident}"
+                and (published or name in image_cdn.publication()[2])):
+            return f"{image_cdn.ORIGIN}/uploads/sponsors/{name}"
+        return f"{prefix}sponsors/logo/{name}"
     if not enabled() and not draining():
         return image_cdn.logo_url(ident, revision, prefix)
     if published and enabled() and image_cdn.enabled():
@@ -54,6 +63,12 @@ def setup(db):
         retry_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (logo_id, revision))""")
     db.execute("CREATE TABLE IF NOT EXISTS logo_publication_imports (name TEXT PRIMARY KEY)")
     import_proofs_ledger(db)
+    if os.getenv("WEB_ENV") == "staging":
+        setup_mirrored_cdn(db)
+
+
+def setup_mirrored_cdn(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS mirrored_cdn_logos (logo_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)""")
 
 
 def import_proofs_ledger(db):

@@ -1,3 +1,12 @@
+x-oss-environment: &oss-environment
+  GOLDBACH_OSS_BUCKET: ${GOLDBACH_OSS_BUCKET:-goldbach-web}
+  GOLDBACH_OSS_ENDPOINT: ${GOLDBACH_OSS_ENDPOINT:-oss-cn-beijing.aliyuncs.com}
+  GOLDBACH_CDN_BASE_URL: ${GOLDBACH_CDN_BASE_URL:-https://static.goldbach.tech}
+  OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}
+  OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:-}
+  OSS_SESSION_TOKEN: ${OSS_SESSION_TOKEN:-}
+  GOLDBACH_OSS_ECS_ROLE: ${GOLDBACH_OSS_ECS_ROLE:-}
+
 services:
   assets:
     image: ${PROD_IMAGE:-goldbach-prod:runtime}
@@ -8,6 +17,7 @@ services:
     security_opt: [no-new-privileges:true]
     user: "${PROD_UID:?}:${PROD_GID:?}"
     environment:
+      <<: *oss-environment
       GOLDBACH_PUBLISH_ASSETS: ${GOLDBACH_PUBLISH_ASSETS:-0}
       GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-${GOLDBACH_PUBLISH_ASSETS:-0}}
       SITE_SHA: ${SITE_SHA:?}
@@ -36,6 +46,7 @@ services:
     mem_limit: 1024m
     tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
     environment:
+      <<: *oss-environment
       WEB_ENV: production
       GOLDBACH_UPLOADS_CDN: ${GOLDBACH_UPLOADS_CDN:-0}
       GOLDBACH_DRAIN_UPLOADS: ${GOLDBACH_DRAIN_UPLOADS:-0}

@@ -11,7 +11,9 @@ set -a
 if [[ -f "$target_file" || -n "${GOLDBACH_CDN_CONFIG:-}" ]]; then
   source "$target_file"
 fi
-if [[ -f "$publisher_file" || -n "${GOLDBACH_PUBLISHER_CONFIG:-}" ]]; then
+if [[ -n "${GOLDBACH_PUBLISHER_CONFIG:-}" || (
+      -f "$publisher_file" && -z "${OSS_ACCESS_KEY_ID:-}${OSS_ACCESS_KEY_SECRET:-}${OSS_SESSION_TOKEN:-}${GOLDBACH_OSS_ECS_ROLE:-}"
+    ) ]]; then
   # A selected credential file is one identity, including its optional STS token.
   unset OSS_ACCESS_KEY_ID OSS_ACCESS_KEY_SECRET OSS_SESSION_TOKEN GOLDBACH_OSS_ECS_ROLE
   source "$publisher_file"

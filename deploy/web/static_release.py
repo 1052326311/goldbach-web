@@ -15,6 +15,7 @@ EXTRA_FILES = {
     "site.js": "text/javascript", "sponsor-upload.js": "text/javascript", "theme.js": "text/javascript",
     "share-card.css": "text/css", "sponsor-settings.css": "text/css",
 }
+STAGING_RECEIPT = Path(__file__).with_name("staging-frontend.sha256")
 
 
 def files():
@@ -94,23 +95,31 @@ def publish(*, upload=True):
 
 
 @cache
-def published_urls():
+def published_urls(*, staging=False):
     try:
         record = manifest(files())
     except (OSError, ValueError):
         return {}
-    if recorded(record):
+    staging_bundle = None
+    if staging:
+        try:
+            staging_bundle = STAGING_RECEIPT.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            pass
+    if staging_bundle == record["bundle"] or recorded(record):
         return {name: f"{image_cdn.ORIGIN}/assets/site/{record['bundle']}/{name}" for name in record["files"]}
     return {}
 
 
 def serving_enabled():
+    if os.getenv("WEB_ENV") == "staging":
+        return os.getenv("GOLDBACH_STATIC_CDN", "1") == "1" and bool(published_urls(staging=True))
     return os.getenv("GOLDBACH_STATIC_CDN", os.getenv("GOLDBACH_PUBLISH_ASSETS", "0")) == "1"
 
 
 def url(name):
     if serving_enabled():
-        return published_urls().get(name)
+        return published_urls(staging=os.getenv("WEB_ENV") == "staging").get(name)
     return None
 
 

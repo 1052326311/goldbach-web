@@ -60,6 +60,33 @@ class FrontendPublicationTests(unittest.TestCase):
         self.put.assert_not_called()
         self.verify.assert_not_called()
 
+    def test_staging_uses_only_its_verified_frontend_without_a_writable_manifest(self):
+        receipt = self.root / "staging.sha256"
+        output = self.root / "html"
+        with patch.object(static_release, "STAGING_RECEIPT", receipt):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(build_assets.main(["--upload", "--staging", "--preview-dir", str(output)]), 0)
+            bundle = static_release.manifest(static_release.files())["bundle"]
+            self.assertEqual(receipt.read_text().strip(), bundle)
+            self.verify.side_effect = ValueError("CDN mismatch")
+            receipt.write_text("old pin")
+            with self.assertRaisesRegex(ValueError, "CDN mismatch"):
+                publish_frontend.publish_local(output, staging=True)
+            self.assertEqual(receipt.read_text(), "old pin")
+            receipt.write_text(bundle)
+            origin = f"{image_cdn.ORIGIN}/assets/site/{bundle}"
+            with patch.dict(os.environ, {"WEB_ENV": "staging", "GOLDBACH_STATIC_MANIFEST_DIR": str(self.root / "offline")}, clear=True):
+                self.assertEqual(static_release.health("a" * 40), (200, {"status": "ok", "static_stylesheet_url": origin + "/site.css"}))
+                self.assertEqual(static_release.url("site.js"), origin + "/site.js")
+                page = storage.version_assets({"agent-icons.svg": "abcd"}, '<i data-brand-sprite="../agent-icons.svg"></i>',
+                                              "../", "staging.goldbach.tech")
+                self.assertIn(f'data-brand-sprite="{origin}/agent-icons.svg" data-brand-sprite-fallback="../agent-icons.svg?v=abcd"', page)
+                with patch.dict(os.environ, WEB_ENV="production", GOLDBACH_STATIC_CDN="1"):
+                    self.assertEqual(static_release.health("a" * 40)[0], 503)
+                receipt.write_text("stale")
+                static_release.published_urls.cache_clear()
+                self.assertEqual(static_release.health("a" * 40), (200, {"status": "ok", "static_stylesheet_url": None}))
+
     def test_existing_marker_repairs_an_asset_missing_from_the_edge(self):
         from urllib.error import HTTPError
         record = static_release.publish()
@@ -168,6 +195,37 @@ class FrontendPublicationTests(unittest.TestCase):
 
 
 class CloudRequestsTests(unittest.TestCase):
+    def test_launcher_prefers_the_common_env_and_keeps_legacy_identities_together(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            launcher = root / "upload-assets.sh"
+            shutil.copyfile(build_assets.ROOT / "deploy/upload-assets.sh", launcher)
+            probe = root / "probe"
+            probe.write_text('#!/bin/sh\nprintf "%s/%s/%s" "$OSS_ACCESS_KEY_ID" "$OSS_ACCESS_KEY_SECRET" "$OSS_SESSION_TOKEN"\n')
+            probe.chmod(0o700)
+            legacy = root / ".env.publisher"
+            legacy.write_text("OSS_ACCESS_KEY_ID=old\nOSS_ACCESS_KEY_SECRET=old-secret\n")
+            env = {"PATH": os.defpath, "GOLDBACH_PYTHON": str(probe)}
+            def read(**extra):
+                return subprocess.check_output(["bash", str(launcher)], env=env | extra, text=True)
+            self.assertEqual(read(), "old/old-secret/")
+            common = root / ".env"
+            common.write_text("OSS_ACCESS_KEY_ID=current\nOSS_ACCESS_KEY_SECRET=current-secret\nOSS_SESSION_TOKEN=token\n")
+            self.assertEqual(read(), "current/current-secret/token")
+            self.assertEqual(read(GOLDBACH_PUBLISHER_CONFIG=str(legacy)), "old/old-secret/")
+            common.write_text("OSS_ACCESS_KEY_ID=partial\n")
+            self.assertEqual(read(), "partial//")
+
+    def test_shared_environment_credentials_work_for_both_publishers(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "CREDENTIALS_DIRECTORY": folder, "OSS_ACCESS_KEY_ID": "common-id",
+            "OSS_ACCESS_KEY_SECRET": "common-secret", "OSS_SESSION_TOKEN": "common-token",
+        }, clear=True):
+            for purpose in ("publisher", "media"):
+                active = oss_cdn.credentials(purpose).get_credential()
+                self.assertEqual((active.access_key_id, active.security_token), ("common-id", "common-token"))
+        oss_cdn._identity.cache_clear()
+
     def test_separate_credentials_and_rotation(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": folder}, clear=True):
             path = Path(folder) / "oss-media.json"

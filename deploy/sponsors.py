@@ -264,13 +264,13 @@ def coinitiator_lockup(path, lang, prefix):
         try:
             with closing(sqlite3.connect(path)) as db:
                 row = db.execute(
-                    f"SELECT id, revision, website, {logo_publication.published_column()} FROM sponsor_logos "
+                    f"SELECT id, revision, website, owner, {logo_publication.published_column()} FROM sponsor_logos "
                     f"WHERE state='approved' AND participant_duplicate=0 AND name='知乎科学' "
                     f"ORDER BY {DISPLAY_ORDER} LIMIT 1"
                 ).fetchone()
                 if row:
-                    ident, revision, website, published = row
-                    logo_path = logo_publication.display_url(ident, revision, prefix, published)
+                    ident, revision, website, owner, published = row
+                    logo_path = logo_publication.display_url(ident, revision, prefix, published, owner)
                     if website:
                         co_url = website
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'").fetchone():
@@ -334,17 +334,17 @@ def footer_credit(path, lang, prefix):
 
 def wall(path, lang, prefix):
     with closing(sqlite3.connect(path)) as db:
-        rows = db.execute(f"SELECT id,name,website,kind,revision,{logo_publication.published_column()} FROM sponsor_logos "
+        rows = db.execute(f"SELECT id,name,website,kind,revision,owner,{logo_publication.published_column()} FROM sponsor_logos "
                           f"WHERE state='approved' AND participant_duplicate=0 ORDER BY {DISPLAY_ORDER}").fetchall()
     zh = lang == "zh"
     sections = []
     for kind, meta in KINDS.items():
         cards = []
-        for ident, name, website, row_kind, revision, published in rows:
+        for ident, name, website, row_kind, revision, owner, published in rows:
             if (row_kind or "participant") != kind:
                 continue
             alt = escape(name) if website else ""
-            src = logo_publication.display_url(ident, revision, prefix, published)
+            src = logo_publication.display_url(ident, revision, prefix, published, owner)
             image = (f'<img loading="lazy" decoding="async" '
                      f'src="{src}" alt="{alt}">')
             if website:

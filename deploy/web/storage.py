@@ -236,9 +236,13 @@ def version_assets(asset_versions, page, prefix="", host=""):
     for name, version in asset_versions.items():
         if version:
             url = image_cdn.asset_url(name)
-            if name == "agent-icons.svg" and host != "www.goldbach.tech":
-                # This sprite is read by fetch(). The CDN permits the production origin.
-                url = None
+            if name == "agent-icons.svg" and url:
+                if host == "staging.goldbach.tech" and os.getenv("WEB_ENV") == "staging":
+                    page = page.replace(f'data-brand-sprite="{prefix}{name}"',
+                                        f'data-brand-sprite="{url}" data-brand-sprite-fallback="{prefix}{name}?v={version}"')
+                    continue
+                if host != "www.goldbach.tech":
+                    url = None
             target = url or f"{prefix}{name}?v={version}"
             if url and name in ("site.js", "share-card.js"):
                 page = page.replace(f'<script src="{prefix}{name}"',

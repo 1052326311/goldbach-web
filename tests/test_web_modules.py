@@ -1,8 +1,11 @@
 import json
+import os
+import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "deploy"))
@@ -451,6 +454,17 @@ class WebModulesTests(unittest.TestCase):
                 self.assertIn("sponsors/logo/3-0.png", wall_html)
                 self.assertIn("sponsors/logo/3-0.png", sp.coinitiator_lockup(db_path, "zh", ""))
                 self.assertEqual(sp.public_logo_record(db_path, "6", "1")[0], png_bytes)
+                with patch.dict(os.environ, WEB_ENV="staging", GOLDBACH_IMAGE_CDN="1"), \
+                        patch.object(sp.image_cdn, "publication", return_value=("", {}, frozenset())):
+                    cdn_logo = "https://static.goldbach.tech/uploads/sponsors/3-0.png"
+                    self.assertIn(cdn_logo, sp.wall(db_path, "zh", ""))
+                    self.assertIn(cdn_logo, sp.coinitiator_lockup(db_path, "zh", ""))
+                    self.assertIn('src="sponsors/logo/6-1.png"', sp.wall(db_path, "zh", ""))
+                    # Independent staging submissions can have the same ID and revision.
+                    with sqlite3.connect(db_path) as db:
+                        db.execute("UPDATE sponsor_logos SET owner='local-user' WHERE id=3")
+                    self.assertIn('src="sponsors/logo/3-0.png"', sp.wall(db_path, "zh", ""))
+                    self.assertNotIn(cdn_logo, sp.coinitiator_lockup(db_path, "zh", ""))
         finally:
             server.shutdown()
             server.server_close()

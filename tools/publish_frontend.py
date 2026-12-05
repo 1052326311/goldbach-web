@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 from deploy.web import static_release
 
 
-def publish_local(directory):
+def publish_local(directory, *, staging=False):
     record = static_release.publish()
     destination = Path(directory or os.environ.get("GOLDBACH_PREVIEW_DIR", ROOT / ".local" / "preview")).resolve()
     # Render with an anonymous, disposable DB and no publisher credentials.
@@ -28,6 +28,9 @@ def publish_local(directory):
             fcntl.flock(lock, fcntl.LOCK_EX)
         static_release.atomic(destination / f"index-{record['bundle']}.html", html)
         static_release.atomic(destination / "index.html", html)
+    if staging:
+        # The offline staging slot can serve only the exact build verified by this publisher.
+        static_release.atomic(static_release.STAGING_RECEIPT, (record["bundle"] + "\n").encode("ascii"))
     print(f"Published {len(record['files'])} frontend assets. Preview: {destination / 'index.html'}")
 
 
