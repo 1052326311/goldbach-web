@@ -388,6 +388,11 @@ class ControlPlane:
                     rel, raw = self.store.read_verified_proof_file(mod)
                     handler.reply(200, raw, "text/plain")
                     return
+                if path == "/api/v1/worker/archive/pending":
+                    require_auth("worker")
+                    limit = int(q1("limit") or "16")
+                    self._send_json(handler, 200, {"proofs": self.store.list_unarchived_proofs(limit=limit)})
+                    return
                 m = re.fullmatch(r"/api/v1/worker/jobs/([^/]+)/payload", path)
                 if m:
                     actor = require_auth("worker")
@@ -549,11 +554,32 @@ class ControlPlane:
                     )
                     if res.get("verdict") == "accepted" and self.app_view is not None:
                         if res.get("kind") == "check_statement":
-                            pub_ids = [t["id"] for t in (res.get("tasks") or []) if isinstance(t, dict) and "id" in t]
+                            pub_items = res.get("published_tasks") or res.get("tasks") or []
+                            pub_ids = [t["id"] for t in pub_items if isinstance(t, dict) and "id" in t]
                             bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=pub_ids or None)
                         else:
                             bridge.sync_verified_to_desk(self.app_view, self.store, m.group(1), res)
+                            cut_children = res.get("children") or []
+                            if cut_children:
+                                child_ids = [
+                                    c["id"] if isinstance(c, dict) else str(c)
+                                    for c in cut_children
+                                    if (isinstance(c, dict) and c.get("id")) or isinstance(c, str)
+                                ]
+                                if child_ids:
+                                    bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=child_ids)
                     self._send_json(handler, 200, res)
+                    return
+
+                if path == "/api/v1/worker/archive/ack":
+                    actor = require_auth("worker")
+                    body = self._read_json(handler)
+                    entries = body.get("archived") if isinstance(body, dict) else None
+                    self._send_json(
+                        handler,
+                        200,
+                        self.store.mark_proofs_archived(entries or [], actor_handle=actor["handle"]),
+                    )
                     return
 
                 if path == "/api/v1/admin/tokens":
