@@ -1259,6 +1259,75 @@ class DeskTests(unittest.TestCase):
         # Standalone target is NEVER auto-retired even though endpoint is proved!
         self.assertFalse(by_id["L-goldbach-subtarget"].get("claims_closed", False))
 
+    def test_deleted_task_edge_cases_dangling_deps_orphan_cuts_and_inflight_verdict(self):
+        gaps = [
+            {"id": "L-goldbach-consumer", "statement": "True 1", "role": "lemma", "depends_on": ["L-goldbach-removed"]},
+            {"id": "L-goldbach-surviving", "statement": "True 2", "role": "target", "reductions": True},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET)
+        orphan_c1 = "L-goldbach-cut-" + "1" * 24
+        orphan_gc = "L-goldbach-cut-" + "2" * 24
+        shared_c = "L-goldbach-cut-" + "3" * 24
+        with self.desk.transaction(write=True) as conn:
+            for cid, stmt in ((orphan_c1, "Orphan C1"), (orphan_gc, "Orphan GC"), (shared_c, "Shared C")):
+                desc = json.dumps({
+                    "id": cid, "statement": stmt,
+                    "module": "Conjectures.Cuts.Task" + cid.removeprefix("L-goldbach-cut-"),
+                    "file": "lean/Conjectures/Cuts/Task" + cid.removeprefix("L-goldbach-cut-") + ".lean",
+                    "imports": [], "reductions": True,
+                })
+                conn.execute("INSERT INTO cut_tasks VALUES (?, ?)", (cid, desc))
+                conn.execute("INSERT INTO goldbach_task_openings VALUES (?, ?)", (cid, START))
+            # Live cuts from a deleted static parent (depth 1 + depth 2), plus shared_c also linked from surviving parent.
+            conn.execute("INSERT INTO reductions VALUES (501, 'L-goldbach-removed', 'Conjectures.Cuts.Cut501', 'live', NULL)")
+            conn.execute("INSERT INTO cut_premises VALUES (501, 0, ?)", (orphan_c1,))
+            conn.execute("INSERT INTO cut_premises VALUES (501, 1, ?)", (shared_c,))
+            conn.execute("INSERT INTO reductions VALUES (502, ?, 'Conjectures.Cuts.Cut502', 'live', NULL)", (orphan_c1,))
+            conn.execute("INSERT INTO cut_premises VALUES (502, 0, ?)", (orphan_gc,))
+            conn.execute("INSERT INTO reductions VALUES (503, 'L-goldbach-surviving', 'Conjectures.Cuts.Cut503', 'live', NULL)")
+            conn.execute("INSERT INTO cut_premises VALUES (503, 0, ?)", (shared_c,))
+            # In-flight authorized cut lease for another deleted static task.
+            conn.execute(
+                """INSERT INTO goldbach_leases
+                   (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at,
+                    pr, head, submitted_at, run_id, checking_at, kind, target_module)
+                   VALUES ('th-del', 'L-goldbach-deleted-inflight', 'h0', 'alice', 'ip1', ?, ?, ?,
+                           99, ?, ?, 504, ?, 'cut', 'Conjectures.Cuts.Cut504')""",
+                (START, START + 3600, START + 3600, "a" * 40, START, START),
+            )
+            by_id = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        # 1. Consumer referencing a deleted prerequisite is NOT stuck in deps_incomplete.
+        self.assertEqual(by_id["L-goldbach-consumer"]["readiness"], "ready")
+        self.assertNotIn("unproved_deps", by_id["L-goldbach-consumer"])
+
+        # 2. Orphaned cut children (depth 1 and nested depth 2) become cut_inactive, while shared_c stays active.
+        self.assertEqual(by_id[orphan_c1].get("claims_closed_reason"), "cut_inactive")
+        self.assertEqual(by_id[orphan_gc].get("claims_closed_reason"), "cut_inactive")
+        self.assertIsNone(by_id[shared_c].get("claims_closed_reason"))
+        self.assertFalse(by_id[shared_c].get("claims_closed", False))
+        self.assertEqual(
+            self.request("claim", {"handle": "bob", "gap": orphan_c1}),
+            (409, {"error": "cut_inactive"}),
+        )
+
+        # 3. In-flight cut verdict arriving after static parent deletion records surplus(parent_removed) without crashing.
+        with self.desk.transaction(write=True) as conn:
+            self.desk.record_verdict(
+                {
+                    "run_id": 504,
+                    "run_attempt": 1,
+                    "lemma_id": "L-goldbach-deleted-inflight",
+                    "verdict": "ACCEPTED",
+                    "kind": "cut",
+                    "head_sha": "a" * 40,
+                    "manifest": {"children": ["∀ x : ℕ, x = x", "∀ x y : ℕ, x + y = y + x"]},
+                },
+                conn,
+            )
+            row = conn.execute("SELECT state, reason FROM reductions WHERE run=504").fetchone()
+            self.assertEqual((row["state"], row["reason"]), ("surplus", "parent_removed"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -500,7 +500,7 @@ def _format_available_task(gap, points, active, pending, reported, *, full_state
 def available_tasks(desk, limit, offset=0, *, ready_only=False, include_challenges=False, full_statement=False):
     with desk.transaction() as conn:
         now = int(time.time())
-        resolved = desk.resolved_gaps(conn) | reductions.inactive_tasks(conn)
+        resolved = desk.resolved_gaps(conn) | reductions.inactive_tasks(conn, desk.gaps)
         assignments = desk.claim_counts(conn, now)
         available = [
             gap for gap in desk.research_gaps(conn)
