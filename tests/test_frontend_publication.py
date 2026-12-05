@@ -184,14 +184,29 @@ class FrontendPublicationTests(unittest.TestCase):
         sha = "a" * 40
         def body(css):
             return json.dumps({"status": "ok", "site_revision": sha, "static_stylesheet_url": css}).encode()
-        response.read.side_effect = [body("new.css"), body("old.css")]
+        response.read.side_effect = [body("new.css"), b'<link rel="stylesheet" href="new.css">', body("old.css")]
+        response.getheader.return_value = "text/html"
         connect = MagicMock()
         conn = connect.return_value
         conn.getresponse.return_value = response
         with self.assertRaisesRegex(RuntimeError, "www.movan.tech"):
             check_candidate(connect, sha, stylesheet="new.css")
         self.assertEqual([c.kwargs["headers"]["Host"] for c in conn.request.call_args_list],
-                         ["www.goldbach.tech", "www.movan.tech"])
+                         ["www.goldbach.tech", "www.goldbach.tech", "www.movan.tech"])
+
+    def test_candidate_homepage_must_link_the_site_stylesheet(self):
+        sha = "a" * 40
+        health = json.dumps({"status": "ok", "site_revision": sha, "static_stylesheet_url": None}).encode()
+        response = MagicMock(status=200)
+        response.getheader.return_value = "text/html"
+        connect = MagicMock()
+        connect.return_value.getresponse.return_value = response
+        # Legacy image CDN pages link a published stylesheet even when /health reports none.
+        response.read.side_effect = [health, b'<link rel="stylesheet" href="https://cdn.test/assets/site/a/site.css">']
+        check_candidate(connect, sha)
+        response.read.side_effect = [health, b"<html><body>control plane</body></html>"]
+        with self.assertRaisesRegex(RuntimeError, "site stylesheet"):
+            check_candidate(connect, sha)
 
 
 class CloudRequestsTests(unittest.TestCase):
