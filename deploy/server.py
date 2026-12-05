@@ -30,6 +30,7 @@ try:
     from .web import (
         board as _board,
         community as _community,
+        control_plane as _control_plane,
         dep_overlay as _dep_overlay,
         geo as _geo,
         handler_auth as _handler_auth,
@@ -45,6 +46,7 @@ except ImportError:
     from web import (
         board as _board,
         community as _community,
+        control_plane as _control_plane,
         dep_overlay as _dep_overlay,
         geo as _geo,
         handler_auth as _handler_auth,
@@ -167,6 +169,15 @@ DESKS = {
 }
 GAP_DESKS = {gap_id: slug for slug, desk in DESKS.items() for gap_id in desk.gaps}
 
+CONTROL_PLANE = _control_plane.init_control_plane(
+    DB.parent,
+    desks=DESKS,
+    public_origin=PUBLIC_SITE.rstrip("/"),
+    catalogue_docs={"goldbach": GOLDBACH_CATALOGUE, **PROBLEMS},
+    verified_imports_map=globals().get("VERIFIED_IMPORTS_MAP"),
+    app_view=_APP,
+)
+
 
 def gap_desk(gap):
     slug = GAP_DESKS.get(gap)
@@ -204,6 +215,10 @@ def stop_background_threads(timeout=2.0):
         _LOGO_THREAD.join(timeout=timeout)
     if _PRESENCE_THREAD.is_alive():
         _PRESENCE_THREAD.join(timeout=timeout)
+    try:
+        CONTROL_PLANE.close()
+    except Exception:
+        pass
 
 ASSET_VERSIONS = _storage.build_asset_versions(ROOT)
 asset_version = lambda name: _storage.asset_version(ROOT, name)
@@ -237,6 +252,7 @@ WEB_SNAPSHOTS = BOARD_CACHE.snapshots
 CLAIM_COUNTS_CACHE = BOARD_CACHE.claim_counts
 RANKINGS_SNAPSHOTS = BOARD_CACHE.rankings_snapshots
 TASK_ROUTE = _board.build_task_routes(DESKS, GAPS, PROBLEMS, GOLDBACH_CATALOGUE)
+CONTROL_PLANE.hydrate_dynamic_tasks()
 
 attach_zhihu_profiles = lambda rows: _share.attach_zhihu_profiles(ZHIHU, rows)
 rankings_snapshot = lambda desk: _share.rankings_snapshot(BOARD_CACHE, desk)
@@ -288,6 +304,7 @@ class Handler(
     def handle_one_request(self):
         self._req_started = time.monotonic()
         self._req_id = _logging_util.new_request_id()
+        self._body_consumed = False
         token = _logging_util.set_request_id(self._req_id)
         try:
             super().handle_one_request()
@@ -311,7 +328,12 @@ class Handler(
                 METRICS.record_sqlite_error()
                 _logging_util.emit_event("sqlite_error", level="ERROR", detail="page_view_counter_unavailable")
                 self.log_error("Page view counter unavailable")
+        close_conn = _control_plane.should_close_unread_body(self, status)
+        if close_conn:
+            self.close_connection = True
         self.send_response(status)
+        if close_conn:
+            self.send_header("Connection", "close")
         if self.command == "GET" and status == 200 and content_type == "text/html":
             self.renew_zhihu_session()
         if content_type == "application/json" or content_type.startswith("text/"):

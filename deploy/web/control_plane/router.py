@@ -1,0 +1,603 @@
+"""HTTP router for Goldbach v3 control-plane endpoints (/api/v1/* and /downloads/gb.py).
+
+Strictly scoped to `/api/v1/*` and `/downloads/gb.py` so the original frontend (`/`,
+`/problems/*`, `/api/overview`, `/api/tasks`, `/api/task`, `/api/rankings`, `/api/records`,
+`/api/desk/*`, `/downloads/goldbach-cli/goldbach.py`, etc.) remains 100% untouched.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import struct
+import tarfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import bridge, policy
+from .store import PlatformStore, StoreError
+
+MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_DECOMPRESSED_BYTES = policy.MAX_BUNDLE_BYTES + 1024 * 1024  # 9 MiB anti-zip-bomb cap
+
+# SHA-256 of the one-time staging bootstrap secret (only active when WEB_ENV == "staging" and 0 tokens exist).
+STAGING_BOOTSTRAP_SHA256 = "f81f0809c9502b67d6b67fdd98a53be8a67f7031c8e4d0d27a49e207509d7dbb"
+
+
+def should_close_unread_body(handler: Any, status: int) -> bool:
+    """Close keep-alive connection when a POST/PUT/PATCH error returns without reading request body."""
+    if getattr(handler, "_body_consumed", False) or status < 400:
+        return False
+    if getattr(handler, "command", "") not in ("POST", "PUT", "PATCH"):
+        return False
+    headers = getattr(handler, "headers", None)
+    if not headers:
+        return False
+    if headers.get("Transfer-Encoding"):
+        return True
+    raw_len = (headers.get("Content-Length") or "").strip()
+    if not raw_len:
+        return False
+    try:
+        return int(raw_len) != 0
+    except ValueError:
+        return True
+
+
+def _bounded_gzip_decompress(raw: bytes, max_bytes: int = MAX_DECOMPRESSED_BYTES) -> bytes:
+    out = bytearray()
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gz:
+            while True:
+                chunk = gz.read(65536)
+                if not chunk:
+                    break
+                if len(out) + len(chunk) > max_bytes:
+                    raise StoreError(
+                        "decompressed_payload_too_large",
+                        f"decompressed bundle exceeds {max_bytes} bytes",
+                        status=413,
+                    )
+                out.extend(chunk)
+    except StoreError:
+        raise
+    except (OSError, EOFError) as exc:
+        raise StoreError("invalid_gzip", f"failed to decompress gzip body: {exc}")
+    return bytes(out)
+
+
+def _parse_submission_payload(content_type: str, raw_body: bytes, qs: dict[str, list[str]]) -> tuple[dict[str, Any], dict[str, bytes]]:
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if ct in ("", "application/json"):
+        try:
+            body = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise StoreError("invalid_json", f"invalid JSON body: {exc}")
+        if not isinstance(body, dict):
+            raise StoreError("invalid_json", "JSON body must be an object")
+        files: dict[str, bytes] = {}
+        total = 0
+        if isinstance(body.get("files"), list):
+            if len(body["files"]) > policy.MAX_BUNDLE_FILES:
+                raise StoreError("too_many_files", f"file count exceeds {policy.MAX_BUNDLE_FILES}", status=413)
+            for item in body["files"]:
+                if not isinstance(item, dict) or "path" not in item:
+                    raise StoreError("invalid_files", "each file entry must have 'path'")
+                rel = str(item["path"]).lstrip("/")
+                if "content_b64" in item:
+                    raw = base64.b64decode(item["content_b64"])
+                elif "content" in item:
+                    raw = str(item["content"]).encode("utf-8")
+                else:
+                    raise StoreError("invalid_files", f"file {rel!r} missing content")
+                if len(raw) > policy.MAX_FILE_BYTES:
+                    raise StoreError("file_too_large", f"{rel} exceeds {policy.MAX_FILE_BYTES} bytes", status=413)
+                total += len(raw)
+                if total > policy.MAX_BUNDLE_BYTES:
+                    raise StoreError("bundle_too_large", f"bundle exceeds {policy.MAX_BUNDLE_BYTES} bytes", status=413)
+                files[rel] = raw
+        elif "source" in body:
+            entry = str(body.get("entry_file") or "Proof.lean")
+            raw = str(body["source"]).encode("utf-8")
+            if len(raw) > policy.MAX_FILE_BYTES:
+                raise StoreError("file_too_large", f"{entry} exceeds {policy.MAX_FILE_BYTES} bytes", status=413)
+            files[entry] = raw
+        else:
+            raise StoreError("missing_files", "submission requires 'files' list or 'source' string")
+        return body, files
+
+    if ct in ("application/gzip", "application/octet-stream"):
+        unpacked = _bounded_gzip_decompress(raw_body)
+        meta = {
+            "task_id": (qs.get("task_id") or [""])[0],
+            "kind": (qs.get("kind") or ["prove"])[0],
+            "model": (qs.get("model") or [""])[0],
+            "harness": (qs.get("harness") or [""])[0],
+            "harness_version": (qs.get("harness_version") or [""])[0],
+        }
+        files = {}
+        total = 0
+        if unpacked.startswith(b"GBDL\x01"):
+            off = 5
+            if len(unpacked) < off + 4:
+                raise StoreError("invalid_bundle", "truncated GBDL v1 header")
+            lean_len = struct.unpack("<I", unpacked[off : off + 4])[0]
+            off += 4
+            if lean_len > policy.MAX_FILE_BYTES or off + lean_len > len(unpacked):
+                raise StoreError("invalid_bundle", "invalid or oversized GBDL v1 payload", status=413)
+            files["Proof.lean"] = unpacked[off : off + lean_len]
+        elif unpacked.startswith(b"GBDL\x02"):
+            off = 5
+            if len(unpacked) < off + 4:
+                raise StoreError("invalid_bundle", "truncated GBDL v2 header")
+            count = struct.unpack("<I", unpacked[off : off + 4])[0]
+            off += 4
+            if count == 0 or count > policy.MAX_BUNDLE_FILES:
+                raise StoreError("too_many_files", f"GBDL v2 file count must be 1..{policy.MAX_BUNDLE_FILES}", status=413)
+            for _ in range(count):
+                if off + 4 > len(unpacked):
+                    raise StoreError("invalid_bundle", "truncated GBDL v2 path length")
+                plen = struct.unpack("<I", unpacked[off : off + 4])[0]
+                off += 4
+                if plen == 0 or plen > 512 or off + plen + 36 > len(unpacked):
+                    raise StoreError("invalid_bundle", "invalid GBDL v2 entry header")
+                rel = unpacked[off : off + plen].decode("utf-8")
+                off += plen
+                expected_sha = unpacked[off : off + 32].hex()
+                off += 32
+                size = struct.unpack("<I", unpacked[off : off + 4])[0]
+                off += 4
+                if size > policy.MAX_FILE_BYTES or off + size > len(unpacked):
+                    raise StoreError("file_too_large", f"{rel} invalid/oversized entry", status=413)
+                total += size
+                if total > policy.MAX_BUNDLE_BYTES:
+                    raise StoreError("bundle_too_large", f"bundle exceeds {policy.MAX_BUNDLE_BYTES} bytes", status=413)
+                data = unpacked[off : off + size]
+                off += size
+                if policy.sha256_bytes(data) != expected_sha:
+                    raise StoreError("digest_mismatch", f"SHA-256 mismatch for {rel}")
+                files[rel] = data
+        else:
+            try:
+                with tarfile.open(fileobj=io.BytesIO(unpacked), mode="r:") as tf:
+                    file_count = 0
+                    for member in tf:
+                        if member.isdir():
+                            continue
+                        if not member.isfile() or member.issym() or member.islnk():
+                            raise StoreError("invalid_bundle", f"tar member {member.name!r} must be a regular file")
+                        file_count += 1
+                        if file_count > policy.MAX_BUNDLE_FILES:
+                            raise StoreError("too_many_files", f"tar exceeds {policy.MAX_BUNDLE_FILES} files", status=413)
+                        if member.size < 0 or member.size > policy.MAX_FILE_BYTES:
+                            raise StoreError("file_too_large", f"tar member {member.name!r} exceeds {policy.MAX_FILE_BYTES} bytes", status=413)
+                        total += member.size
+                        if total > policy.MAX_BUNDLE_BYTES:
+                            raise StoreError("bundle_too_large", f"tar exceeds {policy.MAX_BUNDLE_BYTES} bytes", status=413)
+                        raw_name = member.name.replace("\\", "/")
+                        parts = [pt for pt in raw_name.split("/") if pt != ""]
+                        if raw_name.startswith("/") or ".." in parts:
+                            raise StoreError("invalid_path", f"unsafe tar path {member.name!r}")
+                        rel = raw_name
+                        while rel.startswith("./"):
+                            rel = rel[2:]
+                        if not rel or rel.startswith("/"):
+                            raise StoreError("invalid_path", f"unsafe tar path {member.name!r}")
+                        f = tf.extractfile(member)
+                        if f is None:
+                            raise StoreError("invalid_bundle", f"cannot read tar member {member.name!r}")
+                        data = f.read(policy.MAX_FILE_BYTES + 1)
+                        if len(data) > policy.MAX_FILE_BYTES:
+                            raise StoreError("file_too_large", f"tar member {member.name!r} exceeded declared size", status=413)
+                        files[rel] = data
+            except StoreError:
+                raise
+            except tarfile.TarError as exc:
+                raise StoreError("invalid_bundle", f"unsupported binary bundle: {exc}")
+        return meta, files
+
+    raise StoreError("unsupported_media_type", f"unsupported Content-Type {ct!r}", status=415)
+
+
+class ControlPlane:
+    """Mounted inside deploy/server.py to serve `/api/v1/*` and `/downloads/gb.py`."""
+
+    def __init__(
+        self,
+        store: PlatformStore,
+        *,
+        public_origin: str,
+        cli_path: Path | None = None,
+        app_view: Any = None,
+    ):
+        self.store = store
+        self.public_origin = public_origin.rstrip("/")
+        self.cli_path = cli_path or (Path(__file__).resolve().parents[3] / "tools" / "gb.py")
+        self.app_view = app_view
+        self.started_at = int(time.time())
+
+    def render_cli_bytes(self) -> bytes:
+        text = self.cli_path.read_text(encoding="utf-8")
+        patched = re.sub(
+            r'^DEFAULT_URL\s*=\s*["\'][^"\']*["\']',
+            f"DEFAULT_URL = {self.public_origin!r}",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        return patched.encode("utf-8")
+
+    def health_summary(self) -> dict[str, Any]:
+        ov = self.store.overview()
+        return {
+            "policy_version": ov.get("policy_version"),
+            "workers_online": ov.get("workers_online", 0),
+            "workers_total": ov.get("workers_total", 0),
+            "verified_overlay_count": ov.get("verified_imports_count", 0),
+            "jobs": ov.get("jobs", {}),
+            "submissions": ov.get("submissions", {}),
+        }
+
+    def hydrate_dynamic_tasks(self) -> int:
+        if self.app_view is None:
+            return 0
+        return bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store)
+
+    def close(self) -> None:
+        self.store.close()
+
+    @staticmethod
+    def _bearer_token(handler: Any) -> str:
+        auth = handler.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return (handler.headers.get("X-Goldbach-Token") or "").strip()
+
+    @staticmethod
+    def _read_body(handler: Any) -> bytes:
+        raw_len = handler.headers.get("Content-Length")
+        if raw_len is None:
+            handler._body_consumed = True
+            return b""
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise StoreError("invalid_content_length", "invalid Content-Length")
+        if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+            raise StoreError("payload_too_large", f"body exceeds {MAX_REQUEST_BODY_BYTES} bytes", status=413)
+        data = handler.rfile.read(length) if length else b""
+        handler._body_consumed = True
+        return data
+
+    def _read_json(self, handler: Any) -> dict[str, Any]:
+        raw = self._read_body(handler)
+        if not raw:
+            return {}
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise StoreError("invalid_json", f"invalid JSON: {exc}")
+        if not isinstance(obj, dict):
+            raise StoreError("invalid_json", "JSON body must be an object")
+        return obj
+
+    @staticmethod
+    def _send_json(handler: Any, status: int, payload: Any) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        handler.reply(status, raw, "application/json")
+
+    def handle_request(self, handler: Any, method: str) -> None:
+        parsed = urlparse(handler.path)
+        path = unquote(parsed.path).rstrip("/") or "/"
+        qs = parse_qs(parsed.query)
+        q1 = lambda key, default="": (qs.get(key) or [default])[0]
+
+        def require_auth(scope: str | None = None) -> dict[str, Any]:
+            return self.store.authenticate_token(self._bearer_token(handler), required_scope=scope)
+
+        def optional_auth() -> dict[str, Any] | None:
+            return self.store.try_authenticate_token(self._bearer_token(handler))
+
+        try:
+            if method in ("GET", "HEAD"):
+                if path in ("/downloads/gb.py", "/downloads/goldbach-cli/gb.py"):
+                    if not self.cli_path.is_file():
+                        self._send_json(handler, 404, {"error": "cli_not_found"})
+                        return
+                    handler.reply(200, self.render_cli_bytes(), "text/plain", cache="public, max-age=60")
+                    return
+                if path == "/api/v1/policy":
+                    self._send_json(handler, 200, policy.export_policy_document(self.store.verified_imports_sha256()))
+                    return
+                if path == "/api/v1/overview":
+                    self._send_json(handler, 200, self.store.overview())
+                    return
+                if path == "/api/v1/whoami":
+                    self._send_json(handler, 200, require_auth())
+                    return
+                if path == "/api/v1/desks":
+                    self._send_json(handler, 200, {"desks": self.store.list_desks()})
+                    return
+                if path == "/api/v1/tasks":
+                    res = self.store.list_tasks(
+                        desk=q1("desk") or None,
+                        status=q1("status", "open"),
+                        ready_only=q1("ready_only") in ("1", "true", "yes"),
+                        query=q1("q") or None,
+                        limit=int(q1("limit", "50")),
+                        offset=int(q1("offset", "0")),
+                    )
+                    self._send_json(handler, 200, res)
+                    return
+                m = re.fullmatch(r"/api/v1/tasks/([^/]+)", path)
+                if m:
+                    self._send_json(handler, 200, self.store.get_task(m.group(1)))
+                    return
+                if path == "/api/v1/submissions":
+                    subs = self.store.list_submissions(
+                        handle=q1("handle") or None,
+                        task_id=q1("task_id") or None,
+                        limit=int(q1("limit", "30")),
+                    )
+                    self._send_json(handler, 200, {"submissions": subs})
+                    return
+                m = re.fullmatch(r"/api/v1/submissions/([^/]+)", path)
+                if m:
+                    self._send_json(handler, 200, self.store.get_submission(m.group(1), viewer=optional_auth()))
+                    return
+                m = re.fullmatch(r"/api/v1/jobs/([^/]+)", path)
+                if m:
+                    self._send_json(handler, 200, self.store.get_job(m.group(1), viewer=optional_auth()))
+                    return
+                if path == "/api/v1/rankings":
+                    self._send_json(handler, 200, {"rankings": self.store.rankings(limit=int(q1("limit", "50")))})
+                    return
+                if path == "/api/v1/workers":
+                    self._send_json(handler, 200, {"workers": self.store.list_workers()})
+                    return
+                if path == "/api/v1/admin/tokens":
+                    require_auth("admin")
+                    self._send_json(handler, 200, {"tokens": self.store.list_tokens()})
+                    return
+                if path == "/api/v1/worker/proofs/sync":
+                    require_auth("worker")
+                    known = q1("known_sha")
+                    cur_sha = self.store.verified_imports_sha256()
+                    if known and known == cur_sha:
+                        self._send_json(handler, 200, {"up_to_date": True, "sha256": cur_sha})
+                        return
+                    self._send_json(
+                        handler,
+                        200,
+                        {"up_to_date": False, "sha256": cur_sha, "modules": self.store.get_verified_imports_map()},
+                    )
+                    return
+                if path == "/api/v1/worker/proofs/file":
+                    require_auth("worker")
+                    mod = q1("module")
+                    if not mod:
+                        raise StoreError("missing_module", "query param 'module' required")
+                    rel, raw = self.store.read_verified_proof_file(mod)
+                    handler.reply(200, raw, "text/plain")
+                    return
+                m = re.fullmatch(r"/api/v1/worker/jobs/([^/]+)/payload", path)
+                if m:
+                    actor = require_auth("worker")
+                    lease_token = (handler.headers.get("X-Goldbach-Lease") or q1("lease_token") or "").strip()
+                    job_meta, files = self.store.get_job_bundle_files(m.group(1), actor=actor, lease_token=lease_token)
+                    self._send_json(handler, 200, {"job": job_meta, "files": files})
+                    return
+                raise StoreError("not_found", f"unknown GET {path}", status=404)
+
+            if method == "POST":
+                if path == "/api/v1/admin/bootstrap":
+                    if os.environ.get("WEB_ENV") != "staging":
+                        raise StoreError("not_found", f"unknown POST {path}", status=404)
+                    self._read_body(handler)
+                    supplied = (handler.headers.get("X-Goldbach-Bootstrap") or "").strip()
+                    supplied_hash = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+                    if not supplied or not hmac.compare_digest(supplied_hash, STAGING_BOOTSTRAP_SHA256):
+                        raise StoreError("invalid_bootstrap_secret", "invalid bootstrap secret", status=403)
+                    with self.store._lock:
+                        cnt = self.store._conn.execute("SELECT COUNT(*) FROM api_tokens").fetchone()[0]
+                    if cnt > 0:
+                        raise StoreError("already_bootstrapped", "tokens already exist", status=403)
+                    admin_tok = self.store.issue_token(
+                        "staging-admin", ["admin", "publish", "submit"], label="staging-bootstrap-admin", issued_by="bootstrap"
+                    )
+                    worker_tok = self.store.issue_token(
+                        "staging-worker", ["worker"], label="staging-bootstrap-worker", issued_by="bootstrap"
+                    )
+                    self._send_json(handler, 201, {"admin": admin_tok, "worker": worker_tok})
+                    return
+
+                if path == "/api/v1/prepare":
+                    body = self._read_json(handler)
+                    task_id = str(body.get("task_id", "")).strip()
+                    kind = str(body.get("kind", "prove")).strip().lower()
+                    if not task_id:
+                        raise StoreError("missing_task_id", "task_id is required")
+                    self._send_json(handler, 200, self.store.prepare_task_target(task_id, kind=kind))
+                    return
+
+                if path == "/api/v1/tasks":
+                    actor = require_auth("publish")
+                    body = self._read_json(handler)
+                    desk = str(body.get("desk") or body.get("problem") or "goldbach").strip()
+                    items = body.get("tasks") if isinstance(body.get("tasks"), list) else [body]
+                    skip = bool(body.get("skip_lean_check")) or (q1("skip_lean_check") in ("1", "true", "yes"))
+                    if skip and "admin" not in actor["scopes"]:
+                        raise StoreError("forbidden", "skip_lean_check requires admin scope", status=403)
+                    dry_run = bool(body.get("dry_run")) or (q1("dry_run") in ("1", "true", "yes"))
+                    res = self.store.create_tasks(
+                        desk=desk,
+                        items=items,
+                        actor=actor,
+                        skip_lean_check=skip,
+                        dry_run=dry_run,
+                    )
+                    if res.get("status") == "published" and self.app_view is not None:
+                        pub_ids = [t["id"] for t in (res.get("tasks") or []) if isinstance(t, dict) and "id" in t]
+                        bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=pub_ids)
+                    self._send_json(handler, 201 if res.get("status") == "published" else 202, res)
+                    return
+
+                m = re.fullmatch(r"/api/v1/tasks/([^/]+)/(close|reopen)", path)
+                if m:
+                    actor = require_auth("publish")
+                    body = self._read_json(handler)
+                    res = self.store.set_task_closed(
+                        m.group(1),
+                        closed=(m.group(2) == "close"),
+                        reason=str(body.get("reason", "")),
+                        actor_handle=actor["handle"],
+                    )
+                    self._send_json(handler, 200, res)
+                    return
+
+                if path == "/api/v1/routes":
+                    actor = require_auth("publish")
+                    body = self._read_json(handler)
+                    res = self.store.upsert_route(
+                        desk=str(body.get("desk", "goldbach")).strip(),
+                        route_id=str(body.get("id", "")).strip(),
+                        title_zh=str(body.get("title_zh", "")),
+                        title_en=str(body.get("title_en", "")),
+                        description_zh=str(body.get("description_zh", "")),
+                        description_en=str(body.get("description_en", "")),
+                        feeds=body.get("feeds") or [],
+                        actor_handle=actor["handle"],
+                    )
+                    self._send_json(handler, 201, res)
+                    return
+
+                if path == "/api/v1/submissions":
+                    actor = require_auth("submit")
+                    raw_body = self._read_body(handler)
+                    meta, files = _parse_submission_payload(handler.headers.get("Content-Type", ""), raw_body, qs)
+                    res = self.store.create_submission(
+                        task_id=str(meta.get("task_id", "")).strip(),
+                        kind=str(meta.get("kind", "prove")).strip().lower(),
+                        files=files,
+                        actor=actor,
+                        model=str(meta.get("model", "")),
+                        harness=str(meta.get("harness", "")),
+                        harness_version=str(meta.get("harness_version", "")),
+                    )
+                    self._send_json(handler, 201, res)
+                    return
+
+                m = re.fullmatch(r"/api/v1/submissions/([^/]+)/cancel", path)
+                if m:
+                    actor = require_auth("submit")
+                    self._read_body(handler)
+                    self._send_json(handler, 200, self.store.cancel_submission(m.group(1), actor=actor))
+                    return
+
+                if path == "/api/v1/worker/heartbeat":
+                    actor = require_auth("worker")
+                    body = self._read_json(handler)
+                    self._send_json(handler, 200, self.store.worker_heartbeat(actor=actor, body=body))
+                    return
+
+                if path == "/api/v1/worker/lease":
+                    actor = require_auth("worker")
+                    body = self._read_json(handler)
+                    worker_id = str(body.get("worker_id") or actor["handle"]).strip()
+                    caps = body.get("capabilities") or ["standard", "statement"]
+                    lease_s = int(body.get("lease_seconds", 120))
+                    job = self.store.worker_lease_job(
+                        actor=actor,
+                        worker_id=worker_id,
+                        capabilities=caps,
+                        lease_seconds=lease_s,
+                    )
+                    self._send_json(handler, 200, {"job": job})
+                    return
+
+                m = re.fullmatch(r"/api/v1/worker/jobs/([^/]+)/renew", path)
+                if m:
+                    actor = require_auth("worker")
+                    body = self._read_json(handler)
+                    res = self.store.worker_renew_job(
+                        m.group(1),
+                        actor=actor,
+                        lease_token=str(body.get("lease_token", "")),
+                        stage=str(body.get("stage", "running")),
+                        lease_seconds=int(body.get("lease_seconds", 120)),
+                    )
+                    self._send_json(handler, 200, res)
+                    return
+
+                m = re.fullmatch(r"/api/v1/worker/jobs/([^/]+)/result", path)
+                if m:
+                    actor = require_auth("worker")
+                    body = self._read_json(handler)
+                    res = self.store.worker_complete_job(
+                        m.group(1),
+                        actor=actor,
+                        lease_token=str(body.get("lease_token", "")),
+                        body=body,
+                    )
+                    if res.get("verdict") == "accepted" and self.app_view is not None:
+                        if res.get("kind") == "check_statement":
+                            pub_ids = [t["id"] for t in (res.get("tasks") or []) if isinstance(t, dict) and "id" in t]
+                            bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=pub_ids or None)
+                        else:
+                            bridge.sync_verified_to_desk(self.app_view, self.store, m.group(1), res)
+                    self._send_json(handler, 200, res)
+                    return
+
+                if path == "/api/v1/admin/tokens":
+                    actor = require_auth("admin")
+                    body = self._read_json(handler)
+                    res = self.store.issue_token(
+                        handle=str(body.get("handle", "")),
+                        scopes=body.get("scopes") or ["submit"],
+                        label=str(body.get("label", "")),
+                        ttl_seconds=body.get("ttl_seconds"),
+                        issued_by=actor["handle"],
+                    )
+                    self._send_json(handler, 201, res)
+                    return
+
+                m = re.fullmatch(r"/api/v1/admin/tokens/([^/]+)/revoke", path)
+                if m:
+                    actor = require_auth("admin")
+                    self._read_body(handler)
+                    ok = self.store.revoke_token(m.group(1), revoked_by=actor["handle"])
+                    self._send_json(handler, 200, {"revoked": ok, "token_id": m.group(1)})
+                    return
+
+                raise StoreError("not_found", f"unknown POST {path}", status=404)
+
+            if method == "PATCH":
+                m = re.fullmatch(r"/api/v1/tasks/([^/]+)", path)
+                if m:
+                    actor = require_auth("publish")
+                    body = self._read_json(handler)
+                    self._send_json(
+                        handler,
+                        200,
+                        self.store.update_task_metadata(m.group(1), body, actor_handle=actor["handle"]),
+                    )
+                    return
+                raise StoreError("not_found", f"unknown PATCH {path}", status=404)
+
+            raise StoreError("method_not_allowed", f"method {method} not allowed", status=405)
+
+        except StoreError as exc:
+            err: dict[str, Any] = {"error": exc.code, "message": exc.message}
+            if exc.details is not None:
+                err["details"] = exc.details
+            self._send_json(handler, exc.status, err)
+        except Exception as exc:
+            self._send_json(handler, 500, {"error": "internal_error", "message": str(exc)})
