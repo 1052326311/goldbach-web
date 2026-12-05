@@ -121,7 +121,7 @@ def _iter_desks(gaps_doc, problems_doc):
                 yield slug, desk
 
 
-def _sync_extra_track_feeds(gaps_doc, by_id, extra_depends_on):
+def _sync_extra_track_feeds(gaps_doc, extra_depends_on):
     """Compute acyclic extra track feed edges for Goldbach tracks induced by task dependencies."""
     tracks = gaps_doc.get("tracks") if isinstance(gaps_doc, dict) else None
     if not isinstance(tracks, list) or not tracks:
@@ -132,6 +132,10 @@ def _sync_extra_track_feeds(gaps_doc, by_id, extra_depends_on):
     }
     if not tracks_by_id:
         return {}
+    goldbach_by_id = {
+        g["id"]: g for g in (gaps_doc.get("gaps") or ())
+        if isinstance(g, dict) and isinstance(g.get("id"), str)
+    }
     feed_adj = {
         tid: {u for u in (r.get("feeds") or ()) if u in tracks_by_id}
         for tid, r in tracks_by_id.items()
@@ -154,7 +158,7 @@ def _sync_extra_track_feeds(gaps_doc, by_id, extra_depends_on):
             continue
         all_deps = [*(gap.get("depends_on") or ()), *extra_depends_on.get(gid, ())]
         for dep_id in all_deps:
-            dep = by_id.get(dep_id)
+            dep = goldbach_by_id.get(dep_id)
             if not dep:
                 continue
             provider_track = dep.get("track")
@@ -272,13 +276,17 @@ def build_dependency_overlay_from_sources(
             raw_inputs = link.get("inputs")
             if not isinstance(raw_inputs, list):
                 raw_inputs = []
-            valid_inputs = [
+            all_inputs_valid = bool(raw_inputs) and all(
+                isinstance(inp, str) and inp in by_id and inp != output
+                for inp in raw_inputs
+            )
+            valid_inputs = list(dict.fromkeys(
                 inp for inp in raw_inputs
                 if isinstance(inp, str) and inp in by_id and inp != output
-            ]
+            ))
             bridge = link.get("bridge")
             has_valid_bridge = bool(isinstance(bridge, str) and bridge in by_id and bridge != output)
-            candidates = [*valid_inputs, *([bridge] if has_valid_bridge else [])]
+            candidates = list(dict.fromkeys([*valid_inputs, *([bridge] if has_valid_bridge else [])]))
             accepted_all = True
             for dep in candidates:
                 if dep in adj[output]:
@@ -293,7 +301,7 @@ def build_dependency_overlay_from_sources(
             if (
                 link.get("kind") == "sufficient_reduction"
                 and has_valid_bridge
-                and len(valid_inputs) == len(raw_inputs)
+                and all_inputs_valid
                 and valid_inputs
                 and accepted_all
             ):
@@ -308,7 +316,7 @@ def build_dependency_overlay_from_sources(
                     })
 
     # Layer 4: acyclic Goldbach track feed projections.
-    extra_track_feeds = _sync_extra_track_feeds(gaps_doc, by_id, extra_depends_on)
+    extra_track_feeds = _sync_extra_track_feeds(gaps_doc, extra_depends_on)
     static_reduction_count = sum(len(items) for items in static_reductions.values())
 
     return {

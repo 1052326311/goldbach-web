@@ -291,6 +291,80 @@ theorem foo : True := by
             (bad_dir / "dependency-overlay.json").write_text(json.dumps({"version": 99}), encoding="utf-8")
             self.assertIsNone(load_dependency_overlay(bad_dir))
 
+    def test_extra_track_feeds_ignores_cross_desk_track_name_collisions_and_dedups_sr_inputs(self):
+        gaps_doc = {
+            "tracks": [
+                {"id": "track-a", "title": {"zh": "A", "en": "A"}, "description": {"zh": "", "en": ""}, "feeds": []},
+                {"id": "track-b", "title": {"zh": "B", "en": "B"}, "description": {"zh": "", "en": ""}, "feeds": []},
+            ],
+            "gaps": [
+                {
+                    "id": "L-goldbach-consumer",
+                    "track": "track-b",
+                    "module": "Conjectures.Goldbach.Consumer",
+                    "file": "lean/Conjectures/Goldbach/Consumer.lean",
+                    "depends_on": [],
+                    "imports": [],
+                },
+                {
+                    "id": "L-goldbach-in1",
+                    "track": "track-b",
+                    "module": "Conjectures.Goldbach.InOne",
+                    "file": "lean/Conjectures/Goldbach/InOne.lean",
+                    "depends_on": [],
+                    "imports": [],
+                },
+                {
+                    "id": "L-goldbach-br",
+                    "track": "track-b",
+                    "module": "Conjectures.Goldbach.Br",
+                    "file": "lean/Conjectures/Goldbach/Br.lean",
+                    "depends_on": [],
+                    "imports": [],
+                },
+            ],
+        }
+        # Non-Goldbach task happens to share track ID "track-a" with Goldbach!
+        problems_doc = {
+            "twin-primes": {
+                "gaps": [
+                    {
+                        "id": "L-twin-primes-shared-track",
+                        "track": "track-a",
+                        "module": "Conjectures.TwinPrimes.SharedTrack",
+                        "file": "lean/Conjectures/TwinPrimes/SharedTrack.lean",
+                        "depends_on": [],
+                        "imports": [],
+                    }
+                ]
+            }
+        }
+        lean_files = {
+            "lean/Conjectures/Goldbach/Consumer.lean": "import Conjectures.TwinPrimes.SharedTrack\n",
+        }
+        change_sets = {
+            "research/change-sets/dup.json": json.dumps({
+                "version": 1,
+                "request_id": "dup-sr",
+                "links": [
+                    {
+                        "kind": "sufficient_reduction",
+                        "output": "L-goldbach-consumer",
+                        "inputs": ["L-goldbach-in1", "L-goldbach-in1"],
+                        "bridge": "L-goldbach-br",
+                    }
+                ],
+            }),
+        }
+        overlay = build_dependency_overlay_from_sources(gaps_doc, problems_doc, lean_files, change_sets)
+        # Cross-desk dependency on twin-primes task with track="track-a" must NOT add track-a -> track-b feed.
+        self.assertEqual(overlay["extra_track_feeds"], {})
+        # Duplicate inputs in sufficient_reduction are deduplicated cleanly.
+        self.assertEqual(
+            overlay["static_reductions"]["L-goldbach-consumer"][0]["inputs"],
+            ["L-goldbach-in1"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
