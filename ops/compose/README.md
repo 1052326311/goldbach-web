@@ -1,6 +1,6 @@
 # Staging releases
 
-The host runs the public data mirror and the release controller. Each release mounts a pinned code directory and the content mirror read-only. The two web slots have no network interface beyond loopback. Nginx reaches the active slot through a Unix socket. Only the staging sandbox database and the slot socket directory are writable. Keep the GitHub status publisher and its credential outside both slots.
+The host runs the public data mirror and the release controller. Each release mounts a pinned code directory and the content mirror read-only. The two web slots publish no TCP ports and keep outbound HTTPS available for Zhihu/GitHub OAuth. Nginx reaches the active slot through a Unix socket. Only the staging sandbox database and the slot socket directory are writable. Keep the GitHub status publisher and its credential outside both slots.
 
 The operator installs the controller, Compose file and runner from a reviewed revision. Build the runtime from the repository root with `docker build -f ops/compose/Dockerfile -t goldbach-staging:runtime .`. Set the host paths in the staging environment file. A systemd timer invokes `control.py update` every minute. Each successful candidate records its exact SHA and retains the other slot for rollback.
 
