@@ -4,3 +4,9 @@ __pycache__/
 *.sqlite*
 *.pem
 .local/
+
+.env.*
+!.env.example
+.static-cdn/
+oss-publisher.json
+oss-media.json

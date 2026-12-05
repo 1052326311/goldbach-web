@@ -6,7 +6,9 @@
 (function () {
   'use strict';
 
-  const BASE = (document.currentScript && document.currentScript.src || '').replace(/[^/]*$/, '');
+  const script = document.currentScript;
+  const siteScript = script?.dataset?.siteScript || script?.src;
+  const BASE = siteScript ? new URL('.', new URL(siteScript, document.baseURI)).href : '';
   const W = 1080, BASE_H = 1440, SCALE = 2, M = 48;
 
   // deploy/site.css :root
@@ -452,12 +454,16 @@
     const card = Object.assign({}, payload, {generated_text: payload.generated_label + ' ' + date});
     let image;
     try {
+      const originIcon = BASE + 'goldbach-icon.svg';
+      const icon = document.querySelector('link[rel="icon"]')?.href || originIcon;
+      // Canvas exports need a readable image. Local mirrors may be outside the CDN's CORS policy.
+      const logoImage = await loadImage(icon, true).catch(() => loadImage(originIcon));
       try {
-        await render(canvas, card, {logoUrl: BASE + 'goldbach-icon.svg'});
+        await render(canvas, card, {logoImage});
         blob = await toBlob(canvas);
       } catch (error) {
         // An avatar that cannot be read back taints the canvas; redraw without it.
-        await render(canvas, card, {logoUrl: BASE + 'goldbach-icon.svg', allowRemoteAvatar: false});
+        await render(canvas, card, {logoImage, allowRemoteAvatar: false});
         blob = await toBlob(canvas);
       }
       image = new Image();

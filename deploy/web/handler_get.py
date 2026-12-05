@@ -16,6 +16,7 @@ except ImportError:
     from .. import sponsors
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
+from . import static_release
 from .board import accepts_gzip, verdict_summary
 from .community import QR_CODES, qr_asset
 from .logging_util import emit_event
@@ -25,6 +26,51 @@ from .pages import (
     research_changes_page,
 )
 from .share import RANKINGS_PAGE_SIZE
+
+
+def render_homepage(app, slug, lang, headers):
+    page = (app.ROOT / f"{lang}.html").read_text(encoding="utf-8")
+    if slug != "goldbach":
+        page = app.problem_page(page, slug, lang)
+    else:
+        page = app.goldbach_roadmap_page(page, lang)
+    prefix = "" if slug == "goldbach" else "../../"
+    page = page.replace("<!-- account -->", app.ZHIHU.account_link(headers, lang), 1)
+    page = page.replace("<!-- presence strip -->", app.presence_widget(lang, prefix, variant="inline"), 1)
+    page = page.replace("<!-- hero community -->", app.hero_community_card(lang, prefix), 1)
+    page = page.replace(
+        "<!-- hero colophon -->",
+        sponsors.author_colophon(app.ZHIHU.db, lang, prefix, goldbach=(slug == "goldbach")),
+        1,
+    )
+    page = page.replace(
+        "<!-- hero origin -->",
+        sponsors.hero_origin_note(lang, goldbach=(slug == "goldbach")),
+        1,
+    )
+    page = page.replace("<!-- footer credit -->", sponsors.footer_credit(app.ZHIHU.db, lang, prefix), 1)
+    host = headers.get("Host", "").partition(":")[0].lower().rstrip(".")
+    icp_filing = (
+        '<div class="footer-filing"><a href="https://beian.miit.gov.cn/">'
+        "蜀ICP备2026010437号-3</a></div>"
+        if host in {"goldbach.tech", "www.goldbach.tech"}
+        else ""
+    )
+    page = page.replace("<!-- icp filing -->", icp_filing, 1)
+    if "<!-- site dock -->" in page:
+        page = page.replace("<!-- site dock -->", app.site_dock(lang, prefix, inline=True), 1)
+    else:
+        page = page.replace("</main>", "</main>" + app.site_dock(lang, prefix), 1)
+    try:
+        supporting = sponsors.wall(app.ZHIHU.db, lang, prefix)
+    except sqlite3.Error:
+        supporting = ""
+    if "<!-- sponsor wall -->" in page:
+        page = page.replace("<!-- sponsor wall -->", supporting, 1)
+    else:
+        page = page.replace("</main>", supporting + "</main>", 1)
+    page = app.version_assets(page, prefix, host)
+    return page
 
 
 class GetRoutesMixin:
@@ -396,49 +442,8 @@ class GetRoutesMixin:
         return self.public_conditional(content, mime, encoding=encoding, cache=cache, vary=compressible)
 
     def _get_home_or_problem_page(self, slug, url):
-        app = self.APP
         lang = self.language(url)
-        page = (app.ROOT / f"{lang}.html").read_text(encoding="utf-8")
-        if slug != "goldbach":
-            page = app.problem_page(page, slug, lang)
-        else:
-            page = app.goldbach_roadmap_page(page, lang)
-        prefix = "" if slug == "goldbach" else "../../"
-        page = page.replace("<!-- account -->", app.ZHIHU.account_link(self.headers, lang), 1)
-        page = page.replace("<!-- presence strip -->", app.presence_widget(lang, prefix, variant="inline"), 1)
-        page = page.replace("<!-- hero community -->", app.hero_community_card(lang, prefix), 1)
-        page = page.replace(
-            "<!-- hero colophon -->",
-            sponsors.author_colophon(app.ZHIHU.db, lang, prefix, goldbach=(slug == "goldbach")),
-            1,
-        )
-        page = page.replace(
-            "<!-- hero origin -->",
-            sponsors.hero_origin_note(lang, goldbach=(slug == "goldbach")),
-            1,
-        )
-        page = page.replace("<!-- footer credit -->", sponsors.footer_credit(app.ZHIHU.db, lang, prefix), 1)
-        host = self.headers.get("Host", "").partition(":")[0].lower().rstrip(".")
-        icp_filing = (
-            '<div class="footer-filing"><a href="https://beian.miit.gov.cn/">'
-            "蜀ICP备2026010437号-3</a></div>"
-            if host in {"goldbach.tech", "www.goldbach.tech"}
-            else ""
-        )
-        page = page.replace("<!-- icp filing -->", icp_filing, 1)
-        if "<!-- site dock -->" in page:
-            page = page.replace("<!-- site dock -->", app.site_dock(lang, prefix, inline=True), 1)
-        else:
-            page = page.replace("</main>", "</main>" + app.site_dock(lang, prefix), 1)
-        try:
-            supporting = sponsors.wall(app.ZHIHU.db, lang, prefix)
-        except sqlite3.Error:
-            supporting = ""
-        if "<!-- sponsor wall -->" in page:
-            page = page.replace("<!-- sponsor wall -->", supporting, 1)
-        else:
-            page = page.replace("</main>", supporting + "</main>", 1)
-        page = app.version_assets(page, prefix)
+        page = render_homepage(self.APP, slug, lang, self.headers)
         self.reply(200, page.encode(), "text/html", lang)
 
     def do_GET(self):
@@ -476,10 +481,11 @@ class GetRoutesMixin:
         if path == "/api/desk/task":
             return self._get_desk_task_module(desk, slug, url)
         if path == "/health":
+            status, frontend = static_release.health(app.SITE_REVISION)
             return self.reply(
-                200,
+                status,
                 json.dumps({
-                    "status": "ok",
+                    **frontend,
                     "catalogue_revision": app.RELEASE_SHA,
                     "site_revision": app.SITE_REVISION,
                 }).encode(),

@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { lang, strings } from '../src/js/config.mjs';
 import { agentName, closedClaimLabel, rankingTimeText, reportLabel, zhihuUrl } from '../src/js/dom.mjs';
-import { isProofMeshContributor, seedRankingFeeds } from '../src/js/rankings.mjs';
+import { ensureBrandSprite, isProofMeshContributor, seedRankingFeeds } from '../src/js/rankings.mjs';
 import { activityTotalPages } from '../src/js/records.mjs';
 import { createResearchMap } from '../src/js/research-map.mjs';
 import { appState, dom } from '../src/js/state.mjs';
@@ -73,6 +73,26 @@ test('ProofMesh attribution matches the account or bound profile, not display na
   assert.equal(isProofMeshContributor({ handle: 'other', zhihu: {
     profile_url: 'https://www.zhihu.com/people/littlejuruo2',
   } }), false);
+});
+
+test('rankings retry the site sprite when the CDN rejects a cross-origin request', async t => {
+  const dataset = { brandSprite: 'https://static.goldbach.tech/sprite.svg', brandSpriteFallback: 'sprite.svg?v=1' };
+  const saved = globalThis.document;
+  globalThis.document = { getElementById: id => id === 'rankings' ? { dataset } : null };
+  t.after(() => {
+    if (saved === undefined) delete globalThis.document;
+    else globalThis.document = saved;
+    appState.brandSpritePromise = null;
+  });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    if (url === dataset.brandSprite) throw new TypeError('Failed to fetch');
+    return new Response('');
+  });
+  ensureBrandSprite();
+  await appState.brandSpritePromise;
+  assert.deepEqual(requests, [dataset.brandSprite, dataset.brandSpriteFallback]);
 });
 
 test('rankings feed seeding and records pagination operate on centralized appState', () => {
