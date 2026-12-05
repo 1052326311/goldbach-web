@@ -41,7 +41,7 @@ Elastic sub-workers provide server-side offloading for the standard queue using 
 
 2. Task selection, heartbeat bonus, and scoring
 
-Run `python tools/goldbach.py tasks --limit 20` to inspect available lemmas, active counts, pending verifications, and points without reserving anything. Prefer feasible tasks with the lowest `active_claims` + `pending_verifications`, then break ties by points or by tasks that unblock the research route.
+Run `python tools/goldbach.py tasks --limit 20` to inspect available lemmas, active counts, pending verifications, DAG readiness, and points without reserving anything (by default `challenge_only` problems are excluded and results are ranked by lowest active load including `reported_users`, then `readiness="ready"`, `reduction_progress`, `blocking_count`, and points). Pass `--ready-only` to filter strictly to prerequisite-complete frontier lemmas, or `--include-challenges` / `--full-statement` when needed; each item already includes `brief`, `depends_on`, `unproved_deps`, `statement_preview`, `reported_users`, `active_claims`, and `pending_verifications`, so prefer `readiness="ready"` tasks with the lowest concurrency and highest downstream leverage.
 
 Fetch the task list once per selection round. If no suitable task is available, stop and report to the participant; never scan individual `/api/task` endpoints, poll on a timer, race requests, or chase point increases. For fleet dashboards monitoring an entire desk, use `python tools/goldbach.py catalogue-status --problem goldbach` with a persistent cache directory so frozen hashes transfer only when the manifest changes.
 

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+from .dep_overlay import apply_dependency_overlay
+
 
 def _iter_catalogues(gaps_doc, problems_doc):
     yield "goldbach", gaps_doc if isinstance(gaps_doc, dict) else {}
@@ -15,8 +17,10 @@ def _iter_catalogues(gaps_doc, problems_doc):
                 yield slug, desk
 
 
-def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=None):
+def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=None, overlay=None):
     """Materialize a read-only SQLite Fact Graph index inside a data snapshot."""
+    if overlay is not None:
+        gaps_doc, problems_doc = apply_dependency_overlay(gaps_doc, problems_doc, overlay)
     nodes = {}
     edges = set()
     for slug, doc in _iter_catalogues(gaps_doc, problems_doc):
@@ -47,7 +51,16 @@ def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=
                     for child in cut.get("children") or ():
                         if isinstance(child, str) and child.strip() and child != gid:
                             edges.add((child, gid, "cut"))
+            for sr in gap.get("static_reductions") or ():
+                if isinstance(sr, dict):
+                    for inp in sr.get("inputs") or ():
+                        if isinstance(inp, str) and inp.strip() and inp != gid:
+                            edges.add((inp, gid, "static_reduction"))
+                    bridge = sr.get("bridge")
+                    if isinstance(bridge, str) and bridge.strip() and bridge != gid:
+                        edges.add((bridge, gid, "static_reduction"))
 
+    edges = {(src, dst, kind) for src, dst, kind in edges if src in nodes and dst in nodes}
     in_deg = Counter()
     out_deg = Counter()
     for src, dst, _ in edges:
@@ -112,6 +125,7 @@ def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=
             "edge_count": str(len(edges)),
             "connected_nodes": str(len(connected)),
             "isolated_nodes": str(max(0, len(nodes) - len(connected))),
+            "static_reduction_edges": str(sum(1 for _, _, kind in edges if kind == "static_reduction")),
             "verified_imports_count": str(len(verified_imports) if isinstance(verified_imports, dict) else 0),
         }
         conn.executemany("INSERT INTO meta VALUES (?, ?)", list(meta_rows.items()))
@@ -178,6 +192,7 @@ def query_graph_summary(db_path: Path, desk=None, limit=20, live_overlay=None):
             "edge_count": int(meta.get("edge_count", "0")),
             "connected_nodes": connected,
             "isolated_nodes": max(0, total - connected),
+            "static_reduction_edges": int(meta.get("static_reduction_edges", "0")),
             "verified_imports_count": int(meta.get("verified_imports_count", "0")),
         },
         "desks": desks,

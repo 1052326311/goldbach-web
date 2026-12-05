@@ -25,6 +25,8 @@ import re
 
 WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
+from web import static_release
+from web.dep_overlay import OVERLAY_VERSION, build_dependency_overlay, load_dependency_overlay
 from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
 from web.logging_util import classify_client, get_jsonl_logger, hash_client_ip
 from web.registry import build_registry_payload, render_cli_bytes
@@ -52,6 +54,49 @@ def _active_slot():
         return None
 
 
+def _prune_cache_files(cache_dir, pattern, keep=4):
+    try:
+        items = sorted(cache_dir.glob(pattern), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for expired in items[keep:]:
+            expired.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _resolve_runtime_overlay(snapshot, catalogue_rev):
+    """Load dependency-overlay.json from snapshot, or lazily build & cache it from objects.git."""
+    existing = load_dependency_overlay(snapshot)
+    if existing is not None:
+        return existing, False
+    git_mirror = POOL / "objects.git"
+    state_dir = os.getenv("STATE_DIRECTORY")
+    if (
+        not state_dir
+        or not git_mirror.exists()
+        or not re.fullmatch(r"[a-f0-9]{40}", catalogue_rev or "")
+    ):
+        return None, False
+    cache_dir = Path(state_dir) / "overlay-cache"
+    cached_path = cache_dir / f"overlay-{catalogue_rev[:16]}.json"
+    try:
+        if cached_path.is_file():
+            data = json.loads(cached_path.read_bytes())
+            if isinstance(data, dict) and data.get("version") == OVERLAY_VERSION and data.get("source_sha") == catalogue_rev:
+                return data, True
+        gaps_doc = json.loads((snapshot / "gaps.json").read_bytes()) if (snapshot / "gaps.json").is_file() else {}
+        problems_doc = json.loads((snapshot / "problems.json").read_bytes()) if (snapshot / "problems.json").is_file() else {}
+        overlay = build_dependency_overlay(git_mirror, catalogue_rev, gaps_doc, problems_doc)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_dir / f".overlay-{catalogue_rev[:16]}-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path.write_bytes(json.dumps(overlay, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        os.replace(tmp_path, cached_path)
+        _prune_cache_files(cache_dir, "overlay-*.json", keep=4)
+        return overlay, True
+    except Exception as exc:
+        print(f"Warning: runtime dependency overlay fallback skipped for {catalogue_rev[:12]}: {exc}", file=sys.stderr)
+        return None, False
+
+
 def request_handler():
     global generation, handler, current_app
     with guard:
@@ -62,9 +107,13 @@ def request_handler():
         verified_imports_raw=verified_imports_path.read_bytes() if verified_imports_path.exists() else None
         verified_imports_map=json.loads(verified_imports_raw) if verified_imports_raw else {}
         verified_imports_gz=gzip.compress(verified_imports_raw,compresslevel=6,mtime=0) if verified_imports_raw is not None else None
+        catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
+        runtime_overlay, overlay_from_fallback = _resolve_runtime_overlay(snapshot, catalogue_rev)
         spec=importlib.util.spec_from_file_location("goldbach_site",WEB/"server.py")
         app=importlib.util.module_from_spec(spec)
         app.DATA_SNAPSHOT=snapshot
+        if overlay_from_fallback and runtime_overlay is not None:
+            app.DEPENDENCY_OVERLAY_OVERRIDE=runtime_overlay
         try:
             spec.loader.exec_module(app)
             proof_base_rev_path=snapshot/"proof-base-revision"
@@ -74,19 +123,21 @@ def request_handler():
                 proof_base_rev=hashlib.sha256(verified_imports_raw).hexdigest()[:16]
             else:
                 proof_base_rev=None
-            catalogue_rev=(snapshot/"revision").read_text(encoding="ascii").strip() if (snapshot/"revision").exists() else snapshot.name
             graph_db_path=snapshot/"fact-graph.sqlite"
-            if not graph_db_path.is_file() and os.getenv("STATE_DIRECTORY"):
+            need_cached_graph = (not graph_db_path.is_file()) or (overlay_from_fallback and runtime_overlay is not None)
+            if need_cached_graph and os.getenv("STATE_DIRECTORY"):
                 cache_dir=Path(os.environ["STATE_DIRECTORY"])/"graph-cache"
                 try:
                     cache_dir.mkdir(parents=True,exist_ok=True)
-                    cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}.sqlite"
+                    suffix = "-ov" if (overlay_from_fallback and runtime_overlay is not None) else ""
+                    cached_graph=cache_dir/f"fact-graph-{catalogue_rev[:16]}{suffix}.sqlite"
                     if not cached_graph.is_file():
                         gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
                         problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
-                        tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
-                        build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
+                        tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"
+                        build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map,overlay=runtime_overlay)
                         os.replace(tmp_graph,cached_graph)
+                        _prune_cache_files(cache_dir, "fact-graph-*.sqlite", keep=4)
                     graph_db_path=cached_graph
                 except (OSError,ValueError):
                     pass
@@ -200,8 +251,9 @@ def request_handler():
             def do_GET(self):
                 url=urlsplit(self.path)
                 if url.path=="/health":
+                    status,frontend=static_release.health(os.environ["SITE_SHA"])
                     payload={
-                        "status":"ok",
+                        **frontend,
                         "environment":os.environ["WEB_ENV"],
                         "site_revision":os.environ["SITE_SHA"],
                         "catalogue_revision":catalogue_rev,
@@ -210,7 +262,7 @@ def request_handler():
                     slot=_active_slot()
                     if slot:
                         payload["active_slot"]=slot
-                    return self.reply(200,json.dumps(payload).encode())
+                    return self.reply(status,json.dumps(payload).encode())
                 if url.path in ("/api/tools","/api/skills"):
                     return self.reply(200,registry_bytes)
                 if url.path=="/api/graph/summary":

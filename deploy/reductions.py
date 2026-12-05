@@ -1259,19 +1259,258 @@ def live_depths(conn):
     return incoming, outgoing
 
 
-def inactive_tasks(conn):
-    """Dynamic tasks stay active while reachable through any live cut."""
-    return {key for key, in conn.execute("""
-        WITH RECURSIVE reachable(gap) AS (
-            SELECT DISTINCT parent FROM reductions
-            WHERE state='live' AND parent NOT IN (SELECT id FROM cut_tasks)
-            UNION
-            SELECT p.child FROM reachable a
-            JOIN reductions r ON r.parent=a.gap AND r.state='live'
-            JOIN cut_premises p ON p.run=r.run
+def inactive_tasks(conn, static_ids=None):
+    """Dynamic tasks stay active while reachable through any live cut from a live static root."""
+    if static_ids is None:
+        return {key for key, in conn.execute("""
+            WITH RECURSIVE reachable(gap) AS (
+                SELECT DISTINCT parent FROM reductions
+                WHERE state='live' AND parent NOT IN (SELECT id FROM cut_tasks)
+                UNION
+                SELECT p.child FROM reachable a
+                JOIN reductions r ON r.parent=a.gap AND r.state='live'
+                JOIN cut_premises p ON p.run=r.run
+            )
+            SELECT id FROM cut_tasks WHERE id NOT IN (SELECT gap FROM reachable)
+        """)}
+    cut_ids = {key for key, in conn.execute("SELECT id FROM cut_tasks")}
+    if not cut_ids:
+        return set()
+    live_edges = {}
+    for parent, child in conn.execute("""
+        SELECT r.parent, p.child
+        FROM reductions r JOIN cut_premises p ON p.run = r.run
+        WHERE r.state = 'live'
+    """):
+        live_edges.setdefault(parent, []).append(child)
+    reachable = set()
+    stack = [p for p in live_edges if p not in cut_ids and p in static_ids]
+    while stack:
+        node = stack.pop()
+        if node in reachable:
+            continue
+        reachable.add(node)
+        stack.extend(live_edges.get(node, ()))
+    return cut_ids - reachable
+
+
+def live_cut_children(conn):
+    """Return {parent_id: [[child1, ...], ...]} for all live dynamic cuts."""
+    by_run = {}
+    parents = {}
+    for run, parent, child in conn.execute("""
+        SELECT r.run, r.parent, p.child
+        FROM reductions r JOIN cut_premises p ON p.run = r.run
+        WHERE r.state = 'live'
+        ORDER BY r.run, p.position
+    """):
+        parents[run] = parent
+        by_run.setdefault(run, []).append(child)
+    grouped = {}
+    for run, children in by_run.items():
+        grouped.setdefault(parents[run], []).append(children)
+    return grouped
+
+
+def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, global_dependents=None):
+    """Identify unresolved auxiliary static lemmas ('role' == 'lemma') whose every
+    non-conditional transitive downstream consumer is already resolved.
+
+    Guardrails:
+    - Never retires standalone 'target' or 'endpoint' conjectures (or untyped tasks).
+    - Never treats a 'conditional' implication or a static reduction's 'bridge'
+      as a terminal settled consumer; traversal continues to the unconditional target.
+    """
+    all_gaps = global_gaps if global_gaps is not None else static_gaps
+    if global_dependents is not None:
+        dependents = global_dependents
+    else:
+        dependents = {}
+        for gid, gap in all_gaps.items():
+            for dep in gap.get("depends_on", ()):
+                dependents.setdefault(dep, []).append(gid)
+
+    sr_parents_of = {}
+    bridge_targets_of = {}
+    for pid, pgap in all_gaps.items():
+        for sr in pgap.get("static_reductions", ()):
+            bridge = sr.get("bridge")
+            if bridge:
+                sr_parents_of.setdefault(bridge, set()).add(pid)
+                bridge_targets_of.setdefault(bridge, set()).add(pid)
+            for inp in sr.get("inputs", ()):
+                sr_parents_of.setdefault(inp, set()).add(pid)
+
+    superseded = set()
+    changed = True
+    while changed:
+        changed = False
+        for cid, cgap in all_gaps.items():
+            if cid in superseded or cid in resolved_ids or cgap.get("claims_closed") or cgap.get("role") != "lemma":
+                continue
+            direct = set(dependents.get(cid, ())) | sr_parents_of.get(cid, set())
+            if not direct:
+                continue
+            queue = list(direct)
+            visited = {cid}
+            terminal_settled = 0
+            still_needed = False
+            while queue:
+                u = queue.pop(0)
+                if u in visited:
+                    continue
+                visited.add(u)
+                ugap = all_gaps.get(u)
+                if ugap is None:
+                    still_needed = True
+                    break
+                is_implication = ugap.get("role") == "conditional" or u in bridge_targets_of
+                if is_implication:
+                    outs = (set(dependents.get(u, ())) | bridge_targets_of.get(u, set())) - {cid}
+                    if not outs:
+                        still_needed = True
+                        break
+                    queue.extend(outs - visited)
+                else:
+                    if u not in resolved_ids and u not in superseded:
+                        still_needed = True
+                        break
+                    terminal_settled += 1
+            if not still_needed and terminal_settled > 0:
+                superseded.add(cid)
+                changed = True
+    return superseded & static_gaps.keys()
+
+
+def task_dispatch_metrics(
+    gaps_by_id, resolved_ids, refuted_ids=frozenset(), live_cuts=None, *,
+    global_gaps=None, global_dependents=None, superseded_ids=None,
+):
+    """Compute bottom-up DAG readiness and downstream unlock weights for task dispatch."""
+    all_gaps = global_gaps if global_gaps is not None else gaps_by_id
+    if global_dependents is not None:
+        dependents = global_dependents
+    else:
+        dependents = {}
+        for gid, gap in all_gaps.items():
+            for dep in gap.get("depends_on", ()):
+                dependents.setdefault(dep, []).append(gid)
+
+    if superseded_ids is None:
+        superseded_ids = superseded_static_tasks(
+            all_gaps, resolved_ids, global_gaps=all_gaps, global_dependents=dependents,
         )
-        SELECT id FROM cut_tasks WHERE id NOT IN (SELECT gap FROM reachable)
-    """)}
+
+    def _lookup_gap(gid):
+        return gaps_by_id.get(gid) or all_gaps.get(gid) or {}
+
+    def _premise_blocked(cid):
+        cgap = _lookup_gap(cid)
+        if not cgap:
+            return cid not in resolved_ids
+        if cid in refuted_ids or cgap.get("refutation"):
+            return True
+        # Stalled or manually closed unresolved children (e.g. PR #23 closed cut families)
+        # must not keep pinning their parent in awaiting_premises.
+        return cid not in resolved_ids and bool(cgap.get("claims_closed"))
+
+    parents_awaiting = set()
+    premise_best = {}
+    extra_dependents = {}
+
+    def _register_reduction(pid, c_list):
+        total = len(c_list)
+        if not total:
+            return
+        done = sum(1 for c in c_list if c in resolved_ids)
+        score = (1000 if done == total - 1 else 100) + (100 * done) // total
+        prog = f"{done}/{total}"
+        for c in c_list:
+            extra_dependents.setdefault(c, set()).add(pid)
+            if c not in resolved_ids and not _lookup_gap(c).get("claims_closed"):
+                prev = premise_best.get(c)
+                if prev is None or score > prev[0]:
+                    premise_best[c] = (score, prog)
+
+    for pid, cut_lists in (live_cuts or {}).items():
+        pgap = _lookup_gap(pid)
+        if not pgap or pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
+            continue
+        valid = [
+            c_list for c_list in cut_lists
+            if c_list and not any(_premise_blocked(c) for c in c_list)
+        ]
+        if valid:
+            parents_awaiting.add(pid)
+            for c_list in valid:
+                _register_reduction(pid, c_list)
+
+    sr_ready_parents = {}
+    for pid, pgap in all_gaps.items():
+        if pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
+            continue
+        valid_srs = []
+        ready_prog = None
+        for sr in pgap.get("static_reductions", ()):
+            inputs = sr.get("inputs", ())
+            bridge = sr.get("bridge")
+            if not inputs or not bridge:
+                continue
+            c_list = list(dict.fromkeys([*inputs, bridge]))
+            if any(_premise_blocked(c) for c in c_list):
+                continue
+            if all(c in resolved_ids for c in c_list):
+                ready_prog = f"{len(c_list)}/{len(c_list)}"
+                break
+            valid_srs.append(c_list)
+        if ready_prog is not None:
+            # Pure-web deployments have no CI static-reduction auto-assembler: once any
+            # sufficient reduction has all premises resolved, unlock and prioritize the target.
+            sr_ready_parents[pid] = ready_prog
+            continue
+        for c_list in valid_srs:
+            parents_awaiting.add(pid)
+            _register_reduction(pid, c_list)
+
+    metrics = {}
+    for gid, gap in gaps_by_id.items():
+        unproved_deps = (
+            []
+            if gid in sr_ready_parents
+            else [
+                d for d in gap.get("depends_on", ())
+                if (d in gaps_by_id or d in all_gaps) and d not in resolved_ids
+            ]
+        )
+        awaiting = gid in parents_awaiting
+        if awaiting:
+            readiness, tier = "awaiting_premises", 2
+        elif gid in sr_ready_parents or not unproved_deps:
+            readiness, tier = "ready", 0
+        else:
+            readiness, tier = "deps_incomplete", 1
+        best_score, best_prog = premise_best.get(gid, (0, None))
+        if gid in sr_ready_parents and not awaiting:
+            best_score = max(best_score, 1200)
+            best_prog = sr_ready_parents[gid]
+        raw_deps = set(dependents.get(gid, ())) | extra_dependents.get(gid, set())
+        blocking_count = sum(
+            1 for v in raw_deps
+            if (v in gaps_by_id or v in all_gaps)
+            and v not in resolved_ids and v not in refuted_ids and v not in superseded_ids
+            and v not in sr_ready_parents
+            and not _lookup_gap(v).get("refutation")
+        )
+        metrics[gid] = {
+            "readiness": readiness,
+            "tier": tier,
+            "unproved_deps": unproved_deps,
+            "awaiting_premises": awaiting,
+            "near_assembly_score": best_score,
+            "reduction_progress": best_prog,
+            "blocking_count": blocking_count,
+        }
+    return metrics
 
 
 def cut_descriptor(data):
@@ -1305,13 +1544,19 @@ def register(conn, parent, lease, children, gaps, slug, refuted, proved, descrip
     run = lease["run_id"]
     if conn.execute("SELECT 1 FROM reductions WHERE run=?", (run,)).fetchone():
         return
+    if parent is None:
+        conn.execute(
+            "INSERT INTO reductions VALUES (?,?,?,?,?)",
+            (run, lease["gap"], lease["target_module"], "surplus", "parent_removed"),
+        )
+        return
     live = conn.execute("SELECT count(*) FROM reductions WHERE parent=? AND state='live'",
                         (parent["id"],)).fetchone()[0]
     incoming, outgoing = live_depths(conn)
     parent_depth = max(parent.get("depth", 0), incoming.get(parent["id"], 0))
     reason = ("settled" if parent["id"] in proved or parent["id"] in refuted or parent.get("refutation")
               else cut_reason(parent, live, parent_depth))
-    if parent["id"] in inactive_tasks(conn):
+    if parent["id"] in inactive_tasks(conn, gaps):
         reason = "cut_inactive"
     by_statement = {g["statement"]: g for g in gaps.values()}
     # Keep the checked implication, but do not issue another numerical instance.
@@ -1456,7 +1701,7 @@ def assembly_plans(conn, gaps, after=0):
                              evidence(conn.execute(ordinary, (gap,)).fetchone(), gap))
         return resolved[gap]
 
-    inactive = inactive_tasks(conn)
+    inactive = inactive_tasks(conn, gaps)
     for run, parent in live:
         if parent in inactive or parent not in gaps or gaps[parent].get("refutation") or child_proof(parent):
             continue

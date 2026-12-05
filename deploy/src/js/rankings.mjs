@@ -18,9 +18,17 @@ const BRAND_ICON_KEY = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export function ensureBrandSprite() {
   if (appState.brandSpritePromise || document.getElementById('agent-brand-sprite')) return;
-  const spriteUrl = document.getElementById('rankings')?.dataset.brandSprite || 'agent-icons.svg';
-  appState.brandSpritePromise = fetch(spriteUrl)
-    .then(res => (res.ok ? res.text() : ''))
+  const assets = document.getElementById('rankings')?.dataset || {};
+  const loadSprite = async url => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Could not load ranking sprite');
+    return response.text();
+  };
+  appState.brandSpritePromise = loadSprite(assets.brandSprite || 'agent-icons.svg')
+    .catch(error => {
+      if (assets.brandSpriteFallback) return loadSprite(assets.brandSpriteFallback);
+      throw error;
+    })
     .then(markup => {
       if (!markup || document.getElementById('agent-brand-sprite')) return;
       const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');

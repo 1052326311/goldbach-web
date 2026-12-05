@@ -6,7 +6,7 @@
  *            `closedClaimLabel`、`reportLabel`、`messageRow`、`bindPageInput`、`rankingTimeText`、`zhihuUrl`、`agentName`、`bindPromptCopy`。
  */
 
-import { harnessLabels, lang, relativeTime, repository, strings } from './config.mjs';
+import { harnessLabels, lang, relativeTime, repository, strings, topic } from './config.mjs';
 
 export function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -21,8 +21,19 @@ export function anchor(label, href, className) {
   return link;
 }
 
-export function taskLink(id, label = id) {
-  return anchor(label, '?lang=' + lang + '&lemma=' + encodeURIComponent(id));
+export function taskHref(id, targetProblem = null) {
+  const currentProblem = topic || 'goldbach';
+  const query = '?lang=' + lang + '&lemma=' + encodeURIComponent(id);
+  if (!targetProblem || targetProblem === currentProblem) return query;
+  const rootPrefix = topic ? '../../' : '';
+  const base = targetProblem === 'goldbach'
+    ? rootPrefix
+    : rootPrefix + 'problems/' + encodeURIComponent(targetProblem) + '/';
+  return base + query;
+}
+
+export function taskLink(id, label = id, targetProblem = null) {
+  return anchor(label, taskHref(id, targetProblem));
 }
 
 export function routeDescription(text) {
@@ -48,7 +59,13 @@ export function verdictTag(label, status) {
   return element('span', label, status ? 'verdict verdict-' + status : 'verdict');
 }
 
-export function closedClaimLabel() {
+export function closedClaimLabel(gap) {
+  if (gap?.claims_closed_reason === 'superseded_by_parent') {
+    return lang === 'zh' ? '下游目标已解决 · 停止认领' : 'Superseded by settled target';
+  }
+  if (gap?.claims_closed_reason === 'cut_inactive') {
+    return lang === 'zh' ? '所属拆法已停用 · 停止认领' : 'Inactive cut premise';
+  }
   return lang === 'zh' ? '已停止新领取' : 'Closed to new claims';
 }
 

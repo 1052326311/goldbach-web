@@ -3,7 +3,9 @@ services:
     image: ${STAGING_IMAGE:?}
     pull_policy: never
     restart: unless-stopped
-    network_mode: none
+    # Bridge network allows outbound HTTPS to Zhihu/GitHub OAuth while publishing zero TCP ports
+    # (inbound traffic still enters solely via the bind-mounted Unix socket).
+    network_mode: bridge
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -13,6 +15,8 @@ services:
     tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
     environment:
       WEB_ENV: staging
+      GOLDBACH_IMAGE_CDN: ${GOLDBACH_IMAGE_CDN:-1}
+      GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-1}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?}
       SITE_SHA: ${SITE_SHA:?}
       DATA_ROOT: /content
@@ -21,6 +25,9 @@ services:
       CREDENTIALS_DIRECTORY: /credentials
       PUBLIC_SNAPSHOT_DB: /snapshots/active.sqlite
       GOLDBACH_SHARED_REWARDS: ${GOLDBACH_SHARED_REWARDS:-0}
+      GOLDBACH_GITHUB_CLIENT_ID: ${GOLDBACH_GITHUB_CLIENT_ID:-}
+      GOLDBACH_INITIAL_ADMIN_PROFILE: ${GOLDBACH_INITIAL_ADMIN_PROFILE:-}
+      GOLDBACH_INITIAL_ADMIN_UID: ${GOLDBACH_INITIAL_ADMIN_UID:-}
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: /content/objects.git

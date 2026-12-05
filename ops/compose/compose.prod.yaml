@@ -1,5 +1,37 @@
+x-oss-environment: &oss-environment
+  GOLDBACH_OSS_BUCKET: ${GOLDBACH_OSS_BUCKET:-goldbach-web}
+  GOLDBACH_OSS_ENDPOINT: ${GOLDBACH_OSS_ENDPOINT:-oss-cn-beijing.aliyuncs.com}
+  GOLDBACH_CDN_BASE_URL: ${GOLDBACH_CDN_BASE_URL:-https://static.goldbach.tech}
+  OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}
+  OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:-}
+  OSS_SESSION_TOKEN: ${OSS_SESSION_TOKEN:-}
+  GOLDBACH_OSS_ECS_ROLE: ${GOLDBACH_OSS_ECS_ROLE:-}
+
 services:
+  assets:
+    image: ${PROD_IMAGE:-goldbach-prod:runtime}
+    pull_policy: never
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "${PROD_UID:?}:${PROD_GID:?}"
+    environment:
+      <<: *oss-environment
+      GOLDBACH_PUBLISH_ASSETS: ${GOLDBACH_PUBLISH_ASSETS:-0}
+      GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-${GOLDBACH_PUBLISH_ASSETS:-0}}
+      SITE_SHA: ${SITE_SHA:?}
+      GOLDBACH_STATIC_MANIFEST_DIR: /slot/.static-cdn
+      CREDENTIALS_DIRECTORY: /credentials
+    volumes:
+      - ${RELEASE_PATH:?}:/app:ro
+      - ${ASSET_CREDENTIALS_DIRECTORY:-${CREDENTIALS_DIRECTORY:?}}:/credentials:ro
+      - ${SLOT_PATH:?}:/slot:rw
+    entrypoint: ["/bin/sh", "-ec", 'if [ "$${GOLDBACH_PUBLISH_ASSETS}" = 1 ] || [ "$${GOLDBACH_STATIC_CDN}" = 1 ]; then exec python -B /app/tools/publish_frontend.py --deployment; fi']
   web:
+    depends_on:
+      assets:
+        condition: service_completed_successfully
     image: ${PROD_IMAGE:-goldbach-prod:runtime}
     pull_policy: never
     restart: unless-stopped
@@ -14,7 +46,13 @@ services:
     mem_limit: 1024m
     tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
     environment:
+      <<: *oss-environment
       WEB_ENV: production
+      GOLDBACH_UPLOADS_CDN: ${GOLDBACH_UPLOADS_CDN:-0}
+      GOLDBACH_DRAIN_UPLOADS: ${GOLDBACH_DRAIN_UPLOADS:-0}
+      GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-${GOLDBACH_PUBLISH_ASSETS:-0}}
+      GOLDBACH_STATIC_MANIFEST_DIR: /socket/.static-cdn
+      GOLDBACH_IMAGE_CDN: ${GOLDBACH_IMAGE_CDN:-1}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://www.goldbach.tech}
       SITE_SHA: ${SITE_SHA:?}
       DATA_ROOT: /content

@@ -16,6 +16,7 @@ import ast
 from html import escape as html_escape
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -320,8 +321,30 @@ def sync_prompt_artifacts(check: bool) -> list[str]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build or verify assembled Goldbach web/CLI assets.")
-    parser.add_argument("--check", action="store_true", help="Fail if assembled files differ from modular sources.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--upload", action="store_true", help="Publish and verify the built frontend, then export preview HTML")
+    parser.add_argument("--dry-run", action="store_true", help="Show prospective object keys without uploads or local writes")
+    parser.add_argument("--staging", action="store_true", help="Record the verified frontend for the offline staging site")
+    parser.add_argument("--preview-dir", type=Path, help="Output directory for local release HTML")
+    group.add_argument("--check", action="store_true", help="Fail if assembled files differ from modular sources.")
     args = parser.parse_args(argv)
+    if args.staging and not args.upload:
+        parser.error("--staging requires --upload")
+    if args.dry_run:
+        if args.check:
+            parser.error("--dry-run and --check are separate build modes")
+        from deploy.web import static_release
+        contents = static_release.files()
+        for src, parts, out, mode in BUNDLES:
+            name = Path(out).name
+            if name in contents:
+                contents[name] = contents[name][0], build_bundle(src, parts, mode)[0]
+        record = static_release.manifest(contents)
+        print(json.dumps({"bundle": record["bundle"], "objects": [
+            f"assets/site/{record['bundle']}/{name}" for name in contents]}, indent=2))
+        return 0
+    if args.preview_dir and (args.check or not (args.upload or os.getenv("GOLDBACH_PUBLISH_ASSETS") == "1")):
+        parser.error("--preview-dir needs a build with CDN upload enabled")
 
     drifted = []
     for rel_src, spec, rel_out, mode in BUNDLES:
@@ -332,10 +355,8 @@ def main(argv=None) -> int:
             if current != built:
                 drifted.append(rel_out)
         else:
-            mode_bits = out_path.stat().st_mode if out_path.exists() else None
-            out_path.write_bytes(built)
-            if mode_bits is not None:
-                out_path.chmod(mode_bits)
+            if not out_path.exists() or out_path.read_bytes() != built:
+                out_path.write_bytes(built)
             print(f"Built {rel_out} ({len(built)} bytes from {count} modules via {mode})")
 
     drifted.extend(sync_prompt_artifacts(check=args.check))
@@ -348,6 +369,9 @@ def main(argv=None) -> int:
             )
             return 1
         print(f"OK: {len(BUNDLES)} assembled bundles and prompt artifacts match modular sources.")
+    elif args.upload or os.getenv("GOLDBACH_PUBLISH_ASSETS") == "1":
+        from tools.publish_frontend import publish_local
+        publish_local(args.preview_dir, staging=args.staging)
     return 0
 
 

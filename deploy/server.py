@@ -30,6 +30,7 @@ try:
     from .web import (
         board as _board,
         community as _community,
+        dep_overlay as _dep_overlay,
         geo as _geo,
         handler_auth as _handler_auth,
         handler_get as _handler_get,
@@ -44,6 +45,7 @@ except ImportError:
     from web import (
         board as _board,
         community as _community,
+        dep_overlay as _dep_overlay,
         geo as _geo,
         handler_auth as _handler_auth,
         handler_get as _handler_get,
@@ -81,7 +83,7 @@ CLAIM_COUNTS_TTL = _board.CLAIM_COUNTS_TTL
 TASK_DETAIL_FIELDS = _board.TASK_DETAIL_FIELDS
 BOARD_TASK_FIELDS = _board.BOARD_TASK_FIELDS
 accepts_gzip = _board.accepts_gzip
-available_tasks = lambda desk, limit, offset=0: _board.available_tasks_cached(_APP, desk, limit, offset)
+available_tasks = lambda desk, limit, offset=0, **kw: _board.available_tasks_cached(_APP, desk, limit, offset, **kw)
 catalogue_gzip = _board.catalogue_gzip
 catalogue_status = _board.catalogue_status
 claimable = _board.claimable
@@ -137,10 +139,16 @@ RELEASE_SHA = (CATALOGUE_ROOT / "revision").read_text() if CATALOGUE_ROOT != ROO
 catalogue_openings = lambda: _storage.catalogue_openings(CATALOGUE_ROOT, RELEASE_SHA)
 OPENINGS = catalogue_openings()
 GOLDBACH_CATALOGUE = json.loads((CATALOGUE_ROOT / "gaps.json").read_text(encoding="utf-8"))
-GAPS = GOLDBACH_CATALOGUE["gaps"]
-DESK = Desk(DB, GAPS, SECRET, OPENINGS)
 PROBLEM_FILE = CATALOGUE_ROOT / "problems.json"
 PROBLEMS = json.loads(PROBLEM_FILE.read_text(encoding="utf-8")) if PROBLEM_FILE.exists() else {}
+DEPENDENCY_OVERLAY = globals().get("DEPENDENCY_OVERLAY_OVERRIDE")
+if DEPENDENCY_OVERLAY is None:
+    DEPENDENCY_OVERLAY = _dep_overlay.load_dependency_overlay(CATALOGUE_ROOT)
+GOLDBACH_CATALOGUE, PROBLEMS = _dep_overlay.apply_dependency_overlay(
+    GOLDBACH_CATALOGUE, PROBLEMS, DEPENDENCY_OVERLAY
+)
+GAPS = GOLDBACH_CATALOGUE["gaps"]
+DESK = Desk(DB, GAPS, SECRET, OPENINGS)
 PUBLIC_SITE = os.getenv("PUBLIC_ORIGIN", "http://localhost").rstrip("/") + "/"
 problem_ids = {gap["id"] for gap in GAPS}
 for slug, problem in PROBLEMS.items():
@@ -187,16 +195,22 @@ def refresh_presence_counts():
 
 _PRESENCE_THREAD = Thread(target=refresh_presence_counts, name="presence-counts", daemon=True)
 _PRESENCE_THREAD.start()
+_LOGO_THREAD = sponsors.logo_publication.start(ZHIHU.db, sponsors.render_public_logo, _PRESENCE_STOP)
 
 
 def stop_background_threads(timeout=2.0):
     _PRESENCE_STOP.set()
+    if _LOGO_THREAD is not None:
+        _LOGO_THREAD.join(timeout=timeout)
     if _PRESENCE_THREAD.is_alive():
         _PRESENCE_THREAD.join(timeout=timeout)
 
 ASSET_VERSIONS = _storage.build_asset_versions(ROOT)
 asset_version = lambda name: _storage.asset_version(ROOT, name)
-version_assets = lambda page, prefix="": _storage.version_assets(ASSET_VERSIONS, page, prefix)
+
+
+def version_assets(page, prefix="", host=""):
+    return _storage.version_assets(ASSET_VERSIONS, page, prefix, host)
 
 
 def presence_widget(lang, prefix, *, variant="inline"):
@@ -214,6 +228,9 @@ def site_dock(lang, prefix, *, inline=False):
 
 # Encapsulated per-snapshot board cache & thin state-bound wrappers.
 BOARD_CACHE = _board.BoardCache()
+for _desk in DESKS.values():
+    _desk.external_resolved_fn = _board.external_resolved_for(BOARD_CACHE, DESKS, _desk)
+    _desk.global_graph_fn = lambda: _board.global_graph_snapshot(BOARD_CACHE, DESKS)
 DETAIL_SLOTS = BOARD_CACHE.detail_slots
 STATUS_BUILD = BOARD_CACHE.status_build
 WEB_SNAPSHOTS = BOARD_CACHE.snapshots
@@ -228,11 +245,11 @@ share_card_payload = lambda desk, identity, lang: _share.share_card_payload(BOAR
 research_status = lambda desk=DESK, *, compact=False, board=False, index=False: _board.research_status(
     _APP, desk, compact=compact, board=board, index=index
 )
-invalidate_desk_cache = lambda desk, *, verdicts=False: BOARD_CACHE.invalidate(desk, verdicts=verdicts)
+invalidate_desk_cache = lambda desk, *, verdicts=False: BOARD_CACHE.invalidate(desk, verdicts=verdicts, desks=DESKS)
 desk_claim_counts = lambda desk: _board.desk_claim_counts(BOARD_CACHE, desk)
 board_snapshot_bundle = lambda desk: _board.board_snapshot_bundle(_APP, desk)
 board_snapshot = lambda desk: _board.board_snapshot(_APP, desk)
-available_tasks_cached = lambda desk, limit, offset=0: _board.available_tasks_cached(_APP, desk, limit, offset)
+available_tasks_cached = lambda desk, limit, offset=0, **kw: _board.available_tasks_cached(_APP, desk, limit, offset, **kw)
 task_detail_cached = lambda desk, gap_id: _board.task_detail_cached(_APP, desk, gap_id)
 map_route = lambda desk, gap: _board.map_route(DESK, desk, gap)
 board_overview = lambda desk, data, lang=None, known_tracks=None: _board.board_overview(

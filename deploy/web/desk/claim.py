@@ -167,11 +167,19 @@ class ClaimMixin:
         ):
             return error(409, "lease_token_reused")
         gap = gaps.get(selected)
+        retired = (
+            selected in reductions.inactive_tasks(conn, self.gaps)
+            or (
+                existing["reward_pool_id"] is None
+                and selected in self.superseded_static_gaps(self.all_resolved_gaps(conn))
+            )
+        )
         if (
             existing["released_at"] is not None
             or gap is None
             or reductions.digest(gap["statement"]) != existing["statement_sha256"]
             or selected in self.resolved_gaps(conn)
+            or retired
         ):
             if existing["released_at"] is None:
                 conn.execute(
@@ -192,11 +200,17 @@ class ClaimMixin:
             conn,
         )
 
-    def _select_claim_candidate(self, conn, gaps, requested_gap, shortlist, active, owned, fleet, unavailable, now):
+    def _select_claim_candidate(
+        self, conn, gaps, requested_gap, shortlist, active, owned, fleet, unavailable, now, kind, proved, metrics
+    ):
         load = Counter(lease["gap"] for lease in active)
-        proved = self.resolved_gaps(conn)
         candidates = (
-            (key for key, gap in gaps.items() if not gap.get("challenge_only") and not unavailable(key))
+            (
+                key for key, gap in gaps.items()
+                if not gap.get("challenge_only")
+                and not unavailable(key)
+                and not (kind == "prove" and metrics[key]["awaiting_premises"])
+            )
             if requested_gap is None
             else (requested_gap,)
         )
@@ -205,7 +219,7 @@ class ClaimMixin:
                 g for g in set(shortlist)
                 if g in gaps
                 and g not in reductions.CUT_CLAIMS_EXPLICIT
-                and not (self.slug == "twin-primes" and gaps[g].get("challenge_only"))
+                and not gaps[g].get("challenge_only")
                 and not unavailable(g)
             )
         if fleet is None and owned:
@@ -217,12 +231,16 @@ class ClaimMixin:
             g for g in candidates
             if g not in proved and (not load[g] or gaps[g].get("parallel") is True)
         )
-        # Balance parallel attempts, then prefer milestones tied to the research goal.
+        # Prefer bottom-up DAG-ready frontiers and near-assembly premises before blocked parents.
         selected = min(
             available,
             key=lambda g: (
+                metrics[g]["awaiting_premises"] if kind == "prove" else False,
                 load[g],
+                metrics[g]["tier"] if kind == "prove" else 0,
+                -metrics[g]["near_assembly_score"] if kind == "prove" else 0,
                 gaps[g].get("role") not in {"endpoint", "target", "conditional"},
+                -metrics[g]["blocking_count"] if kind == "prove" else 0,
                 program_load[gaps[g].get("program", "foundation")],
                 -(self.points(g, now, conn) or 0) if shortlist else 0,
                 secrets.randbits(32) if shortlist else 0,
@@ -240,8 +258,7 @@ class ClaimMixin:
                 elif (why := unavailable(g)):
                     reasons[g] = why
                 elif shortlist is not None and (
-                    g in reductions.CUT_CLAIMS_EXPLICIT
-                    or (self.slug == "twin-primes" and gaps[g].get("challenge_only"))
+                    g in reductions.CUT_CLAIMS_EXPLICIT or gaps[g].get("challenge_only")
                 ):
                     reasons[g] = "explicit_claim_only"
                 elif g in proved:
@@ -293,12 +310,15 @@ class ClaimMixin:
 
             refuted = reductions.refutations(conn)
             live = dict(conn.execute("SELECT parent,count(*) FROM reductions WHERE state='live' GROUP BY parent"))
-            inactive = reductions.inactive_tasks(conn)
+            proved, superseded, metrics = self.dispatch_context(conn, gaps, refuted)
+            inactive = reductions.inactive_tasks(conn, self.gaps)
             cut_depths = reductions.live_depths(conn)[0] if kind == "cut" else {}
 
             def unavailable(gap_id):
                 if gap_id in inactive:
                     return "cut_inactive"
+                if gap_id in superseded:
+                    return "superseded_by_parent"
                 gap = gaps[gap_id]
                 refutation = refuted.get(gap_id) or gap.get("refutation")
                 if refutation:
@@ -334,7 +354,7 @@ class ClaimMixin:
                 return error(429, "network_claim_limit")
 
             selected, err = self._select_claim_candidate(
-                conn, gaps, requested_gap, shortlist, active, owned, fleet, unavailable, now
+                conn, gaps, requested_gap, shortlist, active, owned, fleet, unavailable, now, kind, proved, metrics
             )
             if err is not None:
                 return err

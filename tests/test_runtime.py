@@ -287,3 +287,145 @@ print(counts)
             )
             out = subprocess.check_output([sys.executable, "-c", probe], env=env, text=True).strip()
             self.assertEqual(out, "[1, 1, 1]")
+
+    def test_runtime_builds_and_caches_overlay_from_objects_git_when_missing_in_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            data_root = base / "data"
+            data_root.mkdir(parents=True)
+            work = base / "work"
+            work.mkdir()
+            subprocess.run(["git", "init", "-q", str(work)], check=True)
+
+            def git_work(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@e.org", *args],
+                    text=True,
+                ).strip()
+
+            gaps_doc = {
+                "gaps": [
+                    {
+                        "id": "L-goldbach-in",
+                        "statement": "True 1",
+                        "role": "lemma",
+                        "module": "Conjectures.Goldbach.InMod",
+                        "file": "lean/Conjectures/Goldbach/InMod.lean",
+                        "depends_on": [],
+                        "imports": [],
+                        "plain_statement": {"zh": "前置", "en": "Input"},
+                    },
+                    {
+                        "id": "L-goldbach-br",
+                        "statement": "True 2",
+                        "role": "conditional",
+                        "module": "Conjectures.Goldbach.BrMod",
+                        "file": "lean/Conjectures/Goldbach/BrMod.lean",
+                        "depends_on": [],
+                        "imports": [],
+                        "plain_statement": {"zh": "桥接", "en": "Bridge"},
+                    },
+                    {
+                        "id": "L-goldbach-out",
+                        "statement": "True 3",
+                        "role": "target",
+                        "module": "Conjectures.Goldbach.OutMod",
+                        "file": "lean/Conjectures/Goldbach/OutMod.lean",
+                        "depends_on": [],
+                        "imports": [],
+                        "plain_statement": {"zh": "目标", "en": "Target"},
+                    },
+                ]
+            }
+            (work / "lean/Conjectures/Goldbach").mkdir(parents=True)
+            (work / "lean/Conjectures/Goldbach/OutMod.lean").write_text(
+                "import Conjectures.Goldbach.InMod\ntheorem t : True := trivial\n",
+                encoding="utf-8",
+            )
+            (work / "research/change-sets").mkdir(parents=True)
+            (work / "research/change-sets/sr.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "request_id": "rt-sr",
+                    "links": [{
+                        "kind": "sufficient_reduction",
+                        "output": "L-goldbach-out",
+                        "inputs": ["L-goldbach-in"],
+                        "bridge": "L-goldbach-br",
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            git_work("add", ".")
+            git_work("commit", "-qm", "seed")
+            rev = git_work("rev-parse", "HEAD")
+
+            bare = data_root / "objects.git"
+            subprocess.run(["git", "clone", "--bare", "--quiet", str(work), str(bare)], check=True)
+
+            # Create a legacy snapshot WITHOUT dependency-overlay.json and with an un-enriched fact-graph.sqlite.
+            snap = data_root / "snapshots" / rev
+            snap.mkdir(parents=True)
+            (data_root / "current").symlink_to(snap)
+            (snap / "revision").write_text(rev, encoding="ascii")
+            (snap / "openings.json").write_text("{}", encoding="ascii")
+            (snap / "gaps.json").write_text(json.dumps(gaps_doc), encoding="utf-8")
+            (snap / "problems.json").write_text("{}", encoding="utf-8")
+            (snap / "verified-imports.json").write_text("{}", encoding="utf-8")
+            sys.path.insert(0, str(ROOT / "deploy"))
+            from web.graph import build_fact_graph_db
+            build_fact_graph_db(snap / "fact-graph.sqlite", gaps_doc, {}, {})
+
+            state, release, creds = base / "state", base / "release", base / "creds"
+            for d in (state, release, creds):
+                d.mkdir()
+            (creds / "webhook").write_bytes(b"test-webhook-secret")
+            (creds / "staging-basic").write_bytes(b"staging:secret")
+
+            env = dict(
+                os.environ,
+                DATA_ROOT=str(data_root),
+                RELEASE_ROOT=str(release),
+                STATE_DIRECTORY=str(state),
+                CREDENTIALS_DIRECTORY=str(creds),
+                WEB_ENV="staging",
+                PUBLIC_ORIGIN="https://staging.goldbach.tech",
+                SITE_SHA="c" * 40,
+            )
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "ops/runtime.py")],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                text=True,
+            )
+            try:
+                port = int(proc.stdout.readline().strip())
+                auth = "Basic " + base64.b64encode(b"staging:secret").decode("ascii")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                try:
+                    conn.request("GET", "/api/graph/summary", headers={"Authorization": auth})
+                    gs = json.loads(conn.getresponse().read())
+                    self.assertEqual(gs["stats"]["static_reduction_edges"], 2)
+
+                    conn.request("GET", "/api/task?lemma=L-goldbach-out", headers={"Authorization": auth})
+                    td = json.loads(conn.getresponse().read())
+                    self.assertEqual(td["readiness"], "awaiting_premises")
+                    self.assertEqual(td["depends_on"], ["L-goldbach-in", "L-goldbach-br"])
+                    self.assertEqual(td["imports"], [])
+                    self.assertEqual(len(td["static_reductions"]), 1)
+                finally:
+                    conn.close()
+                self.assertTrue((state / "overlay-cache" / f"overlay-{rev[:16]}.json").is_file())
+                self.assertTrue((state / "graph-cache" / f"fact-graph-{rev[:16]}-ov.sqlite").is_file())
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()

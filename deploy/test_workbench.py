@@ -49,7 +49,24 @@ class WorkbenchTests(DeskServerTestCase):
         lease = self.request("/api/desk/display-register", {"gap": gap}, auth=auth)
         self.request("/api/desk/display-renew", {"lease_id": lease["lease_id"]}, auth=auth)
         self.assertEqual(self.request("/api/task?lemma=" + gap)["reported_users"], 1)
-        self.assertEqual(self.request("/api/tasks?limit=1")["tasks"][0]["reported_users"], 1)
+        # Reporting active work increases task load, so /api/tasks rotates to an unoccupied task first.
+        next_top = self.request("/api/tasks?limit=1")["tasks"][0]
+        self.assertNotEqual(next_top["id"], gap)
+        self.assertEqual(next_top["reported_users"], 0)
+        # Verify /api/tasks itself exposes reported_users == 1 for the reported task at the tail of the non-awaiting tier.
+        small_res = self.request("/problems/square-packing/api/tasks?limit=1")
+        small_gap = small_res["tasks"][0]["id"]
+        bob_auth = contributor_pass(self.secret, 124, "bob", int(time.time()) + 600)
+        small_lease = self.request("/problems/square-packing/api/desk/display-register", {"gap": small_gap}, auth=bob_auth)
+        self.assertIn("lease_id", small_lease)
+        found = None
+        for off in range(0, small_res["available"], 100):
+            batch = self.request(f"/problems/square-packing/api/tasks?limit=100&offset={off}")["tasks"]
+            found = next((t for t in batch if t["id"] == small_gap), None)
+            if found is not None:
+                break
+        self.assertIsNotNone(found)
+        self.assertEqual(found["reported_users"], 1)
         page = self.request("/api/task-page?focus=" + gap)
         self.assertEqual(next(g for g in page["gaps"] if g["id"] == gap)["reported_users"], 1)
         self.assertEqual(self.count(), 0)

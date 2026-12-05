@@ -3,6 +3,7 @@
 import sqlite3
 import time
 from urllib.parse import parse_qs, urlsplit
+from . import image_cdn
 
 try:
     from desk import canonical_handle
@@ -125,9 +126,10 @@ class AuthAndSponsorMixin:
         # Form pages must preserve Origin on same-site POSTs for CSRF validation.
         policy = "same-origin" if path != ZHIHU_PATH + "/callback" else "no-referrer"
         self.send_header("Referrer-Policy", policy)
+        image_sources = "'self' " + image_cdn.ORIGIN if image_cdn.asset_url("goldbach-icon.svg") else "'self'"
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+            f"default-src 'none'; img-src {image_sources}; style-src 'self' 'unsafe-inline'; script-src 'self'; "
             "connect-src 'self'; form-action 'self' https://openapi.zhihu.com https://www.zhihu.com; "
             "frame-ancestors 'none'; base-uri 'none'",
         )

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from content import SHA, git
+from frontend_probe import check_candidate
 
 root=Path(os.environ["RELEASE_ROOT"]).resolve()
 env=os.environ["WEB_ENV"]
@@ -40,7 +41,7 @@ def write_status(**fields):
 
 
 class Backend:
-    def __init__(self,sha):
+    def __init__(self,sha,stylesheet=None):
         self.sha=sha; self.users=0; self.retired=False
         folder=root/"releases"/sha
         self.log=(root/"service.log").open("ab",buffering=0)
@@ -52,22 +53,17 @@ class Backend:
                 ready.register(self.process.stdout,selectors.EVENT_READ)
                 if not ready.select(35): raise RuntimeError("backend startup timed out")
                 self.port=int(self.process.stdout.readline())
-            self.check()
+            self.check(stylesheet)
         except BaseException:
             self.stop();raise
 
-    def check(self):
+    def check(self,stylesheet=None):
         headers={}
         if env=="staging":
             pair=(Path(os.environ["CREDENTIALS_DIRECTORY"])/"staging-basic").read_bytes().strip()
             headers["Authorization"]="Basic "+base64.b64encode(pair).decode()
-        conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)
-        try:
-            conn.request("GET","/health",headers=headers); response=conn.getresponse()
-            if response.status!=200: raise RuntimeError("health HTTP "+str(response.status))
-            body=json.loads(response.read(65536))
-            if body.get("status")!="ok" or body.get("site_revision")!=self.sha: raise RuntimeError("health identity mismatch")
-        finally: conn.close()
+        check_candidate(lambda: http.client.HTTPConnection("127.0.0.1",self.port,timeout=5),
+                        self.sha, stylesheet=stylesheet, headers=headers)
 
     def stop(self):
         if self.process.poll() is None:
@@ -82,13 +78,13 @@ def link(name,target):
     pending.unlink(missing_ok=True);pending.symlink_to(target);os.replace(pending,pointer)
 
 
-def select(sha):
+def select(sha,stylesheet=None):
     global active
     prev=active
-    if prev: link("previous","releases/"+prev.sha)
-    candidate=Backend(sha)
+    candidate=Backend(sha,stylesheet)
     try:
         with lock:
+            if prev: link("previous","releases/"+prev.sha)
             link("current","releases/"+sha)
             active=candidate
             if prev: prev.retired=True
@@ -140,10 +136,16 @@ def update():
         if git(db,"rev-parse","FETCH_HEAD").decode().strip()!=sha: return
         archive(db,sha,folder)
     before=active.sha if active else None
-    if before: link("previous","releases/"+before)
     try:
         check_dev(folder,sha)
-        select(sha)
+        upload = os.getenv("GOLDBACH_PUBLISH_ASSETS", "0")
+        serve_cdn = os.getenv("GOLDBACH_STATIC_CDN", upload) == "1"
+        stylesheet = None
+        if env == "production" and (upload == "1" or serve_cdn):
+            stylesheet = subprocess.check_output(
+                [sys.executable, "-B", str(folder / "tools/publish_frontend.py"), "--deployment"],
+                cwd=folder, env=dict(os.environ, SITE_SHA=sha), text=True, timeout=600).strip()
+        select(sha, stylesheet if serve_cdn else None)
     except Exception as exc:
         write_status(failed_sha=sha,error=str(exc)[:160],active_sha=before,rollback_to=before)
         raise

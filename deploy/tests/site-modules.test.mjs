@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { lang, strings } from '../src/js/config.mjs';
-import { agentName, closedClaimLabel, rankingTimeText, reportLabel, zhihuUrl } from '../src/js/dom.mjs';
-import { isProofMeshContributor, seedRankingFeeds } from '../src/js/rankings.mjs';
+import { agentName, closedClaimLabel, rankingTimeText, reportLabel, taskHref, zhihuUrl } from '../src/js/dom.mjs';
+import { ensureBrandSprite, isProofMeshContributor, seedRankingFeeds } from '../src/js/rankings.mjs';
 import { activityTotalPages } from '../src/js/records.mjs';
 import { createResearchMap } from '../src/js/research-map.mjs';
 import { appState, dom } from '../src/js/state.mjs';
@@ -12,6 +12,10 @@ import { assigned, canClaim, gapStatus, programOf, rememberTasks } from '../src/
 test('config and dom pure helpers work without a browser DOM', () => {
   assert.equal(lang, 'en');
   assert.equal(closedClaimLabel(), 'Closed to new claims');
+  assert.equal(closedClaimLabel({ claims_closed_reason: 'superseded_by_parent' }), 'Superseded by settled target');
+  assert.equal(closedClaimLabel({ claims_closed_reason: 'cut_inactive' }), 'Inactive cut premise');
+  assert.equal(taskHref('L-goldbach-1', 'goldbach'), '?lang=en&lemma=L-goldbach-1');
+  assert.equal(taskHref('L-twin-primes-1', 'twin-primes'), 'problems/twin-primes/?lang=en&lemma=L-twin-primes-1');
   assert.equal(reportLabel({ reported_users: 0 }), '');
   assert.equal(reportLabel({ reported_users: 3 }), '3 working');
   assert.equal(agentName('claude-code'), 'Claude Code');
@@ -50,6 +54,10 @@ test('tasks state transitions and eligibility rules operate cleanly on appState'
   assert.equal(gapStatus({ id: 'L-goldbach-working', proved: false }).kind, 'occupied');
   assert.equal(gapStatus({ id: 'L-goldbach-done', proved: true }).kind, 'verified');
   assert.equal(gapStatus({ id: 'L-goldbach-closed', proved: false, claims_closed: true }).kind, 'closed');
+  assert.equal(
+    gapStatus({ id: 'L-goldbach-sup', proved: false, claims_closed: true, claims_closed_reason: 'superseded_by_parent' }).label,
+    'Superseded by settled target'
+  );
 
   assert.equal(canClaim({ id: 'L-goldbach-open', proved: false }), true);
   assert.equal(canClaim({ id: 'L-goldbach-working', proved: false }), false);
@@ -73,6 +81,26 @@ test('ProofMesh attribution matches the account or bound profile, not display na
   assert.equal(isProofMeshContributor({ handle: 'other', zhihu: {
     profile_url: 'https://www.zhihu.com/people/littlejuruo2',
   } }), false);
+});
+
+test('rankings retry the site sprite when the CDN rejects a cross-origin request', async t => {
+  const dataset = { brandSprite: 'https://static.goldbach.tech/sprite.svg', brandSpriteFallback: 'sprite.svg?v=1' };
+  const saved = globalThis.document;
+  globalThis.document = { getElementById: id => id === 'rankings' ? { dataset } : null };
+  t.after(() => {
+    if (saved === undefined) delete globalThis.document;
+    else globalThis.document = saved;
+    appState.brandSpritePromise = null;
+  });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    if (url === dataset.brandSprite) throw new TypeError('Failed to fetch');
+    return new Response('');
+  });
+  ensureBrandSprite();
+  await appState.brandSpritePromise;
+  assert.deepEqual(requests, [dataset.brandSprite, dataset.brandSpriteFallback]);
 });
 
 test('rankings feed seeding and records pagination operate on centralized appState', () => {

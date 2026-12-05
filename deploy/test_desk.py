@@ -1130,6 +1130,342 @@ class DeskTests(unittest.TestCase):
             list(pool.map(worker, range(12)))
         self.assertEqual(errors, [])
 
+    def test_all_desks_block_challenge_only_in_shortlists_but_allow_explicit_claim(self):
+        gaps = [
+            {"id": "L-joshi-abc-open", "statement": "True 1", "role": "lemma"},
+            {"id": "L-joshi-abc-hard", "statement": "True 2", "role": "target", "challenge_only": True},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET, slug="joshi-abc")
+        self.assertEqual(
+            self.request("claim", {"handle": "alice", "candidates": ["L-joshi-abc-hard"]}),
+            (409, {"error": "no_available_gap", "reasons": {"L-joshi-abc-hard": "explicit_claim_only"}}),
+        )
+        code, explicit = self.request("claim", {"handle": "alice", "gap": "L-joshi-abc-hard"})
+        self.assertEqual(code, 201, explicit)
+        self.assertEqual(explicit["gap"]["id"], "L-joshi-abc-hard")
+
+    def test_dag_readiness_dispatch_and_pr23_closed_cut_does_not_lock_parent(self):
+        stalled_cut = next(iter(reductions.STALLED_CUT_CLAIMS_CLOSED))
+        gaps = [
+            {"id": "L-goldbach-leaf", "statement": "True 1", "role": "lemma"},
+            {"id": "L-goldbach-mid", "statement": "True 2", "role": "lemma", "depends_on": ["L-goldbach-leaf"]},
+            {
+                "id": "L-goldbach-parent-sr",
+                "statement": "True 3",
+                "role": "target",
+                "static_reductions": [{"inputs": ["L-goldbach-leaf"], "bridge": "L-goldbach-bridge"}],
+            },
+            {"id": "L-goldbach-bridge", "statement": "True 4", "role": "conditional"},
+            {"id": "L-goldbach-stalled-parent", "statement": "True 5", "role": "target"},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET)
+        # Attach a live cut to L-goldbach-stalled-parent whose child is a PR #23 closed stalled cut.
+        cut_desc = json.dumps({
+            "id": stalled_cut,
+            "statement": "True 99",
+            "module": "Conjectures.Cuts.Task" + stalled_cut.removeprefix("L-goldbach-cut-"),
+            "file": "lean/Conjectures/Cuts/Task" + stalled_cut.removeprefix("L-goldbach-cut-") + ".lean",
+            "imports": [],
+        })
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("INSERT INTO cut_tasks VALUES (?, ?)", (stalled_cut, cut_desc))
+            conn.execute(
+                "INSERT INTO reductions VALUES (77, 'L-goldbach-stalled-parent', 'Conjectures.Cuts.Cut77', 'live', NULL)"
+            )
+            conn.execute("INSERT INTO cut_premises VALUES (77, 1, ?)", (stalled_cut,))
+            conn.execute("INSERT INTO goldbach_task_openings VALUES (?, ?)", (stalled_cut, START))
+            by_id = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        self.assertEqual(by_id["L-goldbach-leaf"]["readiness"], "ready")
+        self.assertEqual(by_id["L-goldbach-mid"]["readiness"], "deps_incomplete")
+        self.assertEqual(by_id["L-goldbach-mid"]["unproved_deps"], ["L-goldbach-leaf"])
+        self.assertEqual(by_id["L-goldbach-parent-sr"]["readiness"], "awaiting_premises")
+        self.assertEqual(by_id["L-goldbach-bridge"]["reduction_progress"], "0/2")
+        # PR #23 closed cut child must NOT pin its parent into awaiting_premises or get near_assembly_score.
+        self.assertEqual(by_id["L-goldbach-stalled-parent"]["readiness"], "ready")
+        self.assertTrue(by_id[stalled_cut]["claims_closed"])
+        self.assertIsNone(by_id[stalled_cut].get("claims_closed_reason"))
+        self.assertEqual(by_id[stalled_cut]["near_assembly_score"], 0)
+
+        # Auto-claim selects a ready premise before deps_incomplete and skips awaiting_premises parent.
+        code, rec = self.request("claim", {"handle": "alice"})
+        self.assertEqual(code, 201)
+        self.assertIn(rec["gap"]["id"], {"L-goldbach-leaf", "L-goldbach-bridge"})
+
+    def test_superseded_static_retirement_guardrails_and_reward_pool_protection(self):
+        gaps = [
+            {"id": "L-goldbach-aux", "statement": "True 1", "role": "lemma"},
+            {"id": "L-goldbach-target", "statement": "True 2", "role": "target", "depends_on": ["L-goldbach-aux"]},
+            # Conditional/bridge pass-through guardrail (joshi-abc pattern):
+            {"id": "L-goldbach-hyp", "statement": "True 3", "role": "lemma"},
+            {"id": "L-goldbach-cond", "statement": "True 4", "role": "conditional", "depends_on": ["L-goldbach-hyp"]},
+            {
+                "id": "L-goldbach-uncond",
+                "statement": "True 5",
+                "role": "target",
+                "static_reductions": [{"inputs": ["L-goldbach-hyp"], "bridge": "L-goldbach-cond"}],
+            },
+            # Target depending on another target must never be auto-retired.
+            {"id": "L-goldbach-subtarget", "statement": "True 6", "role": "target"},
+            {"id": "L-goldbach-toptarget", "statement": "True 7", "role": "endpoint", "depends_on": ["L-goldbach-subtarget"]},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET)
+        # Alice holds an unsubmitted lease on L-goldbach-aux (non-pool) AND Bob holds a reward-pool lease on L-goldbach-aux.
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS verdicts (run_id INTEGER, attempt INTEGER, body BLOB)")
+            conn.execute(
+                """INSERT INTO goldbach_leases
+                   (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at, kind, reward_pool_id)
+                   VALUES ('t1', 'L-goldbach-aux', 'h1', 'alice', 'ip1', ?, ?, ?, 'prove', NULL)""",
+                (START, START + 3600, START + 3600),
+            )
+            conn.execute(
+                """INSERT INTO reward_pools (target, version, opener, points, opened_at, closes_at)
+                   VALUES ('L-goldbach-aux', 'v1', 'r1', 10, ?, ?)""",
+                (START, START + 3600),
+            )
+            pool_id = conn.execute("SELECT id FROM reward_pools WHERE target='L-goldbach-aux'").fetchone()[0]
+            conn.execute(
+                """INSERT INTO goldbach_leases
+                   (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at, kind, reward_pool_id)
+                   VALUES ('t2', 'L-goldbach-aux', 'h1', 'bob', 'ip2', ?, ?, ?, 'prove', ?)""",
+                (START, START + 3600, START + 3600, pool_id),
+            )
+            # Mark L-goldbach-cond, L-goldbach-target, and L-goldbach-toptarget as accepted proofs.
+            for rid, gid in ((101, "L-goldbach-cond"), (102, "L-goldbach-target"), (103, "L-goldbach-toptarget")):
+                conn.execute(
+                    "INSERT INTO verdicts VALUES (?, 1, ?)",
+                    (rid, json.dumps({"lemma_id": gid, "verdict": "ACCEPTED", "kind": "prove"}).encode()),
+                )
+            self.desk.settle(conn, "L-goldbach-target", "prove", START + 10)
+            by_id = {g["id"]: g for g in self.desk.research_gaps(conn)}
+            leases = {
+                r["token_hash"]: (r["released_at"], r["release_reason"])
+                for r in conn.execute("SELECT token_hash, released_at, release_reason FROM goldbach_leases")
+            }
+
+        # L-goldbach-aux is retired; non-pool lease released as superseded, pool lease preserved!
+        self.assertTrue(by_id["L-goldbach-aux"]["claims_closed"])
+        self.assertEqual(by_id["L-goldbach-aux"]["claims_closed_reason"], "superseded_by_parent")
+        self.assertEqual(leases["t1"], (START + 10, "superseded"))
+        self.assertEqual(leases["t2"], (None, None))
+        # Claiming retired lemma returns 409 superseded_by_parent.
+        self.assertEqual(
+            self.request("claim", {"handle": "charlie", "gap": "L-goldbach-aux"}),
+            (409, {"error": "superseded_by_parent"}),
+        )
+        # Conditional/bridge pass-through: L-goldbach-cond is proved, but L-goldbach-uncond is open -> L-goldbach-hyp NOT retired!
+        self.assertFalse(by_id["L-goldbach-hyp"].get("claims_closed", False))
+        # Standalone target is NEVER auto-retired even though endpoint is proved!
+        self.assertFalse(by_id["L-goldbach-subtarget"].get("claims_closed", False))
+
+    def test_deleted_task_edge_cases_dangling_deps_orphan_cuts_and_inflight_verdict(self):
+        gaps = [
+            {"id": "L-goldbach-consumer", "statement": "True 1", "role": "lemma", "depends_on": ["L-goldbach-removed"]},
+            {"id": "L-goldbach-surviving", "statement": "True 2", "role": "target", "reductions": True},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET)
+        orphan_c1 = "L-goldbach-cut-" + "1" * 24
+        orphan_gc = "L-goldbach-cut-" + "2" * 24
+        shared_c = "L-goldbach-cut-" + "3" * 24
+        with self.desk.transaction(write=True) as conn:
+            for cid, stmt in ((orphan_c1, "Orphan C1"), (orphan_gc, "Orphan GC"), (shared_c, "Shared C")):
+                desc = json.dumps({
+                    "id": cid, "statement": stmt,
+                    "module": "Conjectures.Cuts.Task" + cid.removeprefix("L-goldbach-cut-"),
+                    "file": "lean/Conjectures/Cuts/Task" + cid.removeprefix("L-goldbach-cut-") + ".lean",
+                    "imports": [], "reductions": True,
+                })
+                conn.execute("INSERT INTO cut_tasks VALUES (?, ?)", (cid, desc))
+                conn.execute("INSERT INTO goldbach_task_openings VALUES (?, ?)", (cid, START))
+            # Live cuts from a deleted static parent (depth 1 + depth 2), plus shared_c also linked from surviving parent.
+            conn.execute("INSERT INTO reductions VALUES (501, 'L-goldbach-removed', 'Conjectures.Cuts.Cut501', 'live', NULL)")
+            conn.execute("INSERT INTO cut_premises VALUES (501, 0, ?)", (orphan_c1,))
+            conn.execute("INSERT INTO cut_premises VALUES (501, 1, ?)", (shared_c,))
+            conn.execute("INSERT INTO reductions VALUES (502, ?, 'Conjectures.Cuts.Cut502', 'live', NULL)", (orphan_c1,))
+            conn.execute("INSERT INTO cut_premises VALUES (502, 0, ?)", (orphan_gc,))
+            conn.execute("INSERT INTO reductions VALUES (503, 'L-goldbach-surviving', 'Conjectures.Cuts.Cut503', 'live', NULL)")
+            conn.execute("INSERT INTO cut_premises VALUES (503, 0, ?)", (shared_c,))
+            # In-flight authorized cut lease for another deleted static task.
+            conn.execute(
+                """INSERT INTO goldbach_leases
+                   (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at,
+                    pr, head, submitted_at, run_id, checking_at, kind, target_module)
+                   VALUES ('th-del', 'L-goldbach-deleted-inflight', 'h0', 'alice', 'ip1', ?, ?, ?,
+                           99, ?, ?, 504, ?, 'cut', 'Conjectures.Cuts.Cut504')""",
+                (START, START + 3600, START + 3600, "a" * 40, START, START),
+            )
+            by_id = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        # 1. Consumer referencing a deleted prerequisite is NOT stuck in deps_incomplete.
+        self.assertEqual(by_id["L-goldbach-consumer"]["readiness"], "ready")
+        self.assertNotIn("unproved_deps", by_id["L-goldbach-consumer"])
+
+        # 2. Orphaned cut children (depth 1 and nested depth 2) become cut_inactive, while shared_c stays active.
+        self.assertEqual(by_id[orphan_c1].get("claims_closed_reason"), "cut_inactive")
+        self.assertEqual(by_id[orphan_gc].get("claims_closed_reason"), "cut_inactive")
+        self.assertIsNone(by_id[shared_c].get("claims_closed_reason"))
+        self.assertFalse(by_id[shared_c].get("claims_closed", False))
+        self.assertEqual(
+            self.request("claim", {"handle": "bob", "gap": orphan_c1}),
+            (409, {"error": "cut_inactive"}),
+        )
+
+        # 3. In-flight cut verdict arriving after static parent deletion records surplus(parent_removed) without crashing.
+        with self.desk.transaction(write=True) as conn:
+            self.desk.record_verdict(
+                {
+                    "run_id": 504,
+                    "run_attempt": 1,
+                    "lemma_id": "L-goldbach-deleted-inflight",
+                    "verdict": "ACCEPTED",
+                    "kind": "cut",
+                    "head_sha": "a" * 40,
+                    "manifest": {"children": ["∀ x : ℕ, x = x", "∀ x y : ℕ, x + y = y + x"]},
+                },
+                conn,
+            )
+            row = conn.execute("SELECT state, reason FROM reductions WHERE run=504").fetchone()
+            self.assertEqual((row["state"], row["reason"]), ("surplus", "parent_removed"))
+
+    def test_static_reduction_unlocks_when_all_premises_proved_including_multi_path(self):
+        gaps = [
+            {"id": "L-goldbach-i1", "statement": "True 1", "role": "lemma"},
+            {"id": "L-goldbach-b1", "statement": "True 2", "role": "conditional"},
+            {"id": "L-goldbach-i2", "statement": "True 3", "role": "lemma"},
+            {"id": "L-goldbach-b2", "statement": "True 4", "role": "conditional"},
+            {
+                "id": "L-goldbach-single-sr",
+                "statement": "True 5",
+                "role": "target",
+                "depends_on": ["L-goldbach-i1", "L-goldbach-b1"],
+                "static_reductions": [{"inputs": ["L-goldbach-i1"], "bridge": "L-goldbach-b1"}],
+            },
+            {
+                "id": "L-goldbach-multi-sr",
+                "statement": "True 6",
+                "role": "target",
+                "depends_on": ["L-goldbach-i1", "L-goldbach-b1", "L-goldbach-i2", "L-goldbach-b2"],
+                "static_reductions": [
+                    {"inputs": ["L-goldbach-i1"], "bridge": "L-goldbach-b1"},
+                    {"inputs": ["L-goldbach-i2"], "bridge": "L-goldbach-b2"},
+                ],
+            },
+            {"id": "L-goldbach-dead-cut-parent", "statement": "True 7", "role": "target"},
+        ]
+        self.desk = Desk(self.db, gaps, SECRET)
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS verdicts (run_id INTEGER, attempt INTEGER, body BLOB)")
+            # Attach a live cut whose premise was later deleted from the catalogue.
+            conn.execute(
+                "INSERT INTO reductions VALUES (601, 'L-goldbach-dead-cut-parent', 'Conjectures.Cuts.Cut601', 'live', NULL)"
+            )
+            conn.execute("INSERT INTO cut_premises VALUES (601, 0, 'L-goldbach-deleted-premise')")
+            before = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        # Before premises are proved, both static-reduction targets await premises; deleted cut premise does NOT pin parent.
+        self.assertEqual(before["L-goldbach-single-sr"]["readiness"], "awaiting_premises")
+        self.assertEqual(before["L-goldbach-multi-sr"]["readiness"], "awaiting_premises")
+        self.assertEqual(before["L-goldbach-dead-cut-parent"]["readiness"], "ready")
+
+        # Once SR1 (i1 + b1) is completely proved, BOTH single-SR and multi-SR targets immediately unlock to ready!
+        with self.desk.transaction(write=True) as conn:
+            for rid, gid in ((610, "L-goldbach-i1"), (611, "L-goldbach-b1")):
+                conn.execute(
+                    "INSERT INTO verdicts VALUES (?, 1, ?)",
+                    (rid, json.dumps({"lemma_id": gid, "verdict": "ACCEPTED", "kind": "prove"}).encode()),
+                )
+            after = {g["id"]: g for g in self.desk.research_gaps(conn)}
+
+        self.assertEqual(after["L-goldbach-single-sr"]["readiness"], "ready")
+        self.assertEqual(after["L-goldbach-single-sr"]["reduction_progress"], "2/2")
+        self.assertEqual(after["L-goldbach-single-sr"]["near_assembly_score"], 1200)
+        self.assertNotIn("unproved_deps", after["L-goldbach-single-sr"])
+        self.assertEqual(after["L-goldbach-multi-sr"]["readiness"], "ready")
+        self.assertEqual(after["L-goldbach-multi-sr"]["reduction_progress"], "2/2")
+        self.assertNotIn("unproved_deps", after["L-goldbach-multi-sr"])
+        # Unused alternative SR2 premises stop getting near_assembly_score or blocking_count once SR1 is satisfied.
+        self.assertEqual(after["L-goldbach-i2"]["near_assembly_score"], 0)
+        self.assertEqual(after["L-goldbach-b2"]["near_assembly_score"], 0)
+        self.assertEqual(after["L-goldbach-b2"]["blocking_count"], 0)
+
+        # Auto-claim prioritizes the 100%-ready static-reduction target ahead of unused alternative premises!
+        code, rec = self.request("claim", {"handle": "alice"})
+        self.assertEqual(code, 201)
+        self.assertIn(rec["gap"]["id"], {"L-goldbach-single-sr", "L-goldbach-multi-sr"})
+
+    def test_superseded_static_determinism_multihop_and_resume_rejection(self):
+        # Diamond H -> B (conditional/bridge) -> P and H -> P, plus 2-hop chain L1 -> L2 -> P.
+        gaps = [
+            {"id": "L-goldbach-h", "statement": "True 1", "role": "lemma"},
+            {"id": "L-goldbach-b", "statement": "True 2", "role": "conditional", "depends_on": ["L-goldbach-h"]},
+            {"id": "L-goldbach-l1", "statement": "True 3", "role": "lemma"},
+            {"id": "L-goldbach-l2", "statement": "True 4", "role": "lemma", "depends_on": ["L-goldbach-l1"]},
+            {
+                "id": "L-goldbach-p",
+                "statement": "True 5",
+                "role": "target",
+                "depends_on": ["L-goldbach-h", "L-goldbach-b", "L-goldbach-l2"],
+                "static_reductions": [{"inputs": ["L-goldbach-h"], "bridge": "L-goldbach-b"}],
+            },
+            # Cross-desk consumer whose settlement happens on another desk (so local leases stay unreleased).
+            {"id": "L-goldbach-xaux", "statement": "True 6", "role": "lemma"},
+            {"id": "L-goldbach-xaux-pool", "statement": "True 7", "role": "lemma"},
+        ]
+        # Deterministic regardless of node ordering (verify both dict insertion orders).
+        gmap_fwd = {g["id"]: g for g in gaps}
+        gmap_rev = {g["id"]: g for g in reversed(gaps)}
+        self.assertEqual(
+            reductions.superseded_static_tasks(gmap_fwd, {"L-goldbach-p"}),
+            {"L-goldbach-h", "L-goldbach-l1", "L-goldbach-l2"},
+        )
+        self.assertEqual(
+            reductions.superseded_static_tasks(gmap_rev, {"L-goldbach-p"}),
+            {"L-goldbach-h", "L-goldbach-l1", "L-goldbach-l2"},
+        )
+
+        # Resume rejection when a cross-desk parent settles (without releasing local lease),
+        # while protecting active reward-pool leases.
+        self.desk = Desk(self.db, gaps, SECRET)
+        ext_resolved = set()
+        ext_target = {
+            "id": "L-twin-primes-parent",
+            "role": "target",
+            "depends_on": ["L-goldbach-xaux", "L-goldbach-xaux-pool"],
+        }
+        full_graph = {**self.desk.gaps, "L-twin-primes-parent": ext_target}
+        self.desk.external_resolved_fn = lambda: set(ext_resolved)
+        self.desk.global_graph_fn = lambda: (full_graph, None)
+
+        code1, rec1 = self.request("claim", {"handle": "alice", "gap": "L-goldbach-xaux"})
+        self.assertEqual(code1, 201)
+        tok1 = rec1["lease"]["token"]
+        code2, rec2 = self.request("claim", {"handle": "bob", "gap": "L-goldbach-xaux-pool"})
+        self.assertEqual(code2, 201)
+        tok2 = rec2["lease"]["token"]
+        with self.desk.transaction(write=True) as conn:
+            conn.execute(
+                """INSERT INTO reward_pools (target, version, opener, points, opened_at, closes_at)
+                   VALUES ('L-goldbach-xaux-pool', 'v1', 'r1', 10, ?, ?)""",
+                (START, START + 3600),
+            )
+            pid = conn.execute("SELECT id FROM reward_pools WHERE target='L-goldbach-xaux-pool'").fetchone()[0]
+            conn.execute(
+                "UPDATE goldbach_leases SET reward_pool_id=? WHERE token_hash=?",
+                (pid, self.desk.token_hash(tok2)),
+            )
+
+        # Now the cross-desk target is proved on twin-primes.
+        ext_resolved.add("L-twin-primes-parent")
+        # Non-pool lease resume MUST be rejected and marked superseded.
+        self.assertEqual(
+            self.request("claim", {"handle": "alice", "gap": "L-goldbach-xaux", "token": tok1}),
+            (409, {"error": "no_available_gap"}),
+        )
+        # Active reward-pool lease resume remains protected.
+        code2_res, _ = self.request("claim", {"handle": "bob", "gap": "L-goldbach-xaux-pool", "token": tok2})
+        self.assertEqual(code2_res, 201)
+
 
 if __name__ == "__main__":
     unittest.main()

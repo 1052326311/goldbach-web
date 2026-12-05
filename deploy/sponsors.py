@@ -17,6 +17,11 @@ from urllib.parse import urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
+if __package__:
+    from .web import image_cdn, logo_publication
+else:
+    from web import image_cdn, logo_publication
+
 DESK = "/auth/zhihu/sponsors"
 STYLE = "/sponsor-settings.css"
 SCRIPT = "/sponsor-upload.js"
@@ -99,6 +104,7 @@ def setup(db):
                       WHERE kind='participant' AND participant_duplicate=0""")
         # An older table only gains the column above, so the kind index waits for the migration.
         db.execute("CREATE INDEX IF NOT EXISTS sponsor_kind ON sponsor_logos(kind,state,id)")
+        logo_publication.setup(db)
 
 
 def kind_param(value):
@@ -258,13 +264,13 @@ def coinitiator_lockup(path, lang, prefix):
         try:
             with closing(sqlite3.connect(path)) as db:
                 row = db.execute(
-                    f"SELECT id, revision, website FROM sponsor_logos "
+                    f"SELECT id, revision, website, owner, {logo_publication.published_column()} FROM sponsor_logos "
                     f"WHERE state='approved' AND participant_duplicate=0 AND name='知乎科学' "
                     f"ORDER BY {DISPLAY_ORDER} LIMIT 1"
                 ).fetchone()
                 if row:
-                    ident, revision, website = row
-                    logo_path = f"{prefix}sponsors/logo/{ident}-{revision}.png"
+                    ident, revision, website, owner, published = row
+                    logo_path = logo_publication.display_url(ident, revision, prefix, published, owner)
                     if website:
                         co_url = website
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'").fetchone():
@@ -328,18 +334,19 @@ def footer_credit(path, lang, prefix):
 
 def wall(path, lang, prefix):
     with closing(sqlite3.connect(path)) as db:
-        rows = db.execute(f"SELECT id,name,website,kind,revision FROM sponsor_logos "
+        rows = db.execute(f"SELECT id,name,website,kind,revision,owner,{logo_publication.published_column()} FROM sponsor_logos "
                           f"WHERE state='approved' AND participant_duplicate=0 ORDER BY {DISPLAY_ORDER}").fetchall()
     zh = lang == "zh"
     sections = []
     for kind, meta in KINDS.items():
         cards = []
-        for ident, name, website, row_kind, revision in rows:
+        for ident, name, website, row_kind, revision, owner, published in rows:
             if (row_kind or "participant") != kind:
                 continue
             alt = escape(name) if website else ""
+            src = logo_publication.display_url(ident, revision, prefix, published, owner)
             image = (f'<img loading="lazy" decoding="async" '
-                     f'src="{prefix}sponsors/logo/{ident}-{revision}.png" alt="{alt}">')
+                     f'src="{src}" alt="{alt}">')
             if website:
                 image = website_link(website, image)
             cards.append(f'<figure>{image}<figcaption>{escape(name)}</figcaption></figure>')
@@ -378,13 +385,14 @@ def settings_page(status, lang, title, content):
         '<path d="M20.4 14.5A8.2 8.2 0 1 1 9.5 3.6a6.4 6.4 0 0 0 10.9 10.9Z"/></svg>'
         f'<span data-theme-label>{toggle_label}</span></button>'
     )
+    icon = image_cdn.asset_url("goldbach-icon.svg") or "/goldbach-icon.svg"
     html = f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f5f2e9"><script src="/theme.js"></script>
 <title>{title} · {back}</title><link rel="stylesheet" href="{STYLE}"><script src="{SCRIPT}" defer></script>
-<link rel="icon" href="/goldbach-icon.svg"></head><body>
+<link rel="icon" href="{icon}"></head><body>
 <header><div class="shell masthead"><a href="/?lang={lang}">
-<img src="/goldbach-icon.svg" width="40" height="40" alt=""><span>{back}</span></a>{toggle_btn}</div></header>
+<img src="{icon}" width="40" height="40" alt=""><span>{back}</span></a>{toggle_btn}</div></header>
 <main class="shell"><h1>{title}</h1>{content}</main></body></html>"""
     return status, {"Content-Type": "text/html; charset=utf-8"}, html.encode()
 
@@ -552,9 +560,10 @@ def handle(method, path, params, headers, db, row, lang, redirect):
                 if sponsor_count >= 3:
                     return msg(429, tr("待审或最近 24 小时提交的赞助单位申请已达三份。",
                                        "You already have three sponsoring organization applications pending or submitted in the last 24 hours."))
-            db.execute("INSERT INTO sponsor_logos(owner,name,png,submitted,website,owner_name,owner_url,owner_avatar,kind)"
-                       " VALUES(?,?,?,?,?,?,?,?,?)",
-                       (uid, name, png, now, website, profile["name"], profile["profile_url"], profile["avatar_url"], entry))
+            ident = logo_publication.next_logo_id(db)
+            db.execute("INSERT INTO sponsor_logos(id,owner,name,png,submitted,website,owner_name,owner_url,owner_avatar,kind)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       (ident, uid, name, png, now, website, profile["name"], profile["profile_url"], profile["avatar_url"], entry))
         elif path == DESK+"/review":
             if not admin:
                 return msg(403, tr("需要管理员权限。","Administrator access required."))
