@@ -63,6 +63,7 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(model_brand_icon("kimi-k3"), "kimi")
         self.assertEqual(provider_brand_icon("Moonshot AI"), "moonshot")
         self.assertEqual(harness_brand_icon("minimax-code"), "minimax")
+        self.assertEqual(harness_brand_icon("deepseek-harness"), "deepseek")
         self.assertEqual(harness_brand_icon("antigravity"), "antigravity")
         self.assertEqual(harness_brand_icon("zcode"), "zcode")
         self.assertEqual(harness_brand_icon("other"), "tool-other")
@@ -472,7 +473,7 @@ class SubmissionToolTests(unittest.TestCase):
     def test_cli_accepts_new_harnesses(self):
         lease = self.path.parent / 'goldbach-lease.json'
         lease.write_text(json.dumps(self.state))
-        for harness in ('kimi-code', 'qwen-code', 'codebuddy', 'github-copilot', 'cline', 'mistral-vibe'):
+        for harness in ('kimi-code', 'qwen-code', 'codebuddy', 'github-copilot', 'cline', 'mistral-vibe', 'deepseek-harness'):
             with self.subTest(harness=harness), \
                  patch.object(sys, 'argv', ['goldbach.py', 'submit', '8', '--model', 'new-model-v1', '--harness', harness]), \
                  patch.object(goldbach, 'command', return_value=str(self.path.parent)), \
