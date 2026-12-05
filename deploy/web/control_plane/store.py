@@ -259,9 +259,14 @@ class StoreError(Exception):
 class PlatformStore:
     """Thread-safe & multi-process-safe SQLite WAL store + immutable proof vault."""
 
-    def __init__(self, state_dir: Path | str):
+    def __init__(self, state_dir: Path | str, *, baseline_verified_imports: dict[str, str] | None = None):
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self._baseline_verified_imports: dict[str, str] = {
+            k: v.lower()
+            for k, v in (baseline_verified_imports or {}).items()
+            if isinstance(k, str) and isinstance(v, str) and len(v) == 64
+        }
         self.db_path = self.state_dir / "platform.sqlite3"
         self.submissions_dir = self.state_dir / "submissions"
         self.proofs_dir = self.state_dir / "proofs"
@@ -678,7 +683,7 @@ class PlatformStore:
             r["statement_sha256"]: r["id"]
             for r in self._conn.execute("SELECT statement_sha256, id FROM tasks").fetchall()
         }
-        verified_mods = set(self._verified_imports_map_from_db_locked().keys())
+        verified_mods = set(self._baseline_verified_imports.keys()) | set(self._verified_imports_map_from_db_locked().keys())
 
         batch_ids: set[str] = set()
         batch_mods: set[str] = set()
@@ -861,7 +866,7 @@ class PlatformStore:
             if "program" in patch:
                 meta["program"] = str(patch["program"]).strip()
             if "imports" in patch:
-                verified = set(self._verified_imports_map_from_db_locked().keys())
+                verified = set(self._baseline_verified_imports.keys()) | set(self._verified_imports_map_from_db_locked().keys())
                 new_imports = [str(m).strip() for m in patch["imports"] if str(m).strip()]
                 for m in new_imports:
                     if m not in verified and not m.startswith("ResearchSupport.") and not m.startswith("Lib."):
@@ -1003,7 +1008,7 @@ class PlatformStore:
                 else:
                     norm_files = dict(files)
 
-                verified_mods = set(self._verified_imports_map_from_db_locked().keys())
+                verified_mods = set(self._baseline_verified_imports.keys()) | set(self._verified_imports_map_from_db_locked().keys())
                 guard = policy.static_guard_files(
                     norm_files,
                     entry_file=entry_file,

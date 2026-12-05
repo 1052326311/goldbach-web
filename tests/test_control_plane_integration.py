@@ -296,6 +296,55 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 400, raw.decode("utf-8", "replace"))
         self.assertIn(b"invalid_path", raw)
 
+    def test_05_dynamic_task_with_snapshot_import_and_modulo_appears_on_original_frontend(self) -> None:
+        from web.control_plane import policy
+
+        cp = self.rt.current_app.CONTROL_PLANE
+        admin = cp.store.issue_token("publisher-admin", ["admin", "publish", "submit"], label="test-pub")
+
+        tid = "L-goldbach-modulo-snapshot-demo"
+        stmt = "∀ d : Nat, (2*3)%d = 6%d"
+        body = json.dumps({
+            "desk": "goldbach",
+            "skip_lean_check": True,
+            "tasks": [{
+                "id": tid,
+                "route_id": "correlation",
+                "statement": stmt,
+                "plain_statement": {"zh": "模运算基线测试", "en": "Modulo baseline test"},
+                "brief": {"zh": "验证快照 imports 与无空格取模", "en": "Verify snapshot imports and compact modulo"},
+                "imports": [self.seed_mod],
+            }],
+        }).encode("utf-8")
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/tasks",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {admin['token']}"},
+            body=body,
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+        res = json.loads(raw)
+        self.assertEqual(res["status"], "published")
+
+        # Must immediately appear on the UNTOUCHED ORIGINAL frontend API (/api/task?lemma=...)
+        st_orig, _, raw_orig = self._req("GET", f"/api/task?lemma={tid}")
+        self.assertEqual(st_orig, 200, raw_orig.decode("utf-8", "replace"))
+        orig_detail = json.loads(raw_orig)
+        self.assertEqual(orig_detail["id"], tid)
+        self.assertEqual(orig_detail["plain_statement"]["zh"], "模运算基线测试")
+
+        # Compact modulo in Lean proof source must not trigger false-positive forbidden token
+        entry_file = orig_detail["file"]
+        lean_src = f"import {self.seed_mod}\ntheorem modulo_ok (d : Nat) : (2*3)%d = 6%d := rfl\n".encode("utf-8")
+        guard = policy.static_guard_files(
+            {entry_file: lean_src},
+            entry_file=entry_file,
+            kind="prove",
+            task_imports=[self.seed_mod],
+            verified_modules={self.seed_mod},
+        )
+        self.assertTrue(guard["ok"], guard["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -206,6 +206,104 @@ def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_resul
         return False
 
 
+def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[str] | None = None) -> int:
+    """Project dynamic tasks from PlatformStore into live original DESKS + BOARD_CACHE so the untouched frontend displays them."""
+    if app is None:
+        return 0
+    desks = getattr(app, "DESKS", None) or {}
+    if not desks:
+        return 0
+
+    with store._lock:
+        if task_ids is not None:
+            if not task_ids:
+                return 0
+            placeholders = ",".join("?" for _ in task_ids)
+            rows = store._conn.execute(
+                f"SELECT * FROM tasks WHERE origin != 'seed' AND id IN ({placeholders}) ORDER BY created_at ASC",
+                tuple(task_ids),
+            ).fetchall()
+        else:
+            rows = store._conn.execute(
+                "SELECT * FROM tasks WHERE origin != 'seed' ORDER BY created_at ASC"
+            ).fetchall()
+
+    touched_desks: set[str] = set()
+    synced = 0
+    gap_desks = getattr(app, "GAP_DESKS", None)
+    task_route = getattr(app, "TASK_ROUTE", None)
+    goldbach_gaps = getattr(app, "GAPS", None)
+    problems = getattr(app, "PROBLEMS", None)
+
+    for row in rows:
+        slug = row["desk"]
+        desk_obj = desks.get(slug)
+        if desk_obj is None:
+            continue
+        tid = row["id"]
+        meta = json.loads(row["metadata_json"] or "{}")
+        plain = meta.get("plain_statement")
+        if not isinstance(plain, dict) or not (plain.get("zh") or plain.get("en")):
+            plain = {"zh": tid, "en": tid}
+        brief = meta.get("brief")
+        if not isinstance(brief, dict):
+            brief = {"zh": "", "en": ""}
+        stmt = row["statement"]
+        route_id = row["route_id"] or "default"
+        gap = {
+            "id": tid,
+            "module": row["module"],
+            "file": row["file"],
+            "statement": stmt,
+            "plain_statement": plain,
+            "brief": brief,
+            "source": meta.get("source") or "",
+            "program": meta.get("program") or "",
+            "track": route_id,
+            "parallel": True,
+            "assumptions": [],
+            "depends_on": json.loads(row["depends_on_json"] or "[]"),
+            "imports": json.loads(row["imports_json"] or "[]"),
+            "role": "lemma",
+        }
+        already = tid in desk_obj.gaps
+        desk_obj.gaps[tid] = gap
+        desk_obj.statement_hashes[tid] = hashlib.sha256(stmt.encode("utf-8")).hexdigest()
+        if isinstance(gap_desks, dict):
+            gap_desks[tid] = slug
+        if isinstance(task_route, dict):
+            task_route[tid] = route_id
+        if not already:
+            if slug == "goldbach" and isinstance(goldbach_gaps, list):
+                if not any(g.get("id") == tid for g in goldbach_gaps):
+                    goldbach_gaps.append(gap)
+            elif isinstance(problems, dict) and slug in problems:
+                pgaps = problems[slug].get("gaps")
+                if isinstance(pgaps, list) and not any(g.get("id") == tid for g in pgaps):
+                    pgaps.append(gap)
+        try:
+            with desk_obj.transaction(write=True) as dconn:
+                if dconn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='goldbach_task_openings'"
+                ).fetchone():
+                    dconn.execute(
+                        "INSERT OR IGNORE INTO goldbach_task_openings(gap, opened_at) VALUES (?, ?)",
+                        (tid, int(row["opened_at"] or row["created_at"] or time.time())),
+                    )
+        except sqlite3.Error:
+            pass
+        touched_desks.add(slug)
+        synced += 1
+
+    if touched_desks and hasattr(app, "invalidate_desk_cache"):
+        for slug in touched_desks:
+            try:
+                app.invalidate_desk_cache(desks[slug], verdicts=True)
+            except Exception:
+                pass
+    return synced
+
+
 def merge_verified_imports_bytes(snapshot_map: dict[str, str] | None, store: PlatformStore | None) -> bytes:
     """Merge snapshot verified-imports.json with newly verified control-plane proofs (never losing snapshot entries)."""
     merged: dict[str, str] = dict(snapshot_map or {})

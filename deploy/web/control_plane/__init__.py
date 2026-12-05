@@ -20,7 +20,7 @@ def init_control_plane(
     app_view: Any = None,
 ) -> ControlPlane:
     cp_dir = Path(state_dir) / "control-plane"
-    store = PlatformStore(cp_dir)
+    store = PlatformStore(cp_dir, baseline_verified_imports=verified_imports_map)
     bridge.seed_tasks_from_desks(
         store,
         desks,

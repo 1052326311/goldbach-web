@@ -87,7 +87,6 @@ FORBIDDEN_PATTERNS = [
     r"\b(?:elab|macro|syntax|attribute|notation|infix|infixl|infixr|prefix|postfix)\b",
     r"@\[",
     r"\bset_option\b",
-    r"[A-Za-z0-9_]%",
     r"#[a-z_]{3,}",
 ]
 FORBIDDEN_RE = re.compile("|".join(FORBIDDEN_PATTERNS))

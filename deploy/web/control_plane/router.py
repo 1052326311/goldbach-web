@@ -246,6 +246,11 @@ class ControlPlane:
             "submissions": ov.get("submissions", {}),
         }
 
+    def hydrate_dynamic_tasks(self) -> int:
+        if self.app_view is None:
+            return 0
+        return bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store)
+
     def close(self) -> None:
         self.store.close()
 
@@ -439,6 +444,9 @@ class ControlPlane:
                         skip_lean_check=skip,
                         dry_run=dry_run,
                     )
+                    if res.get("status") == "published" and self.app_view is not None:
+                        pub_ids = [t["id"] for t in (res.get("tasks") or []) if isinstance(t, dict) and "id" in t]
+                        bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=pub_ids)
                     self._send_json(handler, 201 if res.get("status") == "published" else 202, res)
                     return
 
@@ -540,7 +548,11 @@ class ControlPlane:
                         body=body,
                     )
                     if res.get("verdict") == "accepted" and self.app_view is not None:
-                        bridge.sync_verified_to_desk(self.app_view, self.store, m.group(1), res)
+                        if res.get("kind") == "check_statement":
+                            pub_ids = [t["id"] for t in (res.get("tasks") or []) if isinstance(t, dict) and "id" in t]
+                            bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=pub_ids or None)
+                        else:
+                            bridge.sync_verified_to_desk(self.app_view, self.store, m.group(1), res)
                     self._send_json(handler, 200, res)
                     return
 

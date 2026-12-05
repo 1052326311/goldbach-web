@@ -252,6 +252,7 @@ WEB_SNAPSHOTS = BOARD_CACHE.snapshots
 CLAIM_COUNTS_CACHE = BOARD_CACHE.claim_counts
 RANKINGS_SNAPSHOTS = BOARD_CACHE.rankings_snapshots
 TASK_ROUTE = _board.build_task_routes(DESKS, GAPS, PROBLEMS, GOLDBACH_CATALOGUE)
+CONTROL_PLANE.hydrate_dynamic_tasks()
 
 attach_zhihu_profiles = lambda rows: _share.attach_zhihu_profiles(ZHIHU, rows)
 rankings_snapshot = lambda desk: _share.rankings_snapshot(BOARD_CACHE, desk)
