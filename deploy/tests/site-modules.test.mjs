@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { lang, strings } from '../src/js/config.mjs';
 import { agentName, closedClaimLabel, rankingTimeText, reportLabel, zhihuUrl } from '../src/js/dom.mjs';
-import { seedRankingFeeds } from '../src/js/rankings.mjs';
+import { isProofMeshContributor, seedRankingFeeds } from '../src/js/rankings.mjs';
 import { activityTotalPages } from '../src/js/records.mjs';
 import { createResearchMap } from '../src/js/research-map.mjs';
 import { appState, dom } from '../src/js/state.mjs';
@@ -59,6 +59,20 @@ test('tasks state transitions and eligibility rules operate cleanly on appState'
   const futureCutoff = Math.floor(Date.now() / 1000) + 3600;
   assert.equal(canClaim({ id: 'L-goldbach-pool', proved: true, reward_pool: { closes_at: futureCutoff } }), true);
   assert.equal(canClaim({ id: 'L-goldbach-pool-ended', proved: true, reward_pool: { closes_at: 100 } }), false);
+});
+
+test('ProofMesh attribution matches the account or bound profile, not display names', () => {
+  assert.equal(isProofMeshContributor({ handle: 'Zhu-Chen' }), true);
+  assert.equal(isProofMeshContributor({ handle: 'other', zhihu: {
+    profile_url: 'https://www.zhihu.com/people/littlejuruo/?utm_source=goldbach',
+  } }), true);
+  assert.equal(isProofMeshContributor({ handle: 'littlejuruo', zhihu: { name: 'littlejuruo' } }), false);
+  assert.equal(isProofMeshContributor({ handle: 'zhu-chen2', zhihu: {
+    profile_url: 'https://example.org/people/littlejuruo',
+  } }), false);
+  assert.equal(isProofMeshContributor({ handle: 'other', zhihu: {
+    profile_url: 'https://www.zhihu.com/people/littlejuruo2',
+  } }), false);
 });
 
 test('rankings feed seeding and records pagination operate on centralized appState', () => {

@@ -1258,6 +1258,12 @@ function renderRankingResult(entry, period) {
   return result;
 }
 
+function isProofMeshContributor(contributor) {
+  if (contributor.handle.toLowerCase() === 'zhu-chen') return true;
+  const profile = zhihuUrl(contributor.zhihu?.profile_url, 'profile');
+  return profile !== null && /^\/people\/littlejuruo\/?$/.test(new URL(profile).pathname);
+}
+
 function renderRankingRow(contributor, index, mode) {
   const item = element('li', undefined, 'ranking-row');
   if (index < 3) item.dataset.rank = String(index + 1);
@@ -1268,23 +1274,28 @@ function renderRankingRow(contributor, index, mode) {
   const profileUrl = name && zhihuUrl(zhihu.profile_url, 'profile');
   const github = 'https://github.com/' + encodeURIComponent(contributor.handle);
   const githubAvatar = github + '.png?size=64';
-  const avatar = element('span', contributor.handle[0].toUpperCase(), 'ranking-avatar');
+  const proofMesh = isProofMeshContributor(contributor);
+  const avatar = element('span', proofMesh ? 'PM' : contributor.handle[0].toUpperCase(), 'ranking-avatar');
   avatar.setAttribute('aria-hidden', 'true');
-  const photograph = document.createElement('img');
-  photograph.alt = '';
-  photograph.width = 38;
-  photograph.height = 38;
-  photograph.loading = 'lazy';
-  photograph.referrerPolicy = 'no-referrer';
-  photograph.addEventListener('error', () => {
-    if (photograph.src === githubAvatar) photograph.remove();
-    else photograph.src = githubAvatar;
-  });
-  photograph.src = avatarUrl || githubAvatar;
-  avatar.append(photograph);
+  if (!proofMesh) {
+    const photograph = document.createElement('img');
+    photograph.alt = '';
+    photograph.width = 38;
+    photograph.height = 38;
+    photograph.loading = 'lazy';
+    photograph.referrerPolicy = 'no-referrer';
+    photograph.addEventListener('error', () => {
+      if (photograph.src === githubAvatar) photograph.remove();
+      else photograph.src = githubAvatar;
+    });
+    photograph.src = avatarUrl || githubAvatar;
+    avatar.append(photograph);
+  }
 
   const identity = element('div', undefined, 'ranking-identity');
-  if (name) {
+  if (proofMesh) {
+    identity.append(element('span', lang === 'zh' ? 'ProofMesh集群' : 'ProofMesh Cluster', 'ranking-name'));
+  } else if (name) {
     const label = (lang === 'zh' ? '知乎 · ' : 'Zhihu · ') + name;
     identity.append(profileUrl ? anchor(label, profileUrl, 'ranking-name') : element('span', label, 'ranking-name'));
     identity.append(anchor('GitHub · @' + contributor.handle, github, 'ranking-github'));
@@ -2451,6 +2462,12 @@ function initPromptControls() {
     document.getElementById('copy-announcement'),
     undefined,
     'copy-home-prompt'
+  );
+
+  bindPromptCopy(
+    document.getElementById('copy-proofmesh-prompt'),
+    document.getElementById('proofmesh-prompt'),
+    document.getElementById('proofmesh-copy-announcement')
   );
 
   const rankingsPrompt = document.getElementById('rankings-prompt');
