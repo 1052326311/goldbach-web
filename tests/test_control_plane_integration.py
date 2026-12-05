@@ -33,9 +33,6 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "deploy") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "deploy"))
 
-from worker.engines import MockEngine
-from worker.runner import WorkerDaemon, WorkerHttpClient
-
 
 def _load_runtime_module():
     ops_dir = str(REPO_ROOT / "ops")
@@ -218,40 +215,101 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
         sub = json.loads(raw)
 
-        # Pull-mode worker verifies using MockEngine (with staging auth header via subclassed client)
-        class StagingWorkerClient(WorkerHttpClient):
-            def __init__(self, url: str, token: str, staging_auth: str):
-                super().__init__(url, token)
-                self._staging_auth = staging_auth
-
-            def call(self, method: str, path: str, *args, extra_headers=None, **kwargs):
-                eh = dict(extra_headers or {})
-                eh["X-Goldbach-Staging-Auth"] = self._staging_auth
-                return super().call(method, path, *args, extra_headers=eh, **kwargs)
-
-            def download_bytes(self, path: str):
-                req_url = self.base_url + path
-                import urllib.request
-                req = urllib.request.Request(
-                    req_url,
-                    headers={
-                        "Authorization": f"Bearer {self.token}",
-                        "X-Goldbach-Staging-Auth": self._staging_auth,
-                        "User-Agent": "gb-worker/3.0",
-                    },
-                )
-                with self._opener.open(req, timeout=self.timeout) as resp:
-                    return resp.read()
-
-        daemon = WorkerDaemon(
-            client=StagingWorkerClient(self.base_url, worker_tok["token"], self.basic_header),
-            engine=MockEngine(),
-            worker_id="test-worker-1",
-            capabilities=["standard", "statement"],
-            slots=1,
-            overlay_dir=self.root / "worker-overlay",
+        # Exercise the /api/v1/worker/* HTTP protocol directly (worker lives in elastic-ci)
+        worker_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {worker_tok['token']}",
+        }
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            headers=worker_headers,
+            body=json.dumps({
+                "worker_id": "test-worker-1",
+                "capabilities": ["standard", "statement"],
+                "slots_total": 1,
+                "slots_busy": 0,
+                "cpu_count": 2,
+                "mem_free_mb": 4096,
+                "base_revision": "test-base",
+            }).encode("utf-8"),
         )
-        self.assertTrue(daemon.run_once())
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/worker/lease",
+            headers=worker_headers,
+            body=json.dumps({
+                "worker_id": "test-worker-1",
+                "capabilities": ["standard", "statement"],
+                "lease_seconds": 180,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        job = json.loads(raw)["job"]
+        self.assertIsNotNone(job)
+        job_id = job["job_id"]
+        lease_token = job["lease_token"]
+        self.assertEqual(job["kind"], "verify")
+
+        st, _, raw = self._req(
+            "GET",
+            f"/api/v1/worker/jobs/{job_id}/payload",
+            headers={
+                "Authorization": f"Bearer {worker_tok['token']}",
+                "X-Goldbach-Lease": lease_token,
+            },
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        bundle_files = json.loads(raw)["files"]
+        self.assertEqual(bundle_files.get(task["file"]), proof_src)
+
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/worker/jobs/{job_id}/renew",
+            headers=worker_headers,
+            body=json.dumps({"lease_token": lease_token, "stage": "verify", "lease_seconds": 180}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/worker/jobs/{job_id}/result",
+            headers=worker_headers,
+            body=json.dumps({
+                "lease_token": lease_token,
+                "verdict": "accepted",
+                "manifest": {
+                    "engine": "elastic-ci-test",
+                    "module": task["module"],
+                    "kind": "prove",
+                },
+                "diagnostic": "",
+                "elapsed_ms": 15,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        # Verify worker proof sync endpoints expose the newly accepted proof
+        st, _, raw = self._req(
+            "GET",
+            "/api/v1/worker/proofs/sync",
+            headers={"Authorization": f"Bearer {worker_tok['token']}"},
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        sync_data = json.loads(raw)
+        self.assertEqual(
+            sync_data["modules"].get(task["module"]),
+            hashlib.sha256(proof_src.encode("utf-8")).hexdigest(),
+        )
+        st, _, raw = self._req(
+            "GET",
+            f"/api/v1/worker/proofs/file?module={task['module']}",
+            headers={"Authorization": f"Bearer {worker_tok['token']}"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(raw.decode("utf-8"), proof_src)
 
         # 1) v3 task status is proved
         st, _, raw = self._req("GET", f"/api/v1/tasks/{task_id}")
