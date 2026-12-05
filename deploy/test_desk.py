@@ -965,6 +965,124 @@ class DeskTests(unittest.TestCase):
             "interrupted": 0,
         })
 
+    def test_supersede_endpoint_scopes_target_identity_and_protects_started_or_shared_leases(self):
+        gap = GAPS[0]["id"]
+        stmt_hash = reductions.digest(GAPS[0]["statement"])
+        cut_id = "L-goldbach-cut-a1b2c3d4e5f60718293a4b5c"
+        cut_stmt = "∀ n : ℕ, n = n"
+        cut_hash = reductions.digest(cut_stmt)
+        cut_mod = "Conjectures.Cuts.Taska1b2c3d4e5f60718293a4b5c"
+        head_old = "a" * 40
+        head_new = "b" * 40
+        head_started = "c" * 40
+        head_shared = "d" * 40
+        tok_prove = "p" * 43
+        tok_refute = "r" * 43
+        tok_started = "s" * 43
+        tok_shared = "w" * 43
+        tok_cut = "k" * 43
+
+        with self.desk.transaction(write=True) as conn:
+            conn.execute(
+                "INSERT INTO cut_tasks VALUES (?, ?)",
+                (cut_id, json.dumps({"id": cut_id, "statement": cut_stmt, "module": cut_mod})),
+            )
+            for tok, g_id, s_hash, kind, mod, head, run_id, pool_id in (
+                (tok_prove, gap, stmt_hash, "prove", "Conjectures.Goldbach.Demo", head_old, None, None),
+                (tok_refute, gap, stmt_hash, "refute", "Conjectures.Goldbach.RefuteDemo", head_old, None, None),
+                (tok_started, gap, stmt_hash, "prove", None, head_started, 901, None),
+                (tok_shared, gap, stmt_hash, "prove", "Conjectures.Goldbach.Demo", head_shared, None, 1),
+                (tok_cut, cut_id, cut_hash, "prove", None, "e" * 40, None, None),
+            ):
+                conn.execute(
+                    """INSERT INTO goldbach_leases
+                       (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at,
+                        absolute_expires_at, pr, head, submitted_at, run_id, kind, target_module, reward_pool_id)
+                       VALUES (?, ?, ?, 'alice', 'ip', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        self.desk.token_hash(tok),
+                        g_id,
+                        s_hash,
+                        START,
+                        START + 3600,
+                        START + 7200,
+                        head,
+                        START + 10,
+                        run_id,
+                        kind,
+                        mod,
+                        pool_id,
+                    ),
+                )
+
+        valid_body = {
+            "pr": 0,
+            "gap": gap,
+            "head": head_old,
+            "handle": "Alice",
+            "superseded_head": head_new,
+            "kind": "prove",
+            "module": "Conjectures.Goldbach.Demo",
+            "statement_sha256": stmt_hash,
+        }
+        self.assertEqual(self.request("supersede", valid_body, sign=False), (401, {"error": "invalid_signature"}))
+
+        for bad in (
+            {**valid_body, "pr": 12},
+            {**valid_body, "pr": -1},
+            {**valid_body, "pr": False},
+            {**valid_body, "pr": 0.0},
+            {**valid_body, "superseded_head": head_old},
+            {**valid_body, "kind": "unknown"},
+            {**valid_body, "module": "   "},
+            {**valid_body, "statement_sha256": "not-a-sha"},
+        ):
+            self.assertEqual(self.request("supersede", bad, sign=True)[0], 400)
+
+        code, res = self.request("supersede", valid_body, sign=True, now=START + 50)
+        self.assertEqual((code, res), (200, {"stored": True, "released": 1, "protected": False}))
+
+        _, prove_status = self.desk.lease_status(f"Bearer {tok_prove}", START + 60)
+        self.assertEqual(prove_status["state"], "released")
+        self.assertEqual(prove_status["release_reason"], "superseded")
+        self.assertEqual(prove_status["superseded_by"], "alice")
+        self.assertEqual(prove_status["superseded_head"], head_new)
+        self.assertIn(head_new[:12], prove_status["diagnostic"])
+
+        # Sibling refute lease on the same gap/head is untouched.
+        self.assertEqual(self.desk.lease_status(f"Bearer {tok_refute}", START + 60)[1]["state"], "submitted")
+
+        # Started (run_id set) and shared-reward (reward_pool_id set) leases report protected=True and released=0.
+        self.desk.gaps[gap]["module"] = "Conjectures.Goldbach.Demo"
+        self.assertEqual(
+            self.request("supersede", {**valid_body, "head": head_started}, sign=True, now=START + 70),
+            (200, {"stored": True, "released": 0, "protected": True}),
+        )
+        self.assertEqual(
+            self.request("supersede", {**valid_body, "head": head_shared}, sign=True, now=START + 70),
+            (200, {"stored": True, "released": 0, "protected": True}),
+        )
+
+        # Dynamic cut task resolves its default module via reductions.catalogue when target_module is NULL.
+        self.assertEqual(
+            self.request(
+                "supersede",
+                {
+                    "pr": 0,
+                    "gap": cut_id,
+                    "head": "e" * 40,
+                    "handle": "alice",
+                    "superseded_head": head_new,
+                    "kind": "prove",
+                    "module": cut_mod,
+                    "statement_sha256": cut_hash,
+                },
+                sign=True,
+                now=START + 80,
+            ),
+            (200, {"stored": True, "released": 1, "protected": False}),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

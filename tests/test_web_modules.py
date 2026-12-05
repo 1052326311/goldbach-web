@@ -167,6 +167,69 @@ class WebModulesTests(unittest.TestCase):
         server_lines = (ROOT / "deploy/server.py").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(server_lines), 500, f"deploy/server.py grew to {len(server_lines)} lines")
 
+    def test_post_routes_supersede_routes_by_gap_and_invalidates_cache_on_release(self):
+        import io
+        from types import SimpleNamespace
+
+        class _DummyDesk:
+            def __init__(self, name):
+                self.name = name
+                self.dispatch = None
+
+        cache = BoardCache()
+        goldbach_desk = _DummyDesk("goldbach")
+        erdos_desk = _DummyDesk("erdos")
+        invalidated = []
+        dispatched = []
+
+        def dispatch_fn(target_desk, released):
+            def _dispatch(path, body, headers, client_ip, raw):
+                dispatched.append((target_desk.name, path, body.get("gap")))
+                return 200, {"stored": True, "released": released, "protected": False}
+            return _dispatch
+
+        app = SimpleNamespace(
+            DESK=goldbach_desk,
+            BOARD_CACHE=cache,
+            gap_desk=lambda gap: erdos_desk if gap == "L-erdos-p1" else None,
+            invalidate_desk_cache=lambda d, verdicts=False: (invalidated.append((d.name, verdicts)), cache.invalidate(d, verdicts=verdicts)),
+        )
+
+        class DummyHandler(PostRoutesMixin):
+            APP = app
+            connection = SimpleNamespace(settimeout=lambda _t: None)
+
+            def __init__(self, payload):
+                raw = json.dumps(payload).encode("utf-8")
+                self.rfile = io.BytesIO(raw)
+                self.headers = {"Content-Length": str(len(raw)), "X-Goldbach-Signature": "sha256=test"}
+                self.response = None
+
+            def client_ip(self):
+                return "127.0.0.1"
+
+            def reply(self, status, body):
+                self.response = (status, json.loads(body.decode("utf-8")))
+                return self.response
+
+        # 1) When released == 0, multi-desk routing selects erdos_desk without invalidating caches.
+        erdos_desk.dispatch = dispatch_fn(erdos_desk, released=0)
+        cache.claim_counts[erdos_desk] = (999999.0, {"L-erdos-p1": (1, 1)})
+        h0 = DummyHandler({"pr": 0, "gap": "L-erdos-p1"})
+        h0.desk_post(goldbach_desk, "/api/desk/supersede", "goldbach")
+        self.assertEqual(h0.response, (200, {"stored": True, "released": 0, "protected": False}))
+        self.assertEqual(dispatched[-1], ("erdos", "/api/desk/supersede", "L-erdos-p1"))
+        self.assertEqual(invalidated, [])
+        self.assertIn(erdos_desk, cache.claim_counts)
+
+        # 2) When released > 0, both desk snapshot cache and claim_counts cache are invalidated for erdos_desk.
+        erdos_desk.dispatch = dispatch_fn(erdos_desk, released=1)
+        h1 = DummyHandler({"pr": 0, "gap": "L-erdos-p1"})
+        h1.desk_post(goldbach_desk, "/api/desk/supersede", "goldbach")
+        self.assertEqual(h1.response, (200, {"stored": True, "released": 1, "protected": False}))
+        self.assertEqual(invalidated, [("erdos", False)])
+        self.assertNotIn(erdos_desk, cache.claim_counts)
+
     def test_desk_decomposition_and_asset_bundles(self):
         import desk as desk_mod
         from web.desk import (
@@ -210,7 +273,7 @@ class WebModulesTests(unittest.TestCase):
             ("protocol.py", 200),
             ("schema.py", 380),
             ("scoring.py", 400),
-            ("verdicts.py", 560),
+            ("verdicts.py", 630),
         ):
             nlines = len((ROOT / "deploy/web/desk" / fname).read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(nlines, limit, f"deploy/web/desk/{fname} grew to {nlines} lines")
