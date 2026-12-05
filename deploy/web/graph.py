@@ -60,6 +60,7 @@ def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=
                     if isinstance(bridge, str) and bridge.strip() and bridge != gid:
                         edges.add((bridge, gid, "static_reduction"))
 
+    edges = {(src, dst, kind) for src, dst, kind in edges if src in nodes and dst in nodes}
     in_deg = Counter()
     out_deg = Counter()
     for src, dst, _ in edges:

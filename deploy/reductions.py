@@ -1259,19 +1259,39 @@ def live_depths(conn):
     return incoming, outgoing
 
 
-def inactive_tasks(conn):
-    """Dynamic tasks stay active while reachable through any live cut."""
-    return {key for key, in conn.execute("""
-        WITH RECURSIVE reachable(gap) AS (
-            SELECT DISTINCT parent FROM reductions
-            WHERE state='live' AND parent NOT IN (SELECT id FROM cut_tasks)
-            UNION
-            SELECT p.child FROM reachable a
-            JOIN reductions r ON r.parent=a.gap AND r.state='live'
-            JOIN cut_premises p ON p.run=r.run
-        )
-        SELECT id FROM cut_tasks WHERE id NOT IN (SELECT gap FROM reachable)
-    """)}
+def inactive_tasks(conn, static_ids=None):
+    """Dynamic tasks stay active while reachable through any live cut from a live static root."""
+    if static_ids is None:
+        return {key for key, in conn.execute("""
+            WITH RECURSIVE reachable(gap) AS (
+                SELECT DISTINCT parent FROM reductions
+                WHERE state='live' AND parent NOT IN (SELECT id FROM cut_tasks)
+                UNION
+                SELECT p.child FROM reachable a
+                JOIN reductions r ON r.parent=a.gap AND r.state='live'
+                JOIN cut_premises p ON p.run=r.run
+            )
+            SELECT id FROM cut_tasks WHERE id NOT IN (SELECT gap FROM reachable)
+        """)}
+    cut_ids = {key for key, in conn.execute("SELECT id FROM cut_tasks")}
+    if not cut_ids:
+        return set()
+    live_edges = {}
+    for parent, child in conn.execute("""
+        SELECT r.parent, p.child
+        FROM reductions r JOIN cut_premises p ON p.run = r.run
+        WHERE r.state = 'live'
+    """):
+        live_edges.setdefault(parent, []).append(child)
+    reachable = set()
+    stack = [p for p in live_edges if p not in cut_ids and p in static_ids]
+    while stack:
+        node = stack.pop()
+        if node in reachable:
+            continue
+        reachable.add(node)
+        stack.extend(live_edges.get(node, ()))
+    return cut_ids - reachable
 
 
 def live_cut_children(conn):
@@ -1408,7 +1428,7 @@ def task_dispatch_metrics(
 
     for pid, cut_lists in (live_cuts or {}).items():
         pgap = _lookup_gap(pid)
-        if pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
+        if not pgap or pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
             continue
         valid = [
             c_list for c_list in cut_lists
@@ -1435,7 +1455,10 @@ def task_dispatch_metrics(
 
     metrics = {}
     for gid, gap in gaps_by_id.items():
-        unproved_deps = [d for d in gap.get("depends_on", ()) if d not in resolved_ids]
+        unproved_deps = [
+            d for d in gap.get("depends_on", ())
+            if (d in gaps_by_id or d in all_gaps) and d not in resolved_ids
+        ]
         awaiting = gid in parents_awaiting
         if awaiting:
             readiness, tier = "awaiting_premises", 2
@@ -1447,7 +1470,8 @@ def task_dispatch_metrics(
         raw_deps = set(dependents.get(gid, ())) | extra_dependents.get(gid, set())
         blocking_count = sum(
             1 for v in raw_deps
-            if v not in resolved_ids and v not in refuted_ids and v not in superseded_ids
+            if (v in gaps_by_id or v in all_gaps)
+            and v not in resolved_ids and v not in refuted_ids and v not in superseded_ids
             and not _lookup_gap(v).get("refutation")
         )
         metrics[gid] = {
@@ -1493,13 +1517,19 @@ def register(conn, parent, lease, children, gaps, slug, refuted, proved, descrip
     run = lease["run_id"]
     if conn.execute("SELECT 1 FROM reductions WHERE run=?", (run,)).fetchone():
         return
+    if parent is None:
+        conn.execute(
+            "INSERT INTO reductions VALUES (?,?,?,?,?)",
+            (run, lease["gap"], lease["target_module"], "surplus", "parent_removed"),
+        )
+        return
     live = conn.execute("SELECT count(*) FROM reductions WHERE parent=? AND state='live'",
                         (parent["id"],)).fetchone()[0]
     incoming, outgoing = live_depths(conn)
     parent_depth = max(parent.get("depth", 0), incoming.get(parent["id"], 0))
     reason = ("settled" if parent["id"] in proved or parent["id"] in refuted or parent.get("refutation")
               else cut_reason(parent, live, parent_depth))
-    if parent["id"] in inactive_tasks(conn):
+    if parent["id"] in inactive_tasks(conn, gaps):
         reason = "cut_inactive"
     by_statement = {g["statement"]: g for g in gaps.values()}
     # Keep the checked implication, but do not issue another numerical instance.
@@ -1644,7 +1674,7 @@ def assembly_plans(conn, gaps, after=0):
                              evidence(conn.execute(ordinary, (gap,)).fetchone(), gap))
         return resolved[gap]
 
-    inactive = inactive_tasks(conn)
+    inactive = inactive_tasks(conn, gaps)
     for run, parent in live:
         if parent in inactive or parent not in gaps or gaps[parent].get("refutation") or child_proof(parent):
             continue

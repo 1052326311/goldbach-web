@@ -115,7 +115,7 @@ class VerdictsMixin:
             "UPDATE reductions SET state='refuted' WHERE state='live' AND run IN (SELECT run FROM cut_premises WHERE child=?)",
             [(key,) for key in disproved],
         )
-        settled.extend((key,) for key in reductions.inactive_tasks(conn))
+        settled.extend((key,) for key in reductions.inactive_tasks(conn, self.gaps))
         settled.extend((key,) for key in self.superseded_static_gaps(self.all_resolved_gaps(conn) | settled_ids))
         conn.executemany(
             """UPDATE goldbach_leases SET released_at = ?, release_reason = 'superseded'
@@ -479,7 +479,7 @@ class VerdictsMixin:
         refs = reductions.refutations(conn)
         cuts = reductions.public_records(conn, gap_id)
         assemblies = dict(conn.execute(query, params))
-        inactive = reductions.inactive_tasks(conn)
+        inactive = reductions.inactive_tasks(conn, self.gaps)
         _, superseded, dmetrics = self.dispatch_context(
             conn, reductions.catalogue(conn, self.gaps) if gap_id is not None else gaps, refs
         )
@@ -545,7 +545,7 @@ class VerdictsMixin:
                 refuted = reductions.refutations(conn).keys()
                 reductions.register(
                     conn,
-                    gaps[lease["gap"]],
+                    gaps.get(lease["gap"]),
                     lease,
                     record["manifest"]["children"],
                     gaps,

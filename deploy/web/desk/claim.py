@@ -303,7 +303,7 @@ class ClaimMixin:
             refuted = reductions.refutations(conn)
             live = dict(conn.execute("SELECT parent,count(*) FROM reductions WHERE state='live' GROUP BY parent"))
             proved, superseded, metrics = self.dispatch_context(conn, gaps, refuted)
-            inactive = reductions.inactive_tasks(conn)
+            inactive = reductions.inactive_tasks(conn, self.gaps)
             cut_depths = reductions.live_depths(conn)[0] if kind == "cut" else {}
 
             def unavailable(gap_id):

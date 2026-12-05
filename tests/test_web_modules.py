@@ -95,6 +95,35 @@ class WebModulesTests(unittest.TestCase):
             self.assertIn(("L-goldbach-cut-1", "L-goldbach-mid", "cut"), kinds)
             self.assertIsNone(query_subgraph(db, "L-nonexistent"))
 
+    def test_fact_graph_drops_dangling_edges_after_task_deletion(self):
+        gaps_doc = {
+            "gaps": [
+                {
+                    "id": "L-goldbach-consumer",
+                    "role": "lemma",
+                    "depends_on": ["L-goldbach-deleted", "L-goldbach-present"],
+                    "static_reductions": [{"inputs": ["L-goldbach-deleted"], "bridge": "L-goldbach-present"}],
+                    "plain_statement": {"zh": "消费者", "en": "Consumer"},
+                },
+                {
+                    "id": "L-goldbach-present",
+                    "role": "lemma",
+                    "depends_on": [],
+                    "plain_statement": {"zh": "存在前置", "en": "Present prereq"},
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "fact-graph.sqlite"
+            meta = build_fact_graph_db(db, gaps_doc, {})
+            self.assertEqual(meta["node_count"], "2")
+            self.assertEqual(meta["edge_count"], "2")
+            sub = query_subgraph(db, "L-goldbach-consumer", depth=1, limit=50)
+            node_ids = {n["id"] for n in sub["nodes"]}
+            self.assertEqual(node_ids, {"L-goldbach-consumer", "L-goldbach-present"})
+            self.assertTrue(all(e["src"] in node_ids and e["dst"] in node_ids for e in sub["edges"]))
+            self.assertNotIn("L-goldbach-deleted", {e["src"] for e in sub["edges"]})
+
     def test_toolkit_and_skill_registry_with_manifest_override(self):
         verified = {
             "Conjectures.Goldbach.A": "0" * 64,
