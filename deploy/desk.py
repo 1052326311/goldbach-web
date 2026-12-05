@@ -236,6 +236,8 @@ class Desk(
             return self.kernel_verified(body, headers.get("X-Goldbach-Signature", ""), raw_body, now)
         if path == "/api/desk/diagnostic":
             return self.record_diagnostic(body, headers.get("X-Goldbach-Signature", ""), raw_body, now)
+        if path == "/api/desk/supersede":
+            return self.record_superseded(body, headers.get("X-Goldbach-Signature", ""), raw_body, now)
         if path == "/api/desk/moderation-event":
             return self.record_moderation_event(body, headers.get("X-Goldbach-Signature", ""), raw_body, now)
         if path == "/api/desk/published":

@@ -91,6 +91,10 @@ class SubmissionsMixin:
             "kernel_verified_at": lease["kernel_verified_at"],
             "finished_at": lease["finished_at"],
             "expires_at": lease["expires_at"],
+            "release_reason": lease["release_reason"],
+            "superseded_by": lease["superseded_by"],
+            "superseded_run_id": lease["superseded_run_id"],
+            "superseded_head": lease["superseded_head"],
             "diagnostic": lease["private_diagnostic"],
             "moderation": {
                 "strikes": sinfo["strikes"],

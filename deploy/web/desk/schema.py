@@ -256,6 +256,12 @@ def init_desk_db(desk, openings):
             conn.execute("ALTER TABLE goldbach_leases ADD COLUMN private_diagnostic TEXT")
         if "published_sha" not in columns:
             conn.execute("ALTER TABLE goldbach_leases ADD COLUMN published_sha TEXT")
+        if "superseded_by" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN superseded_by TEXT")
+        if "superseded_run_id" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN superseded_run_id INTEGER")
+        if "superseded_head" not in columns:
+            conn.execute("ALTER TABLE goldbach_leases ADD COLUMN superseded_head TEXT")
         conn.execute("""CREATE INDEX IF NOT EXISTS goldbach_leases_active
             ON goldbach_leases(expires_at, gap, submitted_at, run_id)
             WHERE released_at IS NULL AND finished_at IS NULL""")

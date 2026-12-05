@@ -24,6 +24,7 @@ from .protocol import (
     HEAD,
     QUEUE_BATCH,
     QUEUE_RETRY_SECONDS,
+    SHA256_HEX,
     canonical_handle,
     error,
     nonneg_id,
@@ -290,6 +291,80 @@ class VerdictsMixin:
                 (text, gap, head, run_id, run_id),
             )
         return 200, {"stored": True}
+
+    def record_superseded(self, body, supplied, raw_body, now):
+        if not self.signed(supplied, raw_body):
+            return error(401, "invalid_signature")
+        pr = body.get("pr")
+        gap = body.get("gap")
+        head = body.get("head")
+        superseded_head = body.get("superseded_head")
+        handle = canonical_handle(body.get("handle"))
+        diagnostic = body.get("diagnostic")
+        task_kind = body.get("kind")
+        module = body.get("module")
+        statement_sha256 = body.get("statement_sha256")
+        if (
+            type(pr) is not int
+            or pr != 0
+            or not isinstance(gap, str)
+            or not gap
+            or not isinstance(head, str)
+            or not HEAD.fullmatch(head)
+            or not isinstance(superseded_head, str)
+            or not HEAD.fullmatch(superseded_head)
+            or head == superseded_head
+            or not handle
+            or (diagnostic is not None and not isinstance(diagnostic, str))
+            or task_kind not in ("prove", "refute", "cut")
+            or not isinstance(module, str)
+            or not module.strip()
+            or not isinstance(statement_sha256, str)
+            or not SHA256_HEX.fullmatch(statement_sha256)
+        ):
+            return error(400, "invalid_supersede")
+        kind_filter = task_kind
+        module_filter = module.strip()
+        stmt_filter = statement_sha256
+        text = (diagnostic or f"Superseded in CI queue by newer submission {superseded_head[:12]}.").strip()[:8000]
+        target_clause = """
+            pr = ? AND head = ? AND handle = ? AND gap = ?
+            AND kind = ?
+            AND COALESCE(target_module, ?) = ?
+            AND statement_sha256 = ?
+        """
+        with self.transaction(write=True) as conn:
+            default_module = (reductions.catalogue(conn, self.gaps).get(gap) or {}).get("module") or ""
+            target_params = (
+                pr,
+                head,
+                handle,
+                gap,
+                kind_filter,
+                default_module,
+                module_filter,
+                stmt_filter,
+            )
+            # Protect any started, shared-reward, or verdicted lease matching this submission head
+            # regardless of whether target_module was NULL on a legacy row.
+            protected = conn.execute(
+                """SELECT 1 FROM goldbach_leases
+                   WHERE pr = ? AND head = ?
+                     AND (reward_pool_id IS NOT NULL OR run_id IS NOT NULL OR verdict IS NOT NULL)
+                   LIMIT 1""",
+                (pr, head),
+            ).fetchone() is not None
+            released = conn.execute(
+                f"""UPDATE goldbach_leases
+                    SET released_at = ?, release_reason = 'superseded',
+                        superseded_by = ?, superseded_head = ?,
+                        private_diagnostic = COALESCE(private_diagnostic, ?)
+                    WHERE {target_clause}
+                      AND verdict IS NULL AND released_at IS NULL AND finished_at IS NULL
+                      AND run_id IS NULL AND reward_pool_id IS NULL""",
+                (now, handle, superseded_head, text, *target_params),
+            ).rowcount
+        return 200, {"stored": True, "released": released, "protected": protected}
 
     def record_published(self, body, supplied, raw_body, now):
         if not self.signed(supplied, raw_body):

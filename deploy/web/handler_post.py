@@ -129,6 +129,7 @@ class PostRoutesMixin:
                         "/api/desk/publication-window",
                         "/api/desk/kernel-verified",
                         "/api/desk/diagnostic",
+                        "/api/desk/supersede",
                         "/api/desk/moderation-event",
                         "/api/desk/published",
                     }
@@ -140,6 +141,9 @@ class PostRoutesMixin:
                 status, result = desk.dispatch(path, body, self.headers, str(self.client_ip()), raw)
                 if path == "/api/desk/published" and status == 200:
                     app.invalidate_desk_cache(desk, verdicts=True)
+                elif status == 200 and path == "/api/desk/supersede" and result.get("released"):
+                    app.invalidate_desk_cache(desk)
+                    app.BOARD_CACHE.invalidate_claim_counts(desk)
                 elif (
                     status == 200
                     and path in {"/api/desk/display-register", "/api/desk/display-renew"}
