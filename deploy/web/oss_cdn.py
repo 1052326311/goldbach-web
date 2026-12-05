@@ -58,6 +58,7 @@ def _oss_client(endpoint, identity):
 
     cfg = oss.config.load_default()
     cfg.endpoint, cfg.region = endpoint, REGION
+    cfg.enabled_redirect = False
     cfg.credentials_provider = oss.credentials.CredentialsProviderFunc(get)
     cfg.connect_timeout, cfg.readwrite_timeout = 5, 15
     return oss.Client(cfg)

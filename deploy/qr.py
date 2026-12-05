@@ -2,7 +2,7 @@
 
 Pure-Python encoder (byte mode, error correction level H) plus an SVG renderer that
 keeps a brand badge in the centre. The site renders the tiles from the invite URLs in
-`server.py`, so rotating a group code only needs a new URL, never a new image.
+`web/qr-invites.json`, which also supplies the frontend release publisher.
 
 `matrix_payload` packs the same matrix for the browser, which draws the tile itself
 (`deploy/discussion.js`), so a page view ships a few hundred bytes of data instead of

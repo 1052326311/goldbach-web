@@ -5,7 +5,8 @@ __pycache__/
 *.pem
 .local/
 
-.env.publisher
-.env.media
+.env.*
+!.env.example
+.static-cdn/
 oss-publisher.json
 oss-media.json

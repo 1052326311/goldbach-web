@@ -1,6 +1,8 @@
 """Community widgets, QR invite tiles, presence bar, and theme toggle HTML builders."""
 from datetime import datetime
 from functools import lru_cache
+import json
+from pathlib import Path
 import time
 
 from . import image_cdn
@@ -11,16 +13,21 @@ except ImportError:
     import qr
 
 
-# Community invites are rendered from their URLs, so rotating a group code only needs a new URL.
-WECHAT_GROUP_URL = "https://c.weixin.com/g/v88SZjDnSRSmGzZp"
-QQ_GROUP_URL = "https://qm.qq.com/q/eAQDwyyGmQ"
-CORE_TEAM_FORM_URL = ("https://www.feishu.cn/share/base/form/shrcnkmRyY5uniJ1D4VF3YU5wmc"
-                      "?share_link_type=qrcode&ccm_open_type=form_qrcode")
-QR_CODES = {
-    "/discussion-wechat-qr.svg": (WECHAT_GROUP_URL, "wechat"),
-    "/discussion-qr.svg": (QQ_GROUP_URL, "qq"),
-    "/core-team-signup.svg": (CORE_TEAM_FORM_URL, "plain"),
-}
+def load_qr_codes(path):
+    styles = {"/discussion-wechat-qr.svg": "wechat", "/discussion-qr.svg": "qq", "/core-team-signup.svg": "plain"}
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular community invite file")
+    urls = json.loads(path.read_bytes())
+    if (not isinstance(urls, dict) or urls.keys() != styles.keys()
+            or any(not isinstance(url, str) or not url.startswith("https://") for url in urls.values())):
+        raise ValueError("Expected one HTTPS invite URL for each community QR code")
+    return {route: (urls[route], style) for route, style in styles.items()}
+
+
+QR_CODES = load_qr_codes(Path(__file__).with_name("qr-invites.json"))
+WECHAT_GROUP_URL = QR_CODES["/discussion-wechat-qr.svg"][0]
+QQ_GROUP_URL = QR_CODES["/discussion-qr.svg"][0]
+CORE_TEAM_FORM_URL = QR_CODES["/core-team-signup.svg"][0]
 
 DISCUSSION_EXPIRES = datetime.fromisoformat("2026-12-11T00:00:00+08:00")
 

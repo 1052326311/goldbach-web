@@ -560,9 +560,10 @@ def handle(method, path, params, headers, db, row, lang, redirect):
                 if sponsor_count >= 3:
                     return msg(429, tr("待审或最近 24 小时提交的赞助单位申请已达三份。",
                                        "You already have three sponsoring organization applications pending or submitted in the last 24 hours."))
-            db.execute("INSERT INTO sponsor_logos(owner,name,png,submitted,website,owner_name,owner_url,owner_avatar,kind)"
-                       " VALUES(?,?,?,?,?,?,?,?,?)",
-                       (uid, name, png, now, website, profile["name"], profile["profile_url"], profile["avatar_url"], entry))
+            ident = logo_publication.next_logo_id(db)
+            db.execute("INSERT INTO sponsor_logos(id,owner,name,png,submitted,website,owner_name,owner_url,owner_avatar,kind)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       (ident, uid, name, png, now, website, profile["name"], profile["profile_url"], profile["avatar_url"], entry))
         elif path == DESK+"/review":
             if not admin:
                 return msg(403, tr("需要管理员权限。","Administrator access required."))

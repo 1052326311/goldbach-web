@@ -25,6 +25,7 @@ import re
 
 WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
+from web import static_release
 from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
 from web.logging_util import classify_client, get_jsonl_logger, hash_client_ip
 from web.registry import build_registry_payload, render_cli_bytes
@@ -200,8 +201,9 @@ def request_handler():
             def do_GET(self):
                 url=urlsplit(self.path)
                 if url.path=="/health":
+                    status,frontend=static_release.health(os.environ["SITE_SHA"])
                     payload={
-                        "status":"ok",
+                        **frontend,
                         "environment":os.environ["WEB_ENV"],
                         "site_revision":os.environ["SITE_SHA"],
                         "catalogue_revision":catalogue_rev,
@@ -210,7 +212,7 @@ def request_handler():
                     slot=_active_slot()
                     if slot:
                         payload["active_slot"]=slot
-                    return self.reply(200,json.dumps(payload).encode())
+                    return self.reply(status,json.dumps(payload).encode())
                 if url.path in ("/api/tools","/api/skills"):
                     return self.reply(200,registry_bytes)
                 if url.path=="/api/graph/summary":

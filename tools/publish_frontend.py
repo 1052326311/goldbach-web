@@ -33,5 +33,11 @@ def publish_local(directory):
 
 if __name__ == "__main__":
     # Release archives already contain the CI-checked build. Their filesystem can be read-only.
-    release = static_release.publish()
-    print(f"Frontend release ready: {release['bundle']}")
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--deployment", action="store_true", help="Verify and record the frontend for SITE_SHA")
+    if parser.parse_args().deployment:
+        print(static_release.prepare_deployment(os.environ["SITE_SHA"], upload=os.getenv("GOLDBACH_PUBLISH_ASSETS") == "1"))
+    else:
+        release = static_release.publish()
+        print(f"Frontend release ready: {release['bundle']}")

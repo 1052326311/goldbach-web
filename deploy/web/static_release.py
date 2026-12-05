@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from urllib.error import HTTPError
 
@@ -36,10 +37,14 @@ def manifest(contents):
     return {"bundle": bundle, "files": hashes, "origin": image_cdn.ORIGIN}
 
 
-def marker(record):
+def manifest_directory():
     state = os.environ.get("STATE_DIRECTORY")
     default = Path(state) / "asset-publications" if state else image_cdn.ROOT.parent / ".local" / "asset-publications"
-    return Path(os.environ.get("GOLDBACH_STATIC_MANIFEST_DIR", default)) / (record["bundle"] + ".json")
+    return Path(os.environ.get("GOLDBACH_STATIC_MANIFEST_DIR", default))
+
+
+def marker(record):
+    return manifest_directory() / (record["bundle"] + ".json")
 
 
 def recorded(record):
@@ -64,22 +69,24 @@ def atomic(path, data):
         temp.unlink(missing_ok=True)
 
 
-def publish():
+def publish(*, upload=True):
     oss_cdn.check_target()
     contents = files()
     record = manifest(contents)
     previous = recorded(record)
+    prefix = f"assets/site/{record['bundle']}/"
+    if upload and not previous:
+        for name, (mime, data) in contents.items():
+            oss_cdn.put(prefix + name, data, mime, immutable=True)
     for name, (mime, data) in contents.items():
-        key = f"assets/site/{record['bundle']}/{name}"
-        if previous:
-            try:
-                oss_cdn.verify(key, data, mime)
-                continue
-            except HTTPError as exc:
-                if exc.code not in (403, 404, 410):
-                    raise
-        oss_cdn.put(key, data, mime, immutable=True)
-        oss_cdn.verify(key, data, mime)
+        key = prefix + name
+        try:
+            oss_cdn.verify(key, data, mime)
+        except HTTPError as exc:
+            if not (upload and previous and exc.code in (403, 404, 410)):
+                raise
+            oss_cdn.put(key, data, mime, immutable=True)
+            oss_cdn.verify(key, data, mime)
     if not previous:
         atomic(marker(record), json.dumps(record, sort_keys=True).encode())
     published_urls.cache_clear()
@@ -97,7 +104,48 @@ def published_urls():
     return {}
 
 
+def serving_enabled():
+    return os.getenv("GOLDBACH_STATIC_CDN", os.getenv("GOLDBACH_PUBLISH_ASSETS", "0")) == "1"
+
+
 def url(name):
-    if os.getenv("GOLDBACH_STATIC_CDN", os.getenv("GOLDBACH_PUBLISH_ASSETS", "0")) == "1":
+    if serving_enabled():
         return published_urls().get(name)
     return None
+
+
+def deployment_marker(sha):
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Expected the candidate Git commit SHA")
+    return manifest_directory() / "releases" / (sha + ".json")
+
+
+def prepare_deployment(sha, *, upload):
+    path = deployment_marker(sha)
+    record = publish(upload=upload)
+    stylesheet = f"{record['origin']}/assets/site/{record['bundle']}/site.css"
+    atomic(path, json.dumps({"site_revision": sha, "static_stylesheet_url": stylesheet}).encode())
+    return stylesheet
+
+
+def expected_stylesheet(sha):
+    receipt = json.loads(deployment_marker(sha).read_bytes())
+    css = receipt["static_stylesheet_url"]
+    if receipt["site_revision"] != sha or not isinstance(css, str) or not re.fullmatch(
+            re.escape(image_cdn.ORIGIN) + r"/assets/site/[0-9a-f]{64}/site\.css", css):
+        raise ValueError("Invalid frontend deployment receipt")
+    return css
+
+
+def health(sha):
+    stylesheet = url("site.css")
+    ready = True
+    if serving_enabled():
+        ready = bool(stylesheet)
+        if os.getenv("WEB_ENV") == "production" and ready:
+            try:
+                ready = stylesheet == expected_stylesheet(sha)
+            except (OSError, ValueError, KeyError, TypeError):
+                ready = False
+    return (200 if ready else 503), {"status": "ok" if ready else "cdn_unavailable",
+                                     "static_stylesheet_url": stylesheet}

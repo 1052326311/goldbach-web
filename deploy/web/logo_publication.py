@@ -1,5 +1,6 @@
 """Reconcile moderated SQLite logo revisions with their project-owned public objects."""
 from contextlib import closing
+import json
 import logging
 import os
 import sqlite3
@@ -14,11 +15,25 @@ BATCH = 12
 ACTIVE = """s.id=p.logo_id AND s.revision=p.revision AND s.state='approved'
             AND s.participant_duplicate=0 AND s.png IS NOT NULL"""
 PUBLISHED = """EXISTS (SELECT 1 FROM logo_publications p WHERE p.logo_id=sponsor_logos.id
-                       AND p.revision=sponsor_logos.revision AND p.phase IN ('published','adopted'))"""
+                       AND p.revision=sponsor_logos.revision AND p.phase='published')"""
 
 
 def enabled():
     return os.getenv("WEB_ENV") == "production" and os.getenv("GOLDBACH_UPLOADS_CDN") == "1"
+
+
+def draining():
+    return (os.getenv("WEB_ENV") == "production" and os.getenv("GOLDBACH_UPLOADS_CDN") == "0"
+            and os.getenv("GOLDBACH_DRAIN_UPLOADS") == "1")
+
+
+def next_logo_id(db):
+    if os.getenv("WEB_ENV") != "production":
+        return None  # Let SQLite allocate IDs for independent local and staging databases.
+    # A partial restore must reserve the IDs of migrated objects before accepting new uploads.
+    receipt_max = max((int(name.split("-", 1)[0]) for name in image_cdn.publication()[2]), default=0)
+    return db.execute("""SELECT 1 + max(?, coalesce((SELECT max(id) FROM sponsor_logos),0),
+                           coalesce((SELECT max(logo_id) FROM logo_publications),0))""", (receipt_max,)).fetchone()[0]
 
 
 def published_column():
@@ -26,9 +41,9 @@ def published_column():
 
 
 def display_url(ident, revision, prefix, published):
-    if not enabled():
+    if not enabled() and not draining():
         return image_cdn.logo_url(ident, revision, prefix)
-    if published and image_cdn.enabled():
+    if published and enabled() and image_cdn.enabled():
         return f"{image_cdn.ORIGIN}/uploads/sponsors/{ident}-{revision}.png"
     return f"{prefix}sponsors/logo/{ident}-{revision}.png"
 
@@ -38,21 +53,50 @@ def setup(db):
         logo_id INTEGER NOT NULL, revision INTEGER NOT NULL, phase TEXT NOT NULL,
         retry_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (logo_id, revision))""")
     db.execute("CREATE TABLE IF NOT EXISTS logo_publication_imports (name TEXT PRIMARY KEY)")
+    import_proofs_ledger(db)
+
+
+def import_proofs_ledger(db):
+    # sponsors.setup holds BEGIN IMMEDIATE. Keep the original tables intact for rollback.
+    if db.execute("SELECT 1 FROM logo_publication_imports WHERE name='proofs-ledger'").fetchone():
+        return
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sponsor_cdn_%'")}
+    if not {"sponsor_cdn_target", "sponsor_cdn_objects"} <= tables:
+        return
+    target = db.execute("SELECT target FROM sponsor_cdn_target WHERE id=1").fetchone()
+    try:
+        destination = json.loads(target[0]) if target else None
+    except (TypeError, ValueError):
+        return
+    if destination != [oss_cdn.BUCKET, oss_cdn.REGION, image_cdn.ORIGIN]:
+        return
+    columns = {row[1] for row in db.execute("PRAGMA table_info(sponsor_cdn_objects)")}
+    uploaded = "uploaded OR url IS NOT NULL" if "uploaded" in columns else "url IS NOT NULL"
+    db.execute(f"""INSERT OR IGNORE INTO logo_publications(logo_id,revision,phase,retry_at)
+        SELECT logo_id,revision,CASE WHEN retiring=2 THEN 'purge' WHEN retiring=1 THEN 'delete'
+        WHEN {uploaded} THEN 'uploaded' ELSE 'pending' END,retry_after FROM sponsor_cdn_objects""")
+    if "sponsor_cdn_imports" in tables:
+        db.execute("""INSERT OR IGNORE INTO logo_publication_imports(name)
+                      SELECT printf('%d-%d.png',logo_id,revision) FROM sponsor_cdn_imports""")
+    db.execute("INSERT INTO logo_publication_imports VALUES ('proofs-ledger')")
 
 
 def adopt_migrated(db):
-    if db.execute("SELECT 1 FROM logo_publication_imports WHERE name='original-receipt'").fetchone():
-        return
-    # Adopt only known production records. A fresh/partial DB must never revoke an entire bucket.
-    if not db.execute("SELECT 1 FROM sponsor_logos LIMIT 1").fetchone():
-        return
-    with db:
-        for filename in image_cdn.publication()[2]:
-            ident, revision = map(int, filename.removesuffix(".png").split("-"))
-            db.execute("""INSERT OR IGNORE INTO logo_publications(logo_id, revision, phase)
-                          SELECT id, ?, 'adopted' FROM sponsor_logos WHERE id=?
-                          AND (revision>? OR (revision=? AND state='approved'))""", (revision, ident, revision, revision))
-        db.execute("INSERT INTO logo_publication_imports VALUES ('original-receipt')")
+    seen = {row[0] for row in db.execute("SELECT name FROM logo_publication_imports")}
+    remaining = sorted(image_cdn.publication()[2] - seen)
+    # Mark each known revision individually, so a later partial restore can bring in more IDs.
+    for start in range(0, len(remaining), 250):
+        rows = [(*map(int, name.removesuffix(".png").split("-")), name) for name in remaining[start:start+250]]
+        values = ",".join("(?,?,?)" for _ in rows)
+        known = db.execute(f"""WITH receipt(id,rev,name) AS (VALUES {values})
+            SELECT r.id,r.rev,r.name FROM receipt r JOIN sponsor_logos s ON s.id=r.id
+            WHERE s.revision>r.rev OR (s.revision=r.rev AND s.state IN ('approved','withdrawn','rejected'))""",
+            [value for row in rows for value in row]).fetchall()
+        if known:
+            with db:
+                db.executemany("INSERT OR IGNORE INTO logo_publications(logo_id,revision,phase) VALUES(?,?,'adopted')",
+                               [(ident, rev) for ident, rev, _ in known])
+                db.executemany("INSERT INTO logo_publication_imports(name) VALUES(?)", [(name,) for _, _, name in known])
 
 
 def retire(db, ident, revision, phase, key):
@@ -68,12 +112,14 @@ def retire(db, ident, revision, phase, key):
         db.execute("DELETE FROM logo_publications WHERE logo_id=? AND revision=?", (ident, revision))
 
 
-def sync_one(db, ident, revision, render):
+def sync_one(db, ident, revision, render, publish, drain):
     phase, png, name = db.execute(f"""SELECT p.phase, s.png, s.name FROM logo_publications p
         LEFT JOIN sponsor_logos s ON {ACTIVE} WHERE p.logo_id=? AND p.revision=?""", (ident, revision)).fetchone()
     key = f"uploads/sponsors/{ident}-{revision}.png"
-    if png is None or phase in ("delete", "purge"):
+    if png is None or phase in ("delete", "purge") or drain:
         retire(db, ident, revision, phase, key)
+        return
+    if not publish:
         return
     body, mime = render(png, hd=name == "知乎科学")
     if phase == "pending":
@@ -83,7 +129,7 @@ def sync_one(db, ident, revision, render):
     try:
         oss_cdn.verify(key, body, mime)
     except (OSError, ValueError) as exc:
-        if phase == "adopted" or isinstance(exc, HTTPError) and exc.code in (403, 404, 410):
+        if isinstance(exc, ValueError) or isinstance(exc, HTTPError) and exc.code in (403, 404, 410):
             with db:
                 db.execute("UPDATE logo_publications SET phase='pending' WHERE logo_id=? AND revision=?", (ident, revision))
         raise
@@ -96,7 +142,7 @@ def sync_one(db, ident, revision, render):
 
 
 def sync_batch(path, render):
-    if not enabled():
+    if os.getenv("WEB_ENV") != "production":
         return 0
     # Blue and green share state. Lock a separate file so uploads never block moderation writes.
     with closing(sqlite3.connect(f"{path}.logo-sync", timeout=0)) as lease:
@@ -107,22 +153,27 @@ def sync_batch(path, render):
                 return 0
             raise
         with closing(sqlite3.connect(path)) as db:
-            adopt_migrated(db)
-            new = db.execute("""SELECT s.id,s.revision FROM sponsor_logos s WHERE s.state='approved'
-                AND s.participant_duplicate=0 AND s.png IS NOT NULL AND NOT EXISTS
-                (SELECT 1 FROM logo_publications p WHERE p.logo_id=s.id AND p.revision=s.revision) LIMIT ?""",
-                             (BATCH,)).fetchall()
-            if new:
-                with db:
-                    db.executemany("INSERT OR IGNORE INTO logo_publications(logo_id,revision,phase) VALUES(?,?,'pending')",
-                                   new)
+            publish, drain = enabled(), draining()
+            if publish or drain:
+                oss_cdn.check_target()
+                adopt_migrated(db)
+            if publish:
+                new = db.execute("""SELECT s.id,s.revision FROM sponsor_logos s WHERE s.state='approved'
+                    AND s.participant_duplicate=0 AND s.png IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM logo_publications p WHERE p.logo_id=s.id AND p.revision=s.revision) LIMIT ?""",
+                                 (BATCH,)).fetchall()
+                if new:
+                    with db:
+                        db.executemany("INSERT OR IGNORE INTO logo_publications(logo_id,revision,phase) VALUES(?,?,'pending')",
+                                       new)
             due = db.execute(f"""SELECT p.logo_id,p.revision FROM logo_publications p
-                LEFT JOIN sponsor_logos s ON {ACTIVE} WHERE (s.id IS NULL OR p.phase<>'published')
+                LEFT JOIN sponsor_logos s ON {ACTIVE}
+                WHERE (s.id IS NULL OR p.phase IN ('delete','purge') OR ? OR (? AND p.phase<>'published'))
                 AND (p.retry_at<=? OR (s.id IS NULL AND p.phase NOT IN ('delete','purge')))
-                ORDER BY s.id IS NOT NULL, p.logo_id, p.revision LIMIT ?""", (int(time.time()), BATCH)).fetchall()
+                ORDER BY s.id IS NOT NULL, p.logo_id, p.revision LIMIT ?""", (drain, publish, int(time.time()), BATCH)).fetchall()
             for ident, revision in due:
                 try:
-                    sync_one(db, ident, revision, render)
+                    sync_one(db, ident, revision, render, publish, drain)
                 except Exception as exc:
                     # Signed SDK requests must not appear in logs.
                     LOG.warning("Logo %s-%s will retry (%s)", ident, revision, type(exc).__name__)
@@ -133,8 +184,12 @@ def sync_batch(path, render):
 
 
 def start(path, render, stop):
-    if not enabled():
+    if os.getenv("WEB_ENV") != "production":
         return None
+    if not (enabled() or draining()):
+        with closing(sqlite3.connect(path)) as db:
+            if not db.execute("SELECT 1 FROM logo_publications LIMIT 1").fetchone():
+                return None
 
     def run():
         while not stop.is_set():

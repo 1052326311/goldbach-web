@@ -183,27 +183,30 @@ class ZhihuLinkTests(unittest.TestCase):
         wall = lambda: sponsors.wall(self.app.db, "zh", "../")
         self.assertEqual(self.request("POST", path + "/upload", fields)[0], 403)
         self.assertEqual(self.request("POST", path + "/upload", fields, owner)[0], 303)
-        self.assertEqual(self.request("GET", path + "/preview/1", {}, owner)[0], 200)
-        self.assertEqual(self.request("GET", path + "/preview/1")[0], 403)
+        with closing(sqlite3.connect(self.app.db)) as db:
+            ident = db.execute("SELECT id FROM sponsor_logos").fetchone()[0]
+        self.assertNotIn(ident, {int(name.split("-")[0]) for name in flow.image_cdn.publication()[2]})
+        self.assertEqual(self.request("GET", f"{path}/preview/{ident}", {}, owner)[0], 200)
+        self.assertEqual(self.request("GET", f"{path}/preview/{ident}")[0], 403)
         self.assertEqual(sync(), 0)
         cloud.put.assert_not_called()
         cloud.delete_logo.assert_not_called()
-        self.assertEqual(self.request("POST", path + "/review", {"csrf": token, "id": "1", "decision": "approved"}, owner)[0], 403)
+        self.assertEqual(self.request("POST", path + "/review", {"csrf": token, "id": str(ident), "decision": "approved"}, owner)[0], 403)
         self.exchange.reset_mock()
         self.exchange.return_value.update(subject="456", profile_url="https://www.zhihu.com/people/site-admin")
         admin, _ = self.login()
         def decide(action):
-            return self.request("POST", path + "/review", {**self.review_form(admin, 1), "decision": action}, admin)[0]
+            return self.request("POST", path + "/review", {**self.review_form(admin, ident), "decision": action}, admin)[0]
         def retry():
             with sqlite3.connect(self.app.db) as db:
                 db.execute("UPDATE logo_publications SET retry_at=0")
 
         self.assertEqual(decide("approved"), 303)
-        key = "uploads/sponsors/1-1.png"
-        self.assertIn("../sponsors/logo/1-1.png", wall())
+        key = f"uploads/sponsors/{ident}-1.png"
+        self.assertIn(f"../sponsors/logo/{ident}-1.png", wall())
         cloud.verify.side_effect = OSError("not visible at edge yet")
         self.assertEqual(sync(), 1)
-        self.assertIn("../sponsors/logo/1-1.png", wall())
+        self.assertIn(f"../sponsors/logo/{ident}-1.png", wall())
         key_in_request, normalized, mime = cloud.put.call_args.args
         self.assertEqual((key_in_request, mime, normalized[:8]), (key, "image/png", b"\x89PNG\r\n\x1a\n"))
         cloud.verify.side_effect = None
@@ -213,7 +216,7 @@ class ZhihuLinkTests(unittest.TestCase):
         self.assertIn(flow.image_cdn.ORIGIN + "/" + key, wall())
         self.assertEqual(decide("withdrawn"), 303)
         self.assertNotIn(key, wall())
-        self.assertIsNone(sponsors.public_logo_record(self.app.db, 1, 1))
+        self.assertIsNone(sponsors.public_logo_record(self.app.db, ident, 1))
         cloud.refresh_logo.side_effect = OSError("retry")
         self.assertEqual(sync(), 1)
         cloud.delete_logo.assert_called_once_with(key)

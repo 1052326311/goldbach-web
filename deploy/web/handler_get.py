@@ -17,6 +17,7 @@ except ImportError:
     from .. import dynamic_tasks, sponsors
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
+from . import static_release
 from .board import accepts_gzip, verdict_summary
 from .community import QR_CODES, qr_asset
 from .logging_util import emit_event
@@ -484,10 +485,11 @@ class GetRoutesMixin:
         if path == "/api/desk/task":
             return self._get_desk_task_module(desk, slug, url)
         if path == "/health":
+            status, frontend = static_release.health(app.SITE_REVISION)
             return self.reply(
-                200,
+                status,
                 json.dumps({
-                    "status": "ok",
+                    **frontend,
                     "catalogue_revision": app.RELEASE_SHA,
                     "site_revision": app.SITE_REVISION,
                 }).encode(),

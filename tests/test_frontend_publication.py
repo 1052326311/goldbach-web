@@ -1,14 +1,19 @@
 from contextlib import redirect_stdout
 from email.message import Message
 import io
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 from deploy.web import image_cdn, oss_cdn, static_release, storage
+from ops.frontend_probe import check_candidate
 from tools import build_assets, publish_frontend
 
 
@@ -92,6 +97,74 @@ class FrontendPublicationTests(unittest.TestCase):
         for name in ("site.js", "share-card.js"):
             self.assertIn(f'src="{static_release.url(name)}" data-site-script="../../{name}"', html)
         self.assertIn('data-brand-sprite="../../agent-icons.svg?v=', html)
+
+    def test_preuploaded_release_can_be_verified_and_pinned_without_write_credentials(self):
+        sha = "a" * 40
+        with patch.dict(os.environ, WEB_ENV="production"):
+            self.assertEqual(static_release.health(sha)[0], 503)
+            css = static_release.prepare_deployment(sha, upload=False)
+            self.assertEqual(static_release.health(sha), (200, {"status": "ok", "static_stylesheet_url": css}))
+            self.assertEqual(self.verify.call_count, len(static_release.files()))
+            self.put.assert_not_called()
+            self.assertEqual(static_release.health("b" * 40)[0], 503)
+            static_release.deployment_marker(sha).write_text("corrupt")
+            self.assertEqual(static_release.health(sha)[0], 503)
+            with patch.dict(os.environ, GOLDBACH_STATIC_CDN="0"):
+                self.assertEqual(static_release.health(sha), (200, {"status": "ok", "static_stylesheet_url": None}))
+
+    def test_both_candidate_hosts_report_the_verified_stylesheet_and_serve_it_in_html(self):
+        sha = "b" * 40
+        css = static_release.prepare_deployment(sha, upload=True)
+        snapshot = self.root / "data/snapshot"
+        snapshot.mkdir(parents=True)
+        for name in ("gaps.json", "problems.json"):
+            shutil.copyfile(build_assets.ROOT / "tests/fixtures" / name, snapshot / name)
+        (snapshot / "revision").write_text("c" * 40)
+        (snapshot / "openings.json").write_text("{}")
+        (snapshot.parent / "current").symlink_to(snapshot)
+        (self.root / "webhook").write_bytes(b"fixture-webhook")
+        env = dict(os.environ, WEB_ENV="production", SITE_SHA=sha, PUBLIC_ORIGIN="https://www.goldbach.tech",
+                   GOLDBACH_UPLOADS_CDN="0", GOLDBACH_IMAGE_CDN="0", STATE_DIRECTORY=str(self.root),
+                   RELEASE_ROOT=str(self.root), DATA_ROOT=str(snapshot.parent), CREDENTIALS_DIRECTORY=str(self.root))
+        with subprocess.Popen([sys.executable, str(build_assets.ROOT / "ops/runtime.py")], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                port = proc.stdout.readline().strip()
+                self.assertTrue(port, proc.stderr.read() if not port else "")
+                def connect():
+                    return HTTPConnection("127.0.0.1", int(port), timeout=10)
+                check_candidate(connect, sha, stylesheet=css)
+                for host in ("www.goldbach.tech", "www.movan.tech"):
+                    conn = connect()
+                    try:
+                        conn.request("GET", "/?lang=zh", headers={"Host": host})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 200)
+                        page = response.read().decode()
+                        self.assertIn(f'href="{css}"', page)
+                        self.assertIn(css.removesuffix("site.css") + "discussion-qr.svg", page)
+                    finally:
+                        conn.close()
+                static_release.deployment_marker(sha).unlink()
+                with self.assertRaisesRegex(RuntimeError, "503"):
+                    check_candidate(connect, sha, stylesheet=css)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+    def test_mirror_cannot_select_a_different_release(self):
+        response = MagicMock(status=200)
+        sha = "a" * 40
+        def body(css):
+            return json.dumps({"status": "ok", "site_revision": sha, "static_stylesheet_url": css}).encode()
+        response.read.side_effect = [body("new.css"), body("old.css")]
+        connect = MagicMock()
+        conn = connect.return_value
+        conn.getresponse.return_value = response
+        with self.assertRaisesRegex(RuntimeError, "www.movan.tech"):
+            check_candidate(connect, sha, stylesheet="new.css")
+        self.assertEqual([c.kwargs["headers"]["Host"] for c in conn.request.call_args_list],
+                         ["www.goldbach.tech", "www.movan.tech"])
 
 
 class CloudRequestsTests(unittest.TestCase):

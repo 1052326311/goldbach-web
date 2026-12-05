@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 from pathlib import Path
 import os
 import sqlite3
@@ -52,6 +53,80 @@ class PublicationRecoveryTests(unittest.TestCase):
         self.assertEqual(self.sync(), 1)
         self.cloud.put.assert_called_once_with("uploads/sponsors/7-1.png", b"public", "image/png", immutable=False)
         self.assertIn("/uploads/sponsors/7-1.png", sponsors.wall(self.path, "en", "../"))
+
+    def test_partial_restore_adopts_later_records_and_withholds_unverified_links(self):
+        self.add(7, 1, "approved")
+        with self.db:
+            self.db.execute("INSERT INTO logo_publication_imports VALUES ('original-receipt')")
+        def unavailable(*args):
+            self.assertIn("../sponsors/logo/7-1.png", sponsors.wall(self.path, "en", "../"))
+            raise TimeoutError("CDN unavailable")
+        self.cloud.verify.side_effect = unavailable
+        self.assertEqual(self.sync(), 1)
+        self.cloud.put.assert_not_called()
+        self.add(8, 1, "withdrawn")
+        self.assertEqual(self.sync(), 1)
+        self.cloud.delete_logo.assert_called_once_with("uploads/sponsors/8-1.png")
+        self.cloud.refresh_logo.assert_called_once_with("uploads/sponsors/8-1.png")
+        self.assertEqual(self.sync(), 0)
+        with self.db:
+            self.db.execute("UPDATE logo_publications SET retry_at=0")
+        self.cloud.verify.side_effect = None
+        self.assertEqual(self.sync(), 1)
+        self.cloud.put.assert_not_called()
+        self.assertIn("/uploads/sponsors/7-1.png", sponsors.wall(self.path, "en", ""))
+
+    def test_proofs_ledger_migrates_only_this_target_and_resumes_at_the_saved_operation(self):
+        self.add(11, 1, "approved")
+        self.add(12, 2, "withdrawn")
+        self.cloud.BUCKET, self.cloud.REGION = "goldbach-web", "cn-beijing"
+        with self.db:
+            self.db.execute("CREATE TABLE sponsor_cdn_target(id INTEGER PRIMARY KEY, target TEXT)")
+            self.db.execute("CREATE TABLE sponsor_cdn_objects(logo_id,revision,url,retry_after,retiring,uploaded)")
+            self.db.execute("CREATE TABLE sponsor_cdn_imports(logo_id,revision)")
+            self.db.execute("INSERT INTO sponsor_cdn_target VALUES(1,?)",
+                            (json.dumps(["other-bucket","cn-beijing",flow.image_cdn.ORIGIN]),))
+            self.db.execute("INSERT INTO sponsor_cdn_objects VALUES (11,1,'old',0,0,1),(12,1,NULL,0,2,1)")
+            self.db.execute("INSERT INTO sponsor_cdn_imports VALUES (8,1)")
+        sponsors.setup(self.db)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM logo_publications").fetchone()[0], 0)
+        with self.db:
+            self.db.execute("UPDATE sponsor_cdn_target SET target=?",
+                            (json.dumps(["goldbach-web","cn-beijing",flow.image_cdn.ORIGIN]),))
+        sponsors.setup(self.db)
+        self.assertIn("sponsors/logo/11-1.png", sponsors.wall(self.path, "en", ""))
+        self.assertEqual(self.sync(), 2)
+        self.cloud.put.assert_not_called()
+        self.cloud.verify.assert_called_once_with("uploads/sponsors/11-1.png", b"public", "image/png")
+        self.cloud.delete_logo.assert_not_called()
+        self.cloud.refresh_logo.assert_called_once_with("uploads/sponsors/12-1.png")
+        self.add(8, 2, "withdrawn")
+        sponsors.setup(self.db)
+        self.assertEqual(self.sync(), 0)
+
+    def test_rollback_finishes_withdrawals_without_uploading_and_explicit_drain_retires_approved(self):
+        self.add(11, 1, "approved")
+        self.add(12, 1, "approved")
+        self.assertEqual(self.sync(), 2)
+        with patch.dict(os.environ, GOLDBACH_UPLOADS_CDN="0", GOLDBACH_DRAIN_UPLOADS="0"):
+            self.add(13, 1, "approved")
+            self.assertEqual(self.sync(), 0)
+            with self.db:
+                self.db.execute("UPDATE sponsor_logos SET state='withdrawn',revision=2 WHERE id=11")
+            self.cloud.refresh_logo.side_effect = OSError("offline")
+            self.assertEqual(self.sync(), 1)
+            self.cloud.delete_logo.assert_called_once_with("uploads/sponsors/11-1.png")
+            with self.db:
+                self.db.execute("UPDATE logo_publications SET retry_at=0")
+            self.cloud.refresh_logo.side_effect = None
+            self.assertEqual(self.sync(), 1)
+            self.cloud.delete_logo.assert_called_once()
+            with patch.dict(os.environ, GOLDBACH_DRAIN_UPLOADS="1"):
+                self.assertIn("sponsors/logo/12-1.png", sponsors.wall(self.path, "en", ""))
+                self.assertEqual(self.sync(), 1)
+                self.cloud.delete_logo.assert_called_with("uploads/sponsors/12-1.png")
+                self.cloud.refresh_logo.assert_called_with("uploads/sponsors/12-1.png")
+        self.assertEqual(self.cloud.put.call_count, 2)
 
     def test_concurrent_worker_edit_and_restart(self):
         self.add(10, 1, "approved")

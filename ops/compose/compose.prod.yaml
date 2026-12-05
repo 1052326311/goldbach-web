@@ -9,13 +9,15 @@ services:
     user: "${PROD_UID:?}:${PROD_GID:?}"
     environment:
       GOLDBACH_PUBLISH_ASSETS: ${GOLDBACH_PUBLISH_ASSETS:-0}
+      GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-${GOLDBACH_PUBLISH_ASSETS:-0}}
+      SITE_SHA: ${SITE_SHA:?}
       GOLDBACH_STATIC_MANIFEST_DIR: /slot/.static-cdn
       CREDENTIALS_DIRECTORY: /credentials
     volumes:
       - ${RELEASE_PATH:?}:/app:ro
       - ${ASSET_CREDENTIALS_DIRECTORY:-${CREDENTIALS_DIRECTORY:?}}:/credentials:ro
       - ${SLOT_PATH:?}:/slot:rw
-    entrypoint: ["/bin/sh", "-ec", 'if [ "$${GOLDBACH_PUBLISH_ASSETS}" = 1 ]; then exec python -B /app/tools/publish_frontend.py; fi']
+    entrypoint: ["/bin/sh", "-ec", 'if [ "$${GOLDBACH_PUBLISH_ASSETS}" = 1 ] || [ "$${GOLDBACH_STATIC_CDN}" = 1 ]; then exec python -B /app/tools/publish_frontend.py --deployment; fi']
   web:
     depends_on:
       assets:
@@ -36,6 +38,7 @@ services:
     environment:
       WEB_ENV: production
       GOLDBACH_UPLOADS_CDN: ${GOLDBACH_UPLOADS_CDN:-0}
+      GOLDBACH_DRAIN_UPLOADS: ${GOLDBACH_DRAIN_UPLOADS:-0}
       GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-${GOLDBACH_PUBLISH_ASSETS:-0}}
       GOLDBACH_STATIC_MANIFEST_DIR: /socket/.static-cdn
       GOLDBACH_IMAGE_CDN: ${GOLDBACH_IMAGE_CDN:-1}
