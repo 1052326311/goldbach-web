@@ -141,7 +141,9 @@ OPENINGS = catalogue_openings()
 GOLDBACH_CATALOGUE = json.loads((CATALOGUE_ROOT / "gaps.json").read_text(encoding="utf-8"))
 PROBLEM_FILE = CATALOGUE_ROOT / "problems.json"
 PROBLEMS = json.loads(PROBLEM_FILE.read_text(encoding="utf-8")) if PROBLEM_FILE.exists() else {}
-DEPENDENCY_OVERLAY = _dep_overlay.load_dependency_overlay(CATALOGUE_ROOT)
+DEPENDENCY_OVERLAY = globals().get("DEPENDENCY_OVERLAY_OVERRIDE")
+if DEPENDENCY_OVERLAY is None:
+    DEPENDENCY_OVERLAY = _dep_overlay.load_dependency_overlay(CATALOGUE_ROOT)
 GOLDBACH_CATALOGUE, PROBLEMS = _dep_overlay.apply_dependency_overlay(
     GOLDBACH_CATALOGUE, PROBLEMS, DEPENDENCY_OVERLAY
 )
