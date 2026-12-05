@@ -220,10 +220,13 @@ def build_dependency_overlay_from_sources(
         if not path.startswith("lean/") or not path.endswith(".lean"):
             continue
         raw = lean_files[path]
-        text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
         lean_scanned += 1
         mod_name = path[5:-5].replace("/", ".")
-        imports = parse_lean_imports(text)
+        if isinstance(raw, (list, tuple)):
+            imports = list(raw)
+        else:
+            text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            imports = parse_lean_imports(text)
         if not imports:
             continue
         conjecture_imports = [imp for imp in imports if imp.startswith("Conjectures.")]
@@ -412,7 +415,7 @@ def _git_read_tree_blobs(git_dir, commit_sha):
                 if size > MAX_BLOB_BYTES:
                     continue
                 if path.endswith(".lean"):
-                    lean_files[path] = content
+                    lean_files[path] = parse_lean_imports(content.decode("utf-8", errors="replace"))
                 else:
                     change_sets[path] = content
         finally:
