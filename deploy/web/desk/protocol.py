@@ -77,6 +77,36 @@ def nonneg_id(value, maximum=(1 << 63) - 1):
     return type(value) is int and 0 <= value <= maximum
 
 
+def submission_files_digest(files):
+    canonical = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def valid_folder_submission(body, kind, entry):
+    files = body["files"]
+    if (kind != "prove" or body.get("kind", kind) != "prove" or body.get("pr") not in (None, 0)
+            or "kproof_sha256" not in body or body["kproof_sha256"] is not None
+            or not isinstance(files, list) or not 2 <= len(files) <= 64):
+        return False
+    previous = ""
+    total = 0
+    prefix = entry.removesuffix(".lean") + "/"
+    for item in files:
+        if not isinstance(item, dict) or item.keys() != {"bytes", "path", "sha256"}:
+            return False
+        path = item["path"]
+        if (not isinstance(path, str) or path <= previous
+                or not re.fullmatch(r"lean/(?:[A-Z][A-Za-z0-9]*/)*[A-Z][A-Za-z0-9]*\.lean", path)
+                or (path != entry and not path.startswith(prefix))
+                or not positive_id(item["bytes"], 2 * 1024 * 1024)
+                or not isinstance(item["sha256"], str) or not SHA256_HEX.fullmatch(item["sha256"])):
+            return False
+        previous = path
+        total += item["bytes"]
+    return (files[0]["path"] == entry and total <= 8 * 1024 * 1024
+            and submission_files_digest(files) == body.get("source_sha256"))
+
+
 def fleet_pass(secret, handle, expires):
     message = f"goldbach/fleet/v1/{handle}/{expires}".encode("ascii")
     signature = hmac.new(secret, message, hashlib.sha256).hexdigest()

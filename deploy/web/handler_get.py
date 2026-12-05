@@ -9,12 +9,11 @@ from urllib.parse import parse_qs, urlsplit
 
 try:
     from desk import WORKBENCH_WINDOW, model_catalog_payload
-    import dynamic_tasks
     import sponsors
     from zhihu_oauth import BASE as ZHIHU_PATH
 except ImportError:
     from ..desk import WORKBENCH_WINDOW, model_catalog_payload
-    from .. import dynamic_tasks, sponsors
+    from .. import sponsors
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
 from . import static_release
@@ -126,10 +125,7 @@ class GetRoutesMixin:
     def _get_desk_task_module(self, desk, slug, url):
         app = self.APP
         module = parse_qs(url.query).get("module", [""])[0]
-        if not (
-            re.fullmatch(r"Conjectures\.Cuts\.(?:Cut|Refute|Task)[0-9a-f]{24}", module)
-            or dynamic_tasks.PROOF_MODULE_RE.fullmatch(module)
-        ):
+        if not re.fullmatch(r"Conjectures\.Cuts\.(?:Cut|Refute|Task)[0-9a-f]{24}", module):
             return self.reply(400, b"{}")
         for scope in (app.DESKS.values() if slug == "goldbach" else (desk,)):
             receipt = scope.resolve_module(module)
@@ -496,14 +492,6 @@ class GetRoutesMixin:
             )
         if path == "/research-changes":
             return self._get_research_changes(url)
-        if path == "/api/tasks/manage/export":
-            problem = parse_qs(url.query).get("problem", [slug])[0]
-            try:
-                status, payload = dynamic_tasks.export_tasks(app, problem, self.headers, int(time.time()))
-            except sqlite3.Error:
-                app.METRICS.record_sqlite_error()
-                return self.reply(503, b'{"error":"task store unavailable"}')
-            return self.reply(status, json.dumps(payload, ensure_ascii=False).encode())
         if path == "/api/tasks":
             return self._get_api_tasks(desk, url)
         if path == "/api/task":

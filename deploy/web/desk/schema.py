@@ -21,9 +21,8 @@ from threading import Lock
 import time
 
 if __package__ and __package__.startswith("deploy."):
-    from ... import dynamic_tasks, reductions
+    from ... import reductions
 else:
-    import dynamic_tasks
     import reductions
 
 from .protocol import NO_RESEARCH_DEADLINE
@@ -185,7 +184,6 @@ def init_desk_db(desk, openings):
                 ON goldbach_leases(pr, head) WHERE run_id IS NOT NULL;
         """)
         conn.executescript(reductions.SCHEMA)
-        conn.executescript(dynamic_tasks.SCHEMA)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(goldbach_leases)")}
         if "kind" not in columns:
             conn.execute("ALTER TABLE goldbach_leases ADD COLUMN kind TEXT NOT NULL DEFAULT 'prove'")
@@ -331,8 +329,6 @@ def init_desk_db(desk, openings):
             SELECT p.child, MIN(l.finished_at) FROM cut_premises p
             JOIN cut_tasks t ON t.id=p.child JOIN goldbach_leases l ON l.run_id=p.run
             WHERE l.finished_at IS NOT NULL GROUP BY p.child""")
-        conn.execute("""INSERT OR IGNORE INTO goldbach_task_openings
-            SELECT id, created_at FROM dynamic_tasks""")
         conn.commit()
         desk.openings = dict(conn.execute("SELECT gap, opened_at FROM goldbach_task_openings"))
         # Submissions registered before points existed keep the value locked at registration.

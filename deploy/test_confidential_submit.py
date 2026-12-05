@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -12,7 +13,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,6 +22,7 @@ if str(ROOT / "deploy") not in sys.path:
     sys.path.insert(0, str(ROOT / "deploy"))
 
 from deploy import ban_actor, desk as desk_mod, github_identity
+from deploy.web.handler_post import PostRoutesMixin
 from tools import goldbach as cli
 
 
@@ -43,6 +45,12 @@ SAMPLE_GAPS = [
         "plain_statement": {"zh": "测试命题 2", "en": "Test lemma 2"},
     },
 ]
+
+FOLDER_FILES = [
+    {"path": SAMPLE_GAPS[0]["file"], "sha256": "1" * 64, "bytes": 42},
+    {"path": "lean/Conjectures/Goldbach/PrivOne/Helper.lean", "sha256": "2" * 64, "bytes": 7},
+]
+FOLDER_DIGEST = hashlib.sha256(json.dumps(FOLDER_FILES, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def sign_body(raw_body):
@@ -213,6 +221,55 @@ class ConfidentialDeskAndModerationTests(unittest.TestCase):
         self.assertEqual(other_rankings["all_time"], [
             {"handle": "alice", "accepted": 0, "points": 1, "latest_accepted_at": t_other, "heartbeat_points": 1},
         ])
+
+    def test_single_file_bundle_preserves_v1_frame(self):
+        bundle = self.state_dir / "submission.gz"
+        kproof = self.state_dir / "proof.kproof"
+        kproof.write_bytes(b"kp")
+        cli.write_bundle_gzip(bundle, b"lean", kproof)
+        self.assertEqual(gzip.decompress(bundle.read_bytes()), b"GBDL\x01\x04\0\0\0lean\x02\0\0\0kp")
+
+    def test_folder_registration_reuses_the_submission_id(self):
+        gap = SAMPLE_GAPS[0]
+        body = {"gap": gap["id"], "module": gap["module"], "statement_sha256": hashlib.sha256(gap["statement"].encode()).hexdigest(),
+                "files": FOLDER_FILES, "source_sha256": FOLDER_DIGEST, "kproof_sha256": None,
+                "agent": {"model": "unknown", "harness": "codex"}}
+        token = "Bearer " + secrets.token_urlsafe(32)
+        auth = desk_mod.contributor_pass(SECRET, 101, "alice", 3000)
+        status, first = self.desk.submit_direct(body, token, auth, "192.0.2.20", 2100)
+        self.assertEqual(status, 200, first)
+        status, retry = self.desk.submit_direct(body, token, auth, "192.0.2.20", 2101)
+        self.assertEqual(status, 200, retry)
+        self.assertEqual(retry["submission_id"], first["submission_id"])
+        for receipt in (first, retry):
+            ticket = desk_mod.verify_upload_ticket(SECRET, receipt["upload_ticket"], 2102)
+            self.assertEqual(ticket["v"], 2)
+            self.assertEqual(ticket["source_sha256"], FOLDER_DIGEST)
+            self.assertIsNone(ticket["kproof_sha256"])
+            self.assertNotIn("files", ticket)
+
+    def test_folder_verdict_rejects_changed_files(self):
+        gap = SAMPLE_GAPS[0]
+        head = "a" * 40
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("""
+                INSERT INTO goldbach_leases(token_hash,gap,statement_sha256,handle,ip_key,claimed_at,
+                    expires_at,absolute_expires_at,pr,head,run_id,target_module,source_sha256)
+                VALUES ('token',?,'statement','alice','net',0,3000,3000,0,?,501,?,?)
+            """, (gap["id"], head, gap["module"], FOLDER_DIGEST))
+        files = [FOLDER_FILES[0], dict(FOLDER_FILES[1], bytes=8)]
+        rests_on = [{"module": gap["module"], "sha256": "1" * 64},
+                    {"module": gap["module"] + ".Helper", "sha256": "2" * 64}]
+        manifest = {"files": files, "rests_on": rests_on, "defs": []}
+        raw = json.dumps({"lemma_id": gap["id"], "module": gap["module"], "head_sha": head, "run_id": 501,
+                          "run_attempt": 1, "verdict": "ACCEPTED", "manifest": manifest}).encode()
+        handler = Mock()
+        handler.APP.SECRET = SECRET
+        handler.APP.gap_desk.return_value = self.desk
+        handler.rfile = io.BytesIO(raw)
+        handler.headers = {"Content-Length": str(len(raw)), "X-Goldbach-Signature": sign_body(raw)}
+        PostRoutesMixin._post_verdict(handler, self.desk)
+        handler.reply.assert_called_once_with(409, b'{"error":"submission files digest mismatch"}')
 
     def test_direct_submission_and_worker_share_one_row_without_claim(self):
         gap = SAMPLE_GAPS[0]

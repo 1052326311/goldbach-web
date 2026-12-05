@@ -18,7 +18,6 @@ import time
 from urllib.parse import parse_qs
 
 from desk import Desk, QUEUE_BATCH, WORKBENCH_WINDOW, canonical_handle, model_catalog_payload
-import dynamic_tasks
 from github_identity import GithubDeviceAuth, GithubProofError
 from landau import BASELINE, exponent_record
 from presence import SitePresence
@@ -163,23 +162,10 @@ GAP_DESKS = {gap_id: slug for slug, desk in DESKS.items() for gap_id in desk.gap
 
 def gap_desk(gap):
     slug = GAP_DESKS.get(gap)
-    if slug is not None:
-        return DESKS.get(slug)
-    child = reductions.GENERATED_ID.fullmatch(gap)
-    if child:
-        return DESKS.get(child[1])
-    if isinstance(gap, str):
-        for candidate in sorted(DESKS, key=len, reverse=True):
-            if gap.startswith(f"L-{candidate}-"):
-                scope = DESKS[candidate]
-                try:
-                    with scope.transaction() as conn:
-                        if dynamic_tasks.load_dynamic_task(conn, gap) is not None:
-                            return scope
-                except sqlite3.Error:
-                    return None
-                return None
-    return None
+    if slug is None:
+        child = reductions.GENERATED_ID.fullmatch(gap)
+        slug = child[1] if child else None
+    return DESKS.get(slug)
 
 
 PRESENCE = SitePresence(DESKS.values())
