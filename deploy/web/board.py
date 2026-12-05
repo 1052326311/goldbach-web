@@ -13,10 +13,12 @@ import time
 
 try:
     from desk import QUEUE_BATCH
+    import dynamic_tasks
     from landau import exponent_record
     import reductions
 except ImportError:
     from ..desk import QUEUE_BATCH
+    from .. import dynamic_tasks
     from ..landau import exponent_record
     from .. import reductions
 
@@ -192,9 +194,11 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
     attempts = 0
     extra = {}
     gaps = []
+    dyn_routes = []
     if db.exists():
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("BEGIN")
+            dyn_routes = dynamic_tasks.load_dynamic_routes(conn)
             if desk is app.DESKS.get("quadratic-primes"):
                 extra["lpf_record"] = exponent_record(desk, conn)
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verdicts'").fetchone():
@@ -276,13 +280,16 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
                 points = None if key in resolved or gap.get("refutation") else desk.points(key, now, conn)
                 if pool and pool["closes_at"] and now < pool["closes_at"]:
                     points = pool["points"]
+                route_id = app.TASK_ROUTE.get(gap.get("route_parent", key))
+                if not route_id and gap.get("dynamic") and gap.get("track"):
+                    route_id = gap["track"]
                 gaps.append({
                     **gap,
                     "latest": result,
                     "proved": proved,
                     "points": points,
                     "resolved": key in resolved,
-                    "route_id": app.TASK_ROUTE.get(gap.get("route_parent", key), "unclassified"),
+                    "route_id": route_id or "unclassified",
                 })
     accepted = sum(gap["proved"] for gap in gaps)
     desk_status = desk.public_status()
@@ -318,11 +325,16 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
             profile = profiles.get(row["handle"].lower())
             if profile:
                 row["zhihu"] = profile
+    tracks = None
+    if desk is app.DESK:
+        static_tracks = list(app.GOLDBACH_CATALOGUE.get("tracks", []))
+        seen_tracks = {t.get("id") for t in static_tracks}
+        tracks = static_tracks + [r for r in dyn_routes if r.get("id") not in seen_tracks]
     return {
         **extra,
         "catalogue_revision": app.RELEASE_SHA,
         "gaps": gaps,
-        **({"tracks": app.GOLDBACH_CATALOGUE.get("tracks", [])} if desk is app.DESK else {}),
+        **({"tracks": tracks} if tracks is not None else {}),
         "results": results,
         "desk": desk_status,
         "counts": {
