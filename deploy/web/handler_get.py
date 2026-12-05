@@ -460,6 +460,8 @@ class GetRoutesMixin:
     def do_GET(self):
         app = self.APP
         url = urlsplit(self.path)
+        if url.path.startswith("/api/v1/") or url.path in ("/downloads/gb.py", "/downloads/goldbach-cli/gb.py"):
+            return app.CONTROL_PLANE.handle_request(self, "GET")
         if url.path == "/internal/workbench/online":
             return self._get_workbench_online()
         if url.path == "/api/metrics":

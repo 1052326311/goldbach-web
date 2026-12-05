@@ -2,7 +2,7 @@
 set -eu
 export PUBLIC_ORIGIN=https://www.goldbach.tech
 cd "$(dirname "$0")/.."
-python3 -m compileall -q deploy tools ops
+python3 -m compileall -q deploy tools ops worker
 python3 tools/build_assets.py --check
 for script in deploy/*.js deploy/src/js/*.mjs; do node --check "$script"; done
 node --test deploy/tests/theme.test.cjs deploy/tests/task-detail.test.cjs deploy/tests/site-modules.test.mjs deploy/tests/research-map.test.cjs

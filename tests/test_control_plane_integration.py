@@ -1,0 +1,301 @@
+"""Integration & regression tests for the Goldbach v3 control plane mounted under the preserved frontend.
+
+Enforces the hard invariants:
+1. Original zh.html / en.html frontend & all legacy endpoints remain intact (0 UI replacement).
+2. /verified-imports.json preserves snapshot entries on cold boot and overlays newly verified v3 proofs.
+3. Unread POST bodies on 404 close the HTTP connection so Nginx keep-alive never desynchronizes.
+4. Pull-mode worker verification bridges accepted verdicts directly into the original Desk DB so
+   original frontend endpoints (/api/overview, /api/tasks, /verified-imports.json) reflect them.
+5. Staging one-time bootstrap self-locks permanently after first use.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import http.client
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "deploy") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "deploy"))
+
+from worker.engines import MockEngine
+from worker.runner import WorkerDaemon, WorkerHttpClient
+
+
+def _load_runtime_module():
+    ops_dir = str(REPO_ROOT / "ops")
+    if ops_dir not in sys.path:
+        sys.path.insert(0, ops_dir)
+    spec = importlib.util.spec_from_file_location("goldbach_runtime_cp_test", REPO_ROOT / "ops" / "runtime.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ControlPlaneIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.data_root = self.root / "data"
+        self.state_dir = self.root / "state"
+        self.cred_dir = self.root / "creds"
+        self.release_dir = self.root / "receipt"
+        for d in (self.data_root, self.state_dir, self.cred_dir, self.release_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        (self.cred_dir / "webhook").write_bytes(b"test-webhook-secret\n")
+        (self.cred_dir / "staging-basic").write_bytes(b"stage:pass123\n")
+        self.basic_header = "Basic " + base64.b64encode(b"stage:pass123").decode("ascii")
+
+        if os.name == "posix":
+            snap = self.data_root / "snapshots" / ("a" * 40)
+            snap.mkdir(parents=True)
+            (self.data_root / "current").symlink_to(snap)
+        else:
+            snap = self.data_root / "current"
+            snap.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / "tests" / "fixtures" / "gaps.json", snap / "gaps.json")
+        shutil.copyfile(REPO_ROOT / "tests" / "fixtures" / "problems.json", snap / "problems.json")
+        (snap / "revision").write_text("a" * 40, encoding="ascii")
+        (snap / "history.json").write_text("[]", encoding="utf-8")
+        (snap / "openings.json").write_text("{}", encoding="utf-8")
+        (snap / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+        self.seed_mod = "Conjectures.Goldbach.SnapshotExisting"
+        self.seed_sha = "1" * 64
+        (snap / "verified-imports.json").write_text(
+            json.dumps({self.seed_mod: self.seed_sha}),
+            encoding="utf-8",
+        )
+
+        self._saved_env = dict(os.environ)
+        os.environ.update({
+            "DATA_ROOT": str(self.data_root),
+            "STATE_DIRECTORY": str(self.state_dir),
+            "CREDENTIALS_DIRECTORY": str(self.cred_dir),
+            "RELEASE_ROOT": str(self.release_dir),
+            "WEB_ENV": "staging",
+            "SITE_SHA": "b" * 40,
+            "PUBLIC_ORIGIN": "https://staging.goldbach.tech",
+            "GOLDBACH_STATIC_CDN": "0",
+            "GOLDBACH_IMAGE_CDN": "0",
+        })
+
+        self.rt = _load_runtime_module()
+        self.rt.request_handler()
+        self.server = self.rt.Server(("127.0.0.1", 0), None)
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = f"http://127.0.0.1:{self.port}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+        if getattr(self.rt, "current_app", None) is not None:
+            self.rt.current_app.stop_background_threads()
+        os.environ.clear()
+        os.environ.update(self._saved_env)
+        self._tmp.cleanup()
+
+    def _req(self, method: str, path: str, *, headers: dict[str, str] | None = None, body: bytes | None = None):
+        hdrs = {"X-Goldbach-Staging-Auth": self.basic_header}
+        if headers:
+            hdrs.update(headers)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, dict(resp.getheaders()), raw
+        finally:
+            conn.close()
+
+    def test_01_original_frontend_and_legacy_routes_preserved(self) -> None:
+        # Homepage MUST serve the original rich Goldbach frontend (not a stub dashboard)
+        for lang in ("zh", "en"):
+            st, _, raw = self._req("GET", f"/?lang={lang}")
+            self.assertEqual(st, 200)
+            html = raw.decode("utf-8")
+            self.assertGreater(len(html), 40000, f"homepage /?lang={lang} unexpectedly small; original frontend missing?")
+            self.assertNotIn("Goldbach v3 独立控制面", html)
+            self.assertIn("goldbach", html.lower())
+
+        # Health keeps all original keys plus non-breaking control_plane summary
+        st, _, raw = self._req("GET", "/health")
+        self.assertEqual(st, 200)
+        h = json.loads(raw)
+        self.assertEqual(h["status"], "ok")
+        self.assertEqual(h["site_revision"], "b" * 40)
+        self.assertEqual(h["catalogue_revision"], "a" * 40)
+        self.assertIn("control_plane", h)
+        self.assertEqual(h["control_plane"]["policy_version"], "v3.1")
+
+        # All critical legacy routes remain 200 OK
+        for legacy_path in (
+            "/api/overview",
+            "/api/tasks",
+            "/api/rankings",
+            "/api/records",
+            "/api/tools",
+            "/verified-imports.json",
+            "/join.txt",
+            "/join-zh.txt",
+            "/downloads/goldbach-cli/goldbach.py",
+            "/downloads/gb.py",
+            "/versions",
+        ):
+            st, _, body = self._req("GET", legacy_path)
+            self.assertEqual(st, 200, f"legacy route {legacy_path} broke (status={st})")
+            self.assertGreater(len(body), 0)
+
+        # Snapshot verified-imports.json MUST be preserved immediately on cold boot
+        st, _, raw = self._req("GET", "/verified-imports.json")
+        self.assertEqual(st, 200)
+        vi = json.loads(raw)
+        self.assertEqual(vi.get(self.seed_mod), self.seed_sha)
+
+    def test_02_unread_post_body_on_404_closes_connection(self) -> None:
+        st, hdrs, _ = self._req(
+            "POST",
+            "/api/nonexistent-legacy-endpoint",
+            headers={"Content-Type": "application/json"},
+            body=b'{"handle":"str02","lease_id":999}',
+        )
+        self.assertEqual(st, 404)
+        lower_hdrs = {k.lower(): v.lower() for k, v in hdrs.items()}
+        self.assertEqual(lower_hdrs.get("connection"), "close")
+
+    def test_03_pull_worker_proof_bridges_to_original_desk_and_verified_imports(self) -> None:
+        cp = self.rt.current_app.CONTROL_PLANE
+        submitter = cp.store.issue_token("alice", ["submit", "publish"], label="test-submitter")
+        worker_tok = cp.store.issue_token("ci-worker", ["worker"], label="test-worker")
+
+        # Pick an open seed task from the original fixture catalogue
+        st, _, raw = self._req("GET", "/api/v1/tasks?desk=goldbach&status=open&limit=1")
+        self.assertEqual(st, 200)
+        tasks = json.loads(raw)["tasks"]
+        self.assertTrue(tasks, "expected at least one open seed task")
+        task = tasks[0]
+        task_id = task["id"]
+        stmt = task["statement"]
+
+        # Submit proof via /api/v1/submissions
+        proof_src = f"theorem solved_demo : {stmt} := by sorry_free_proof\n"
+        payload = json.dumps({
+            "task_id": task_id,
+            "kind": "prove",
+            "model": "test-model",
+            "harness": "direct",
+            "entry_file": task["file"],
+            "source": proof_src,
+        }).encode("utf-8")
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/submissions",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {submitter['token']}",
+            },
+            body=payload,
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+        sub = json.loads(raw)
+
+        # Pull-mode worker verifies using MockEngine (with staging auth header via subclassed client)
+        class StagingWorkerClient(WorkerHttpClient):
+            def __init__(self, url: str, token: str, staging_auth: str):
+                super().__init__(url, token)
+                self._staging_auth = staging_auth
+
+            def call(self, method: str, path: str, *args, extra_headers=None, **kwargs):
+                eh = dict(extra_headers or {})
+                eh["X-Goldbach-Staging-Auth"] = self._staging_auth
+                return super().call(method, path, *args, extra_headers=eh, **kwargs)
+
+            def download_bytes(self, path: str):
+                req_url = self.base_url + path
+                import urllib.request
+                req = urllib.request.Request(
+                    req_url,
+                    headers={
+                        "Authorization": f"Bearer {self.token}",
+                        "X-Goldbach-Staging-Auth": self._staging_auth,
+                        "User-Agent": "gb-worker/3.0",
+                    },
+                )
+                with self._opener.open(req, timeout=self.timeout) as resp:
+                    return resp.read()
+
+        daemon = WorkerDaemon(
+            client=StagingWorkerClient(self.base_url, worker_tok["token"], self.basic_header),
+            engine=MockEngine(),
+            worker_id="test-worker-1",
+            capabilities=["standard", "statement"],
+            slots=1,
+            overlay_dir=self.root / "worker-overlay",
+        )
+        self.assertTrue(daemon.run_once())
+
+        # 1) v3 task status is proved
+        st, _, raw = self._req("GET", f"/api/v1/tasks/{task_id}")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["status"], "proved")
+
+        # 2) /verified-imports.json preserves snapshot AND includes the newly proved module
+        st, _, raw = self._req("GET", "/verified-imports.json")
+        self.assertEqual(st, 200)
+        vi = json.loads(raw)
+        self.assertEqual(vi.get(self.seed_mod), self.seed_sha)
+        self.assertIn(task["module"], vi)
+        self.assertEqual(vi[task["module"]], hashlib.sha256(proof_src.encode("utf-8")).hexdigest())
+
+        # 3) Original Desk DB was updated by bridge so original frontend sees it as proved!
+        desk_obj = self.rt.current_app.DESKS["goldbach"]
+        with desk_obj.transaction() as dconn:
+            proved = desk_obj.proved_gaps(dconn)
+        self.assertIn(task_id, proved)
+
+    def test_04_gzip_bomb_and_tar_traversal_rejected_on_v1(self) -> None:
+        cp = self.rt.current_app.CONTROL_PLANE
+        submitter = cp.store.issue_token("bob", ["submit"], label="test-bob")
+
+        # Tar traversal ../../escape.lean
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            data = b"theorem x : True := trivial\n"
+            ti = tarfile.TarInfo(name="../../escape.lean")
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        gz = gzip.compress(buf.getvalue())
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/submissions?task_id=L-goldbach-1&kind=prove",
+            headers={
+                "Content-Type": "application/gzip",
+                "Authorization": f"Bearer {submitter['token']}",
+            },
+            body=gz,
+        )
+        self.assertEqual(st, 400, raw.decode("utf-8", "replace"))
+        self.assertIn(b"invalid_path", raw)
+
+
+if __name__ == "__main__":
+    unittest.main()

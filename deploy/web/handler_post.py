@@ -313,18 +313,27 @@ class PostRoutesMixin:
         self.reply(200, b'{"status":"stored"}')
 
     def do_POST(self):
+        url = urlsplit(self.path)
+        if url.path.startswith("/api/v1/"):
+            return self.APP.CONTROL_PLANE.handle_request(self, "POST")
         if self.path == "/api/presence":
             visitor = self.headers.get("X-Goldbach-Visit", "")
             if not re.fullmatch(r"[0-9a-f]{32}", visitor):
                 return self.reply(400, b'{"error":"invalid presence identifier"}')
             return self.reply_presence(visitor)
-        if urlsplit(self.path).path == "/api/track":
+        if url.path == "/api/track":
             return self.track_post()
         if self.path.startswith(ZHIHU_PATH + "/"):
-            return self.zhihu_request(urlsplit(self.path).path)
+            return self.zhihu_request(url.path)
         desk, path, slug = self.scope(self.path)
         if desk is not None and path.startswith("/api/desk/"):
             return self.desk_post(desk, path, slug)
         if slug != "goldbach" or path != "/api/verdict":
             return self.reply(404, b"{}")
         return self._post_verdict(desk)
+
+    def do_PATCH(self):
+        url = urlsplit(self.path)
+        if url.path.startswith("/api/v1/"):
+            return self.APP.CONTROL_PLANE.handle_request(self, "PATCH")
+        return self.reply(404, b"{}")
