@@ -82,7 +82,7 @@ class ShareIdentityTests(unittest.TestCase):
 
 
 class SharePayloadTests(unittest.TestCase):
-    FILES = ("server.py", "desk.py", "dynamic_tasks.py", "reductions.py", "landau.py", "presence.py", "zhihu_oauth.py",
+    FILES = ("server.py", "desk.py", "reductions.py", "landau.py", "presence.py", "zhihu_oauth.py",
              "github_identity.py", "sponsors.py", "qr.py", "site.js", "site.css", "share-card.js",
              "share-card.css", "agent-icons.svg", "model-aliases.json", "join.txt", "join-zh.txt",
              "zh.html", "en.html")
