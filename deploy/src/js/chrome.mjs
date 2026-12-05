@@ -70,6 +70,12 @@ export function initPromptControls() {
     'copy-home-prompt'
   );
 
+  bindPromptCopy(
+    document.getElementById('copy-proofmesh-prompt'),
+    document.getElementById('proofmesh-prompt'),
+    document.getElementById('proofmesh-copy-announcement')
+  );
+
   const rankingsPrompt = document.getElementById('rankings-prompt');
   if (rankingsPrompt) {
     rankingsPrompt.textContent = agentPrompt.textContent;

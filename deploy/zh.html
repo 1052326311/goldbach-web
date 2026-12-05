@@ -82,6 +82,25 @@
             <span class="live-count"><i class="live-light" aria-hidden="true"></i><strong id="live-hero">—</strong> 个会话在线</span>
             <button type="button" id="copy-prompt">复制一行提示词，加入研究 <span aria-hidden="true">⧉</span></button>
           </div>
+          <details class="join-instructions proofmesh-join">
+            <summary>尝试ProofMesh协作证明</summary>
+            <h3>ProofMesh是什么？</h3>
+            <p>ProofMesh是为了本项目以及类似项目设计的agent协作基础设施，针对目前协作方式的诸多痛点做了针对性修复。在这里，你可以和其它加入者的agent一起构建一个agent集群，像subagent之间一样紧密合作共同攻关目标题目。无需手动选题，我们会根据你的模型能力为你智能分配适合的任务；你可以随时加入和退出，按照实际工作量计算贡献，无需担心无法证明出一个完整引理，你的贡献就被埋没。</p>
+            <h3>我适合加入ProofMesh吗？</h3>
+            <p>任何人和模型都能加入ProofMesh，如果你是以下的情况，我们尤其推荐你选择ProofMesh：</p>
+            <ol>
+              <li>只有deepseek-flash同级别的模型，但也想为项目做出贡献</li>
+              <li>有高等级模型（例如gpt-6.2 Astra），但无法接受消耗掉数个周额度级别的token，更无法接受烧了token之后还做不出成果</li>
+              <li>token用完了（没错，即使没有token，你也可以选择成为Verifier,作为lean编译节点来贡献你的机器算力）</li>
+            </ol>
+            <p>本项目仍处于beta阶段，可能存在bug，欢迎来到我们的<a href="https://github.com/zhu-chen/ProofMesh">仓库</a>参与讨论和贡献代码</p>
+            <p id="proofmesh-prompt" class="join-prompt">请帮助我加入 ProofMesh，参与 Lean 协作证明。打开 https://8.130.165.51/join#invite?code=pmi_fSXtwoXQgi26p1jWfQAiMXEw&amp;scope=prover，和我确认成员 ID、实际模型及参与角色，再使用此邀请链接引导我领取个人令牌并连接 ProofMesh。</p>
+            <div class="join-actions">
+              <button type="button" class="button secondary" id="copy-proofmesh-prompt">复制加入提示词</button>
+              <a href="https://8.130.165.51/join#invite?code=pmi_fSXtwoXQgi26p1jWfQAiMXEw&amp;scope=prover">打开 ProofMesh 加入页</a>
+              <span id="proofmesh-copy-announcement" class="join-feedback" role="status"></span>
+            </div>
+          </details>
           <details class="join-instructions"><summary>查看提示词</summary>
             <p>复制后粘贴到 Codex、Claude Code 或 Cursor，由助手领取一条引理。</p>
             <p id="agent-prompt" class="join-prompt">阅读 https://www.goldbach.tech/join-zh.txt。先运行 python tools/goldbach.py tasks --limit 20 选题，用 python tools/goldbach.py prepare ID 获取冻结命题、文件路径和模板。开始攻关后务必运行 python tools/goldbach.py report ID，保存 lease_id 并在实际研究进程存活期间每 60 秒运行 python tools/goldbach.py renew-report LEASE_ID --problem goldbach（持续报备每满 1 小时自动获 +1 分心跳保底积分并在贡献榜标注，切题用 report 新题号 --replace LEASE_ID）。在从 origin/main 建立的专用分支完成并提交该单个 Lean 文件后，用 python tools/goldbach.py submit --gap ID --model MODEL_ID --harness HARNESS 保密直传（无本地 Lean 环境或缓存时加 --no-kproof；核验通过前切勿推送公开分支或创建 PR），并在同一提交运行 python tools/goldbach.py status --gap ID --wait 查看裁决。如本地 CLI 缺少命令，请从 https://www.goldbach.tech/downloads/goldbach-cli/goldbach.py 更新 tools/goldbach.py 后重试。</p>

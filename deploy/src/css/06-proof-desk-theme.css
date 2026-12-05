@@ -124,6 +124,16 @@ body:not([data-problem]) .brand .wordmark {
 .status-join .join-pill button { padding: .3rem .72rem; font-size: .81rem; }
 .status-join .join-instructions { font-size: .8rem; color: var(--muted); }
 .status-join .join-instructions summary:hover { color: var(--ink); }
+.status-join .proofmesh-join > summary {
+  width: fit-content;
+  padding: .3rem .72rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--sheet);
+  color: var(--ink);
+  font-weight: 600;
+}
+.status-join .proofmesh-join > summary:hover { background: var(--blue-pale); }
 .status-join .participation-guide { margin-top: 0; }
 .status-join .participation-guide:not([open]) { background: transparent; border: 0; }
 .status-join .participation-guide:not([open]) > summary {
