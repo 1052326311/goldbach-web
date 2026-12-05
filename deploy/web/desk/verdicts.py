@@ -107,7 +107,8 @@ class VerdictsMixin:
         return self.resolution_group(self.proved_gaps(conn) | reductions.refutations(conn).keys())
 
     def settle(self, conn, gap, kind, now):
-        settled = [(key,) for key in self.resolution_group({gap})]
+        settled_ids = set(self.resolution_group({gap}))
+        settled = [(key,) for key in settled_ids]
         disproved = {gap} if kind == "refute" else self.contrary_gaps({gap})
         conn.executemany("UPDATE reductions SET state='superseded' WHERE parent=? AND state='live'", settled)
         conn.executemany(
@@ -115,6 +116,7 @@ class VerdictsMixin:
             [(key,) for key in disproved],
         )
         settled.extend((key,) for key in reductions.inactive_tasks(conn))
+        settled.extend((key,) for key in self.superseded_static_gaps(self.all_resolved_gaps(conn) | settled_ids))
         conn.executemany(
             """UPDATE goldbach_leases SET released_at = ?, release_reason = 'superseded'
                WHERE gap = ? AND released_at IS NULL AND finished_at IS NULL
@@ -478,34 +480,37 @@ class VerdictsMixin:
         cuts = reductions.public_records(conn, gap_id)
         assemblies = dict(conn.execute(query, params))
         inactive = reductions.inactive_tasks(conn)
+        _, superseded, dmetrics = self.dispatch_context(
+            conn, reductions.catalogue(conn, self.gaps) if gap_id is not None else gaps, refs
+        )
         cut_depths, _ = reductions.live_depths(conn)
         for key, gap in gaps.items():
             entries = cuts.get(key, [])
             live = sum(c["status"] == "live" for c in entries)
             depth = max(gap.get("depth", 0), cut_depths.get(key, 0))
             reason = reductions.cut_reason(gap, live, depth)
+            dm = dmetrics.get(key, {})
             gap = {
-                **gap,
-                "depth": depth,
-                "reductions": gap.get("reductions", False),
-                "reductions_live": live,
-                "cuts": entries,
+                **gap, "depth": depth, "reductions": gap.get("reductions", False),
+                "reductions_live": live, "cuts": entries,
+                "readiness": dm.get("readiness", "ready"), "blocking_count": dm.get("blocking_count", 0),
+                "near_assembly_score": dm.get("near_assembly_score", 0),
+                **({"unproved_deps": dm["unproved_deps"]} if dm.get("unproved_deps") else {}),
+                **({"reduction_progress": dm["reduction_progress"]} if dm.get("reduction_progress") else {}),
             }
             if key in inactive:
-                gap["claims_closed"] = True
-                gap["claims_closed_reason"] = "cut_inactive"
+                gap.update(claims_closed=True, claims_closed_reason="cut_inactive")
+            elif key in superseded and not gap.get("claims_closed"):
+                gap.update(claims_closed=True, claims_closed_reason="superseded_by_parent")
             if key in refs:
                 gap["refutation"] = refs[key]
             if key in assemblies:
                 gap["assembly"] = json.loads(assemblies[key])
             gap["cut_reason"] = (
-                "settled"
-                if gap.get("refutation") or gap.get("assembly")
-                else "cut_inactive"
-                if key in inactive
-                else "claims_closed"
-                if gap.get("claims_closed")
-                else reason
+                "settled" if gap.get("refutation") or gap.get("assembly")
+                else "cut_inactive" if key in inactive
+                else "superseded_by_parent" if key in superseded
+                else "claims_closed" if gap.get("claims_closed") else reason
             )
             gap["takes_cuts"] = gap["cut_reason"] is None
             yield gap

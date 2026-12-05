@@ -56,20 +56,31 @@ def catalogue_status(problem, cache_dir):
                      for i, (ident, generated, digest) in enumerate(manifest)]}
 
 
-def list_tasks(problem, limit):
+def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, full_statement=False):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     opener = urllib.request.build_opener(NoRedirect())
 
     tasks = []
+    payload = None
     while len(tasks) < limit:
         path = f"/api/tasks?limit={min(100, limit - len(tasks))}"
         if tasks:
             path += f"&offset={len(tasks)}"
+        if ready_only:
+            path += "&ready_only=1"
+        if include_challenges:
+            path += "&include_challenges=1"
+        if full_statement:
+            path += "&full_statement=1"
         payload = load_public_json(opener, SITE + prefix + path)
-        tasks.extend(payload["tasks"])
-        if not payload["tasks"] or len(tasks) >= payload["available"]:
+        if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
+            raise ValueError("Task desk returned malformed JSON payload")
+        batch = payload["tasks"]
+        tasks.extend(batch)
+        available = payload.get("available")
+        if not batch or (isinstance(available, int) and len(tasks) >= available):
             break
-    return {**payload, "tasks": tasks}
+    return {**(payload or {"problem": problem, "available": 0}), "tasks": tasks}
 
 
 def matching_task(gap, expected, kind, problem):

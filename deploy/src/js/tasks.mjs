@@ -10,7 +10,7 @@
 import { loadDisclosure, loadTaskDetail, loadTaskPage } from './api.mjs';
 import { PAGE_SIZE, lang, locale, repository, strings } from './config.mjs';
 import { anchor, bindPromptCopy, closedClaimLabel, element, messageRow, reportLabel, runLink, verdictTag } from './dom.mjs';
-import { additionalProofEvidence, cutEvidence, taskClaimMetrics } from './evidence.mjs';
+import { additionalProofEvidence, cutEvidence, dependencyEvidence, taskClaimMetrics } from './evidence.mjs';
 import { appState, dom } from './state.mjs';
 
 export function programOf(gap) {
@@ -36,7 +36,7 @@ export function gapStatus(gap) {
   }
   if (gap.resolved && !gap.proved) return { label: lang === 'zh' ? '已解决' : 'Resolved', kind: 'verified', style: 'accepted' };
   if (gap.proved) return { label: strings.proved, kind: 'verified', style: 'accepted' };
-  if (gap.claims_closed) return { label: closedClaimLabel(), kind: 'closed', style: '' };
+  if (gap.claims_closed) return { label: closedClaimLabel(gap), kind: 'closed', style: '' };
   if (assigned(gap)) {
     return { label: strings.assignments[appState.assignments[gap.id]], kind: 'occupied', style: 'in-progress' };
   }
@@ -128,6 +128,8 @@ export function drawGapDetail(gap) {
   );
 
   dom.detailContent.append(cutEvidence(gap));
+  const depBlock = dependencyEvidence(gap);
+  if (depBlock) dom.detailContent.append(depBlock);
   if (gap.brief?.[lang]) dom.detailContent.append(element('p', gap.brief[lang], 'detail-context'));
   if (gap.source) dom.detailContent.append(anchor(lang === 'zh' ? '阅读来源 ↗' : 'Read the source ↗', gap.source, 'evidence-link'));
   if (canClaim(gap) && gap.parallel) dom.detailContent.append(element('p',
@@ -155,9 +157,14 @@ export function drawGapDetail(gap) {
     return;
   }
   if (!canClaim(gap)) {
-    const reason = gap.proved ? strings.alreadyVerified : gap.claims_closed ? closedClaimLabel() : strings.occupied;
+    const reason = gap.proved ? strings.alreadyVerified : gap.claims_closed ? closedClaimLabel(gap) : strings.occupied;
     dom.detailContent.append(element('p', reason, 'detail-context'));
     return;
+  }
+  if (gap.readiness === 'awaiting_premises') {
+    dom.detailContent.append(element('p', lang === 'zh'
+      ? '提示：此题已有活跃的拆题或静态归约前提正在推进，建议优先攻克未证子题。'
+      : 'Note: Active cut or static-reduction premises are already open for this target; consider proving the unresolved premises first.', 'detail-context'));
   }
   const join = element('div', undefined, 'detail-join');
   const copy = element('button', strings.copyLemma, 'button button-primary');

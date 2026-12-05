@@ -414,8 +414,19 @@ function anchor(label, href, className) {
   return link;
 }
 
-function taskLink(id, label = id) {
-  return anchor(label, '?lang=' + lang + '&lemma=' + encodeURIComponent(id));
+function taskHref(id, targetProblem = null) {
+  const currentProblem = topic || 'goldbach';
+  const query = '?lang=' + lang + '&lemma=' + encodeURIComponent(id);
+  if (!targetProblem || targetProblem === currentProblem) return query;
+  const rootPrefix = topic ? '../../' : '';
+  const base = targetProblem === 'goldbach'
+    ? rootPrefix
+    : rootPrefix + 'problems/' + encodeURIComponent(targetProblem) + '/';
+  return base + query;
+}
+
+function taskLink(id, label = id, targetProblem = null) {
+  return anchor(label, taskHref(id, targetProblem));
 }
 
 function routeDescription(text) {
@@ -441,7 +452,13 @@ function verdictTag(label, status) {
   return element('span', label, status ? 'verdict verdict-' + status : 'verdict');
 }
 
-function closedClaimLabel() {
+function closedClaimLabel(gap) {
+  if (gap?.claims_closed_reason === 'superseded_by_parent') {
+    return lang === 'zh' ? '下游目标已解决 · 停止认领' : 'Superseded by settled target';
+  }
+  if (gap?.claims_closed_reason === 'cut_inactive') {
+    return lang === 'zh' ? '所属拆法已停用 · 停止认领' : 'Inactive cut premise';
+  }
   return lang === 'zh' ? '已停止新领取' : 'Closed to new claims';
 }
 
@@ -636,7 +653,9 @@ function cutEvidence(gap) {
     cuts_closed: zh ? '已暂停新的拆题' : 'New cuts are paused',
     cut_depth_limit: zh ? '已到拆题深度上限' : 'Cut depth limit reached',
     cut_limit: zh ? '有效拆法数已达上限' : 'Live cut limit reached',
-    claims_closed: closedClaimLabel(),
+    cut_inactive: zh ? '所属拆法已停用' : 'Cut branch is inactive',
+    superseded_by_parent: zh ? '下游目标已由其他路径解决' : 'Downstream target already settled',
+    claims_closed: closedClaimLabel(gap),
     settled: zh ? '此题已结案' : 'This task is settled'
   };
   const states = {
@@ -705,6 +724,33 @@ function cutEvidence(gap) {
     }
     block.append(row);
   }
+  const staticReds = Array.isArray(gap.static_reductions) ? gap.static_reductions : [];
+  for (const red of staticReds) {
+    const inputs = Array.isArray(red.inputs) ? red.inputs : [];
+    const bridgeId = red.bridge;
+    const allPremises = bridgeId ? [...inputs, bridgeId] : inputs;
+    const nodes = gap.dependency_nodes || {};
+    const provedCount = allPremises.filter(id => nodes[id]?.proved || nodes[id]?.resolved).length;
+    const row = element('p', (zh ? '静态归约' : 'Static reduction') +
+      (allPremises.length ? ` · ${zh ? '已证条件' : 'Proved conditions'} ${provedCount}/${allPremises.length}` : ''));
+    const list = element('ul');
+    for (const id of allPremises) {
+      const node = nodes[id];
+      const isBridge = id === bridgeId;
+      const done = Boolean(node?.proved || node?.resolved);
+      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Unproved');
+      const roleLabel = isBridge ? (zh ? '桥接蕴涵' : 'Bridge') : (zh ? '输入前提' : 'Premise');
+      const item = element('li', `${stateLabel} · ${roleLabel} · `);
+      const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
+      link.title = id;
+      item.append(link);
+      if (node?.problem && node.problem !== (topic || 'goldbach')) {
+        item.append(' [' + node.problem + ']');
+      }
+      list.append(item);
+    }
+    block.append(row, list);
+  }
   if (gap.assembly) {
     const details = element('details');
     details.append(element('summary', zh ? '父题组合证明与贡献者' : 'Composed proof and contributors'));
@@ -718,6 +764,38 @@ function cutEvidence(gap) {
     details.append(element('pre', gap.assembly.source));
     block.append(details);
   }
+  return block;
+}
+
+function dependencyEvidence(gap) {
+  const deps = Array.isArray(gap.depends_on) ? gap.depends_on : [];
+  const dependents = Array.isArray(gap.dependents) ? gap.dependents : [];
+  if (!deps.length && !dependents.length) return '';
+  const zh = lang === 'zh';
+  const currentProblem = topic || 'goldbach';
+  const nodes = gap.dependency_nodes || {};
+  const block = element('div', undefined, 'detail-context detail-dependencies');
+  const renderGroup = (title, ids) => {
+    if (!ids.length) return;
+    block.append(element('p', title));
+    const list = element('ul');
+    for (const id of ids) {
+      const node = nodes[id];
+      const done = Boolean(node?.proved || node?.resolved);
+      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Open');
+      const item = element('li', stateLabel + ' · ');
+      const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
+      link.title = id;
+      item.append(link);
+      if (node?.problem && node.problem !== currentProblem) {
+        item.append(' [' + node.problem + ']');
+      }
+      list.append(item);
+    }
+    block.append(list);
+  };
+  renderGroup(zh ? `上游依赖（${deps.length}）` : `Prerequisites (${deps.length})`, deps);
+  renderGroup(zh ? `下游影响（${dependents.length}）` : `Supports (${dependents.length})`, dependents);
   return block;
 }
 
@@ -808,7 +886,7 @@ function taskClaimMetrics(gap) {
     scoreValue = zh ? `共享奖池 ${fmt(pool.points)} 分` : `Pool · ${fmt(pool.points)} pts`;
     const cutoff = new Date(pool.closes_at * 1000).toLocaleString(locale);
     scoreSub = pool.finalized_at ? (zh ? '已平分' : 'Shares posted')
-      : gap.claims_closed ? closedClaimLabel()
+      : gap.claims_closed ? closedClaimLabel(gap)
       : Date.now() >= pool.closes_at * 1000 ? (zh ? '已截止，等待结算' : 'Closed · awaiting settlement')
       : (zh ? '交卷截止 ' : 'Submit before ') + cutoff;
     if (pool.opener_handle) scoreSub += (zh ? ' · 首解 @' : ' · First accepted @') + pool.opener_handle;
@@ -826,7 +904,7 @@ function taskClaimMetrics(gap) {
     scoreValue = zh ? '已停止认领' : 'Claims closed';
     scoreSub = Number.isSafeInteger(gap.points)
       ? (zh ? `冻结前 ${fmt(gap.points)} 分` : `${fmt(gap.points)} pts before close`)
-      : closedClaimLabel();
+      : closedClaimLabel(gap);
   } else if (Number.isSafeInteger(gap.points)) {
     scoreValue = zh ? `当前 ${fmt(gap.points)} 分` : `Current ${fmt(gap.points)} pts`;
     scoreSub = zh ? '每满 3 分钟未解决 +1 分' : '+1 pt per 3 min unsolved';
@@ -844,7 +922,7 @@ function taskClaimMetrics(gap) {
   } else if (isSettled) {
     currentSub = zh ? '此题已结案，无进行中认领' : 'Settled · no active claims';
   } else if (gap.claims_closed) {
-    currentSub = closedClaimLabel();
+    currentSub = closedClaimLabel(gap);
   } else {
     currentSub = zh ? '当前无人占用' : 'Currently unclaimed';
   }
@@ -923,7 +1001,7 @@ function gapStatus(gap) {
   }
   if (gap.resolved && !gap.proved) return { label: lang === 'zh' ? '已解决' : 'Resolved', kind: 'verified', style: 'accepted' };
   if (gap.proved) return { label: strings.proved, kind: 'verified', style: 'accepted' };
-  if (gap.claims_closed) return { label: closedClaimLabel(), kind: 'closed', style: '' };
+  if (gap.claims_closed) return { label: closedClaimLabel(gap), kind: 'closed', style: '' };
   if (assigned(gap)) {
     return { label: strings.assignments[appState.assignments[gap.id]], kind: 'occupied', style: 'in-progress' };
   }
@@ -1015,6 +1093,8 @@ function drawGapDetail(gap) {
   );
 
   dom.detailContent.append(cutEvidence(gap));
+  const depBlock = dependencyEvidence(gap);
+  if (depBlock) dom.detailContent.append(depBlock);
   if (gap.brief?.[lang]) dom.detailContent.append(element('p', gap.brief[lang], 'detail-context'));
   if (gap.source) dom.detailContent.append(anchor(lang === 'zh' ? '阅读来源 ↗' : 'Read the source ↗', gap.source, 'evidence-link'));
   if (canClaim(gap) && gap.parallel) dom.detailContent.append(element('p',
@@ -1042,9 +1122,14 @@ function drawGapDetail(gap) {
     return;
   }
   if (!canClaim(gap)) {
-    const reason = gap.proved ? strings.alreadyVerified : gap.claims_closed ? closedClaimLabel() : strings.occupied;
+    const reason = gap.proved ? strings.alreadyVerified : gap.claims_closed ? closedClaimLabel(gap) : strings.occupied;
     dom.detailContent.append(element('p', reason, 'detail-context'));
     return;
+  }
+  if (gap.readiness === 'awaiting_premises') {
+    dom.detailContent.append(element('p', lang === 'zh'
+      ? '提示：此题已有活跃的拆题或静态归约前提正在推进，建议优先攻克未证子题。'
+      : 'Note: Active cut or static-reduction premises are already open for this target; consider proving the unresolved premises first.', 'detail-context'));
   }
   const join = element('div', undefined, 'detail-join');
   const copy = element('button', strings.copyLemma, 'button button-primary');
@@ -1896,7 +1981,7 @@ let boardRevealed=false,pendingChalk=false,enterTimer=0,expandTimer=0;
 let focus=null,hover=null,onlyChain=false,compact=true,horizontal=false,directionChosen=false,field=null,globalFilter='all',savedScrollY=0,currentTrack=null,observer=null,pendingGap=null,expanded=null,localFilter='all',localSearch='',indexMode=false;
 const directionKey='goldbach-map-direction',wideDirection=()=>window.innerWidth>=2400;try{const saved=localStorage.getItem(directionKey);if(saved==='horizontal'||saved==='vertical'){horizontal=saved==='horizontal';directionChosen=true}}catch{}if(!directionChosen)horizontal=wideDirection();function syncDirection(){root?.querySelectorAll('[data-direction]').forEach(x=>x.classList.toggle('active',(x.dataset.direction==='horizontal')===horizontal))}syncDirection();
 function status(g){if(g.refutation)return g.refutation.status==='verified'?'refuted':'progress';if(g.proved||g.resolved)return 'verified';if(g.claims_closed)return 'closed';if(assigned(g))return 'progress';return g.role==='target'?'target':'available'}
-function statusText(g){if(status(g)==='closed')return closedClaimLabel();if(g.refutation){const v=g.refutation.status==='verified';return lang==='zh'?(v?'已证伪':'反证待核验'):(v?'Refuted':'Refutation under review')}if(g.resolved&&!g.proved)return tr('已解决','Resolved');return ({verified:lang==='zh'?'已核查':'Verified',progress:lang==='zh'?'处理中':'In progress',target:lang==='zh'?'待突破':'Open target',available:lang==='zh'?'可领取':'Available'})[status(g)]}
+function statusText(g){if(status(g)==='closed')return closedClaimLabel(g);if(g.refutation){const v=g.refutation.status==='verified';return lang==='zh'?(v?'已证伪':'反证待核验'):(v?'Refuted':'Refutation under review')}if(g.resolved&&!g.proved)return tr('已解决','Resolved');return ({verified:lang==='zh'?'已核查':'Verified',progress:lang==='zh'?'处理中':'In progress',target:lang==='zh'?'待突破':'Open target',available:lang==='zh'?'可领取':'Available'})[status(g)]}
 function trackSets(id){return {up:closure(id,x=>upstream.get(x)||[]),down:closure(id,x=>T.get(x)?.feeds||[])}}
 function scrollRestore(){requestAnimationFrame(()=>{window.scrollTo({top:savedScrollY,behavior:'instant'});requestAnimationFrame(drawBoard)})}
 function enterTrack(id,gap){if(!groups.has(id))return;if(!currentTrack)savedScrollY=window.scrollY;pendingGap=gap||null;if(location.hash===`#route=${encodeURIComponent(id)}`){renderRoute();return}location.hash=`route=${encodeURIComponent(id)}`}
@@ -1923,7 +2008,7 @@ function details(g) {
 }
 
 function refutationBadgeHtml(g){if(!g.refutation)return '';const pr=Number(g.refutation.pr),head=typeof g.refutation.head==='string'&&/^[a-f0-9]{40}$/.test(g.refutation.head)?g.refutation.head:'';if(pr>0)return ` <a href="${repository}/pull/${pr}">${statusText(g)} · PR #${pr}</a>`;if(head)return ` <a href="${repository}/commit/${head}">${statusText(g)} · ${head.slice(0,8)}</a>`;return ''}
-function resolvedDetails(g){let parents=g.dependents||[],links=ids=>ids.length?ids.map(id=>`<button data-gap-jump="${esc(id)}">${esc(id)}</button>`).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
+function resolvedDetails(g){const curProb=topic||'goldbach',nodes=g.dependency_nodes||{},parents=g.dependents||[],renderRef=id=>{const n=nodes[id],mark=(n?.proved||n?.resolved)?'✓ ':'';if(n?.problem&&n.problem!==curProb)return `<a href="${esc(taskHref(id,n.problem))}">${mark}${esc(id)} [${esc(n.problem)}]</a>`;return `<button data-gap-jump="${esc(id)}">${mark}${esc(id)}</button>`},links=ids=>ids.length?ids.map(renderRef).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
 async function refreshTrack({ focus: task = null, preserve = false } = {}) {
   if (!currentTrack) return;
   const route = currentTrack;
