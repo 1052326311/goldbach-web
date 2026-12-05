@@ -19,6 +19,7 @@ DEPLOY_DIR = Path(__file__).resolve().parents[2] / "deploy"
 if str(DEPLOY_DIR) not in sys.path:
     sys.path.insert(0, str(DEPLOY_DIR))
 import sponsors
+from web.image_cdn import ORIGIN as IMAGE_CDN
 
 SECTION_RE = re.compile(
     r'<section class="shell sponsor-wall sponsor-wall-(participant|sponsor)"[^>]*>(.*?)</section>',
@@ -26,7 +27,10 @@ SECTION_RE = re.compile(
 )
 FIGURE_RE = re.compile(r"<figure>(.*?)</figure>", re.S)
 HREF_RE = re.compile(r'<a\s+href="([^"]+)"')
-SRC_RE = re.compile(r'src="[^"]*sponsors/logo/([1-9][0-9]{0,15})(?:-([0-9]{1,16}))?\.png"')
+SRC_RE = re.compile(
+    r'<img\b[^>]*?\ssrc="(?:' + re.escape(IMAGE_CDN) + r'/uploads/sponsors/|(?:[^"<>\s]*/)?sponsors/logo/)'
+    r'([1-9][0-9]{0,15})(?:-([0-9]{1,16}))?\.png"'
+)
 CAPTION_RE = re.compile(r"<figcaption>(.*?)</figcaption>", re.S)
 
 

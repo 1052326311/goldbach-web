@@ -438,7 +438,7 @@ class GetRoutesMixin:
             page = page.replace("<!-- sponsor wall -->", supporting, 1)
         else:
             page = page.replace("</main>", supporting + "</main>", 1)
-        page = app.version_assets(page, prefix)
+        page = app.version_assets(page, prefix, host)
         self.reply(200, page.encode(), "text/html", lang)
 
     def do_GET(self):

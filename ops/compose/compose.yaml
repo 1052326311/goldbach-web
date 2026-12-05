@@ -13,6 +13,7 @@ services:
     tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
     environment:
       WEB_ENV: staging
+      GOLDBACH_IMAGE_CDN: ${GOLDBACH_IMAGE_CDN:-0}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?}
       SITE_SHA: ${SITE_SHA:?}
       DATA_ROOT: /content

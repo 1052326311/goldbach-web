@@ -15,6 +15,7 @@ services:
     tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
     environment:
       WEB_ENV: production
+      GOLDBACH_IMAGE_CDN: ${GOLDBACH_IMAGE_CDN:-1}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://www.goldbach.tech}
       SITE_SHA: ${SITE_SHA:?}
       DATA_ROOT: /content

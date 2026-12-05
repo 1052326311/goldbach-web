@@ -411,9 +411,13 @@ class WebModulesTests(unittest.TestCase):
             '<figcaption>Lab Alpha</figcaption></figure></div></section>'
             '<section class="shell sponsor-wall sponsor-wall-sponsor" id="sponsor-orgs">'
             '<div class="sponsor-grid"><figure><a href="https://example.org">'
-            '<img src="sponsors/logo/3-0.png" alt="知乎科学"></a>'
+            '<img src="https://static.goldbach.tech/uploads/sponsors/3-0.png" alt="知乎科学"></a>'
             '<figcaption>知乎科学</figcaption></figure></div></section>'
         ).encode("utf-8")
+
+        for prefix in ("/", "../../", "/goldbach/", "https://www.movan.tech/goldbach/"):
+            alternate = html_body.decode().replace('src="sponsors/logo/', f'src="{prefix}sponsors/logo/')
+            self.assertEqual([item["id"] for item in sync_mod.parse_public_wall(alternate)], [6, 3])
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):

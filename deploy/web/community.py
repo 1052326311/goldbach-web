@@ -3,6 +3,8 @@ from datetime import datetime
 from functools import lru_cache
 import time
 
+from . import image_cdn
+
 try:
     from .. import qr
 except ImportError:
@@ -35,7 +37,10 @@ def qr_matrix(path):
 
 
 def qr_tile(path, css_class, alt, prefix):
-    """Invite tile drawn by the browser from the packed matrix; the SVG endpoint is the fallback."""
+    """Use the published QR only while its bytes match the current invitation."""
+    url = image_cdn.asset_url(path[1:])
+    if url:
+        return f'<div class="community-qr {css_class}"><img src="{url}" alt="{alt}"></div>'
     matrix, size = qr_matrix(path)
     return (f'<div class="community-qr {css_class}" role="img" aria-label="{alt}"'
             f' data-qr="{matrix}" data-qr-size="{size}" data-qr-style="{QR_CODES[path][1]}">'

@@ -28,6 +28,7 @@ except ImportError:
     from .. import sponsors
 
 from .community import QR_CODES, qr_asset
+from . import image_cdn
 
 TRACK_KEYS = (
     "zhihu-question",
@@ -64,7 +65,7 @@ ASSETS = {
 
 VERSIONED_ASSETS = (
     "site.css", "site.js", "theme.js", "agent-icons.svg", "presence.js",
-    "discussion.js", "goldbach-icon.svg", "wechat.svg", "share-card.css", "share-card.js",
+    "discussion.js", "goldbach-icon.svg", "wechat.svg", "stage-results.png", "share-card.css", "share-card.js",
 )
 
 
@@ -231,10 +232,19 @@ def build_asset_versions(root):
     }
 
 
-def version_assets(asset_versions, page, prefix=""):
+def version_assets(asset_versions, page, prefix="", host=""):
     for name, version in asset_versions.items():
         if version:
-            page = page.replace(f'"{prefix}{name}"', f'"{prefix}{name}?v={version}"')
+            url = image_cdn.asset_url(name)
+            if name == "agent-icons.svg" and host != "www.goldbach.tech":
+                # This sprite is read by fetch(). The CDN permits the production origin.
+                url = None
+            target = url or f"{prefix}{name}?v={version}"
+            page = page.replace(f'"{prefix}{name}"', f'"{target}"')
+    icon = image_cdn.asset_url("goldbach-icon.svg")
+    if icon and not image_cdn.asset_url("site.css"):
+        # A newer local stylesheet can still use the published wordmark.
+        page = page.replace("</head>", f'<style>:root{{--platform-icon:url("{icon}")}}</style></head>', 1)
     return page
 
 

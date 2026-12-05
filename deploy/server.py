@@ -196,7 +196,10 @@ def stop_background_threads(timeout=2.0):
 
 ASSET_VERSIONS = _storage.build_asset_versions(ROOT)
 asset_version = lambda name: _storage.asset_version(ROOT, name)
-version_assets = lambda page, prefix="": _storage.version_assets(ASSET_VERSIONS, page, prefix)
+
+
+def version_assets(page, prefix="", host=""):
+    return _storage.version_assets(ASSET_VERSIONS, page, prefix, host)
 
 
 def presence_widget(lang, prefix, *, variant="inline"):

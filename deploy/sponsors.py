@@ -17,6 +17,11 @@ from urllib.parse import urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
+if __package__:
+    from .web import image_cdn
+else:
+    from web import image_cdn
+
 DESK = "/auth/zhihu/sponsors"
 STYLE = "/sponsor-settings.css"
 SCRIPT = "/sponsor-upload.js"
@@ -264,7 +269,7 @@ def coinitiator_lockup(path, lang, prefix):
                 ).fetchone()
                 if row:
                     ident, revision, website = row
-                    logo_path = f"{prefix}sponsors/logo/{ident}-{revision}.png"
+                    logo_path = image_cdn.logo_url(ident, revision, prefix)
                     if website:
                         co_url = website
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'").fetchone():
@@ -338,8 +343,9 @@ def wall(path, lang, prefix):
             if (row_kind or "participant") != kind:
                 continue
             alt = escape(name) if website else ""
+            src = image_cdn.logo_url(ident, revision, prefix)
             image = (f'<img loading="lazy" decoding="async" '
-                     f'src="{prefix}sponsors/logo/{ident}-{revision}.png" alt="{alt}">')
+                     f'src="{src}" alt="{alt}">')
             if website:
                 image = website_link(website, image)
             cards.append(f'<figure>{image}<figcaption>{escape(name)}</figcaption></figure>')
@@ -378,13 +384,14 @@ def settings_page(status, lang, title, content):
         '<path d="M20.4 14.5A8.2 8.2 0 1 1 9.5 3.6a6.4 6.4 0 0 0 10.9 10.9Z"/></svg>'
         f'<span data-theme-label>{toggle_label}</span></button>'
     )
+    icon = image_cdn.asset_url("goldbach-icon.svg") or "/goldbach-icon.svg"
     html = f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f5f2e9"><script src="/theme.js"></script>
 <title>{title} · {back}</title><link rel="stylesheet" href="{STYLE}"><script src="{SCRIPT}" defer></script>
-<link rel="icon" href="/goldbach-icon.svg"></head><body>
+<link rel="icon" href="{icon}"></head><body>
 <header><div class="shell masthead"><a href="/?lang={lang}">
-<img src="/goldbach-icon.svg" width="40" height="40" alt=""><span>{back}</span></a>{toggle_btn}</div></header>
+<img src="{icon}" width="40" height="40" alt=""><span>{back}</span></a>{toggle_btn}</div></header>
 <main class="shell"><h1>{title}</h1>{content}</main></body></html>"""
     return status, {"Content-Type": "text/html; charset=utf-8"}, html.encode()
 

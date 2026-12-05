@@ -20,6 +20,14 @@ Send changes to `dev`, verify staging, and merge a reviewed `dev` → `main` PR.
 
 Upstream runtime baseline: `5434804ef9bec40816ca6d4a1642182a5bdf5615` in CGandGameEngineLearner/goldbach-proofs.
 
+### Public images
+
+Production serves published images from `https://static.goldbach.tech`. The release includes the verified asset hashes and migrated logo revisions in `deploy/web/published-images.json`. Newly approved logo revisions use their origin endpoint until a background check finds the PNG at `uploads/sponsors/<id>-<revision>.png`. Further checks use a cache shared by requests within each worker. Moderation previews keep their authenticated route. The signed-in upload and review flow stores the image in SQLite. Publish each new approved PNG to OSS to enable its CDN URL. After withdrawing a previously published revision, delete its OSS object and purge its CDN URL to retire old direct links.
+
+Run `python tools/publish_image_assets.py` to verify the public image bundle. After changing a bundled image, a QR invitation or the site stylesheet, run `python tools/build_assets.py`, then `python tools/publish_image_assets.py --upload` in the publisher environment. It uses `alibabacloud-oss-v2` and the publisher's `OSS_ACCESS_KEY_ID`, `OSS_ACCESS_KEY_SECRET` and optional `OSS_SESSION_TOKEN`. Include the updated receipt in the release. The web service reads public URLs without OSS credentials.
+
+The production Compose service defaults to `GOLDBACH_IMAGE_CDN=1`. Set it to `0` to serve the origin URLs. Local and staging environments default to `0`. Set it to `1` when previewing a copy of the production public data.
+
 Staging runs the unit and static checks before activating a new commit. Set `PUBLISH_GITHUB_STATUS=1` to publish `web/checks` using an authorized GitHub CLI on the release host. The optional Actions equivalent is under `ops/examples/`.
 
 For protected promotion, run `ops/staging_status.py` with the staging release directory and a GitHub identity allowed to post commit statuses. Require both `web/checks` and `staging/health` on main. A failed health check posts a failing status even when unit tests passed.
