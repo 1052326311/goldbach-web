@@ -134,6 +134,14 @@ body:not([data-problem]) .brand .wordmark {
   font-weight: 600;
 }
 .status-join .proofmesh-join > summary:hover { background: var(--blue-pale); }
+.status-join .proofmesh-join .join-prompt {
+  margin-block-start: .75rem;
+  padding: .65rem .78rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  user-select: text;
+}
 .status-join .participation-guide { margin-top: 0; }
 .status-join .participation-guide:not([open]) { background: transparent; border: 0; }
 .status-join .participation-guide:not([open]) > summary {
