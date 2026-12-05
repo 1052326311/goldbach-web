@@ -41,7 +41,7 @@ from .http_auth import (
 )
 from .lean_guard import (
     install_pre_push_hook,
-    local_check_proof,
+    read_submission_sources,
     try_export_local_kproof,
     upload_private_bundle,
     write_bundle_gzip,
@@ -236,18 +236,17 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     if command("git", "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
-    expected_diff = "A\0" + state["gap"]["file"] + "\0"
-    diff = subprocess.check_output(
-        ["git", "diff", "--name-status", "-z", state["base"], head, "--"], encoding="utf-8"
-    )
-    if diff != expected_diff:
-        raise SystemExit("The task branch must add exactly the assigned Lean file.")
-
     repo_root = Path(command("git", "rev-parse", "--show-toplevel"))
-    proof_file = repo_root / state["gap"]["file"]
-    lean_bytes = proof_file.read_bytes()
-    local_check_proof(lean_bytes, state["gap"], repo_root)
-    source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
+    sources = read_submission_sources(repo_root, state["base"], head, state["gap"], state.get("kind", "prove"))
+    lean_bytes = sources[state["gap"]["file"]]
+    files = []
+    if len(sources) > 1:
+        files = [{"path": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                 for name, data in sources.items()]
+        canonical = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        source_sha256 = hashlib.sha256(canonical).hexdigest()
+    else:
+        source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
 
     if state.get("submitted_head") == head and state.get("agent") != agent:
         raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values.")
@@ -269,7 +268,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         temp_root = Path(temp_dir)
         kproof_path = None
         kproof_sha256 = None
-        if not no_kproof:
+        if not files and not no_kproof:
             candidate = temp_root / "proof.kproof"
             exported, note = try_export_local_kproof(
                 repo_root, state["gap"], state.get("kind", "prove"), candidate,
@@ -290,6 +289,8 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             "kproof_sha256": kproof_sha256,
             "agent": agent,
         }
+        if files:
+            body["files"] = files
         if state.get("direct"):
             gap = state["gap"]
             body.update(
@@ -357,7 +358,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             return
 
         bundle_gz = temp_root / "submission.bundle.gz"
-        write_bundle_gzip(bundle_gz, lean_bytes, kproof_path)
+        write_bundle_gzip(bundle_gz, lean_bytes, kproof_path, files=files, sources=sources)
         upload_res = upload_private_bundle(receipt["upload_url"], receipt["upload_ticket"], bundle_gz)
 
     state["requested"]["uploaded"] = True

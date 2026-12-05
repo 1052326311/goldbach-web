@@ -709,7 +709,7 @@ _GUARD_IMPORT_WORD = re.compile(r"(?:^|[^A-Za-z0-9_])import(?:[^A-Za-z0-9_]|$)")
 _GUARD_THEOREM_LINE = re.compile(r"^\s*(?:@\[(?:local )?simp\] )?(?:(?:private|protected) )?theorem ")
 
 
-_COMMUNITY_MODULE = re.compile(r"^Conjectures\.[A-Z][A-Za-z0-9]*\.[A-Z][A-Za-z0-9]*$")
+_COMMUNITY_MODULE = re.compile(r"Conjectures(?:\.[A-Z][A-Za-z0-9]*){2,}")
 
 
 BUNDLE_MAGIC = b"GBDL\x01"
@@ -718,7 +718,7 @@ BUNDLE_MAGIC = b"GBDL\x01"
 MAX_PROOF_BYTES = 2 * 1024 * 1024
 
 
-def local_check_proof(lean_bytes, gap, repo_root):
+def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_theorem=True):
     if not lean_bytes:
         raise SystemExit("REFUSED: the proof file is empty.")
     if len(lean_bytes) > MAX_PROOF_BYTES:
@@ -754,9 +754,10 @@ def local_check_proof(lean_bytes, gap, repo_root):
         community_ok = (
             bool(_COMMUNITY_MODULE.fullmatch(mod))
             and mod != gap.get("module")
+            and not (bundle_modules and mod.startswith(gap["module"] + "."))
             and (repo_root / "lean" / Path(*mod.split("."))).with_suffix(".lean").is_file()
         )
-        if not (base_ok or listed_ok or community_ok):
+        if not (mod in bundle_modules or base_ok or listed_ok or community_ok):
             raise SystemExit(
                 f"REFUSED: line {idx + 1}: import {mod} is not allowed "
                 "(use Mathlib, the pinned GRH modules, modules permitted by gap.imports, "
@@ -782,8 +783,43 @@ def local_check_proof(lean_bytes, gap, repo_root):
             )
         if _GUARD_THEOREM_LINE.match(line):
             theorems += 1
-    if theorems == 0:
+    if require_theorem and theorems == 0:
         raise SystemExit("REFUSED: the file holds no theorem declaration.")
+
+
+def read_submission_sources(repo_root, base, head, gap, kind):
+    raw = subprocess.check_output([
+        "git", "diff", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none",
+        "-z", base, head, "--",
+    ], cwd=repo_root)
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    changes = {path: meta.split() for meta, path in zip(fields[::2], fields[1::2])}
+    entry = gap["file"]
+    if len(changes) == 1 and entry in changes and changes[entry][-1] == "A":
+        source = (repo_root / entry).read_bytes()
+        local_check_proof(source, gap, repo_root)
+        return {entry: source}
+    if kind != "prove" or entry not in changes or not 2 <= len(changes) <= 64:
+        raise SystemExit("The task branch must add the assigned Lean file and up to 63 helper files.")
+    prefix = entry.removesuffix(".lean") + "/"
+    for path, (_, mode, _, _, status) in changes.items():
+        if (mode != "100644" or status != "A" or (path != entry and not path.startswith(prefix))
+                or not re.fullmatch(r"lean/(?:[A-Z][A-Za-z0-9]*/)*[A-Z][A-Za-z0-9]*\.lean", path)):
+            raise SystemExit(f"Unexpected change in proof folder submission: {path!r}")
+
+    modules = {path.removeprefix("lean/").removesuffix(".lean").replace("/", ".") for path in changes}
+    sources = {}
+    total = 0
+    for path in sorted(changes):
+        blob = changes[path][3]
+        size = int(subprocess.check_output(["git", "cat-file", "-s", blob], cwd=repo_root))
+        total += size
+        if not 1 <= size <= MAX_PROOF_BYTES or total > 8 * 1024 * 1024:
+            raise SystemExit(f"Proof folder exceeds source size limits or contains an empty file: {path}")
+        source = subprocess.check_output(["git", "cat-file", "blob", blob], cwd=repo_root)
+        local_check_proof(source, gap, repo_root, bundle_modules=modules, require_theorem=path == entry)
+        sources[path] = source
+    return sources
 
 
 def try_export_local_kproof(repo_root, gap, kind, out_path):
@@ -862,10 +898,18 @@ def try_export_local_kproof(repo_root, gap, kind, out_path):
     return True, None
 
 
-def write_bundle_gzip(dest_gz, lean_bytes, kproof_path=None):
+def write_bundle_gzip(dest_gz, lean_bytes, kproof_path=None, *, files=(), sources=None):
     kproof_len = kproof_path.stat().st_size if kproof_path is not None else 0
     with dest_gz.open("wb") as raw_out:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0) as gz:
+            if files:
+                gz.write(b"GBDL\x02" + struct.pack("<I", len(files)))
+                for item in files:
+                    path = item["path"].encode("utf-8")
+                    gz.write(struct.pack("<I", len(path)) + path)
+                    gz.write(bytes.fromhex(item["sha256"]) + struct.pack("<I", item["bytes"]))
+                    gz.write(sources[item["path"]])
+                return
             gz.write(BUNDLE_MAGIC)
             gz.write(struct.pack("<I", len(lean_bytes)))
             gz.write(lean_bytes)
@@ -993,19 +1037,6 @@ def list_tasks(problem, limit):
     return {**payload, "tasks": tasks}
 
 
-def dynamic_proof_location(problem, ident):
-    prefix = f"L-{problem}-"
-    suffix = ident.removeprefix(prefix)
-    if suffix == ident or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", suffix) or len(ident) > 64:
-        return None
-    name = "".join(word.capitalize() for word in re.sub(r"(?<=\d)-(?=\d)", "-part-", suffix).split("-"))
-    if name[0].isdigit():
-        name = "Lemma" + name
-    slug_pascal = "".join(word.capitalize() for word in problem.split("-"))
-    module = f"Conjectures.{slug_pascal}.{name}"
-    return {"module": module, "file": f"lean/{module.replace('.', '/')}.lean"}
-
-
 def matching_task(gap, expected, kind, problem):
     ident, statement, module = (gap.get(key, "") for key in ("id", "statement", "module"))
     if not GAP_ID.fullmatch(ident) or not statement or not isinstance(module, str):
@@ -1014,13 +1045,6 @@ def matching_task(gap, expected, kind, problem):
         if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
             return False
         ordinary_module = expected["module"]
-    elif gap.get("dynamic") is True:
-        loc = dynamic_proof_location(problem, ident)
-        if not loc or not all(re.fullmatch(
-                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
-                for name in gap.get("imports", [])):
-            return False
-        ordinary_module = loc["module"]
     else:
         key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
         if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
@@ -1542,18 +1566,17 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     if command("git", "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
-    expected_diff = "A\0" + state["gap"]["file"] + "\0"
-    diff = subprocess.check_output(
-        ["git", "diff", "--name-status", "-z", state["base"], head, "--"], encoding="utf-8"
-    )
-    if diff != expected_diff:
-        raise SystemExit("The task branch must add exactly the assigned Lean file.")
-
     repo_root = Path(command("git", "rev-parse", "--show-toplevel"))
-    proof_file = repo_root / state["gap"]["file"]
-    lean_bytes = proof_file.read_bytes()
-    local_check_proof(lean_bytes, state["gap"], repo_root)
-    source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
+    sources = read_submission_sources(repo_root, state["base"], head, state["gap"], state.get("kind", "prove"))
+    lean_bytes = sources[state["gap"]["file"]]
+    files = []
+    if len(sources) > 1:
+        files = [{"path": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                 for name, data in sources.items()]
+        canonical = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        source_sha256 = hashlib.sha256(canonical).hexdigest()
+    else:
+        source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
 
     if state.get("submitted_head") == head and state.get("agent") != agent:
         raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values.")
@@ -1575,7 +1598,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         temp_root = Path(temp_dir)
         kproof_path = None
         kproof_sha256 = None
-        if not no_kproof:
+        if not files and not no_kproof:
             candidate = temp_root / "proof.kproof"
             exported, note = try_export_local_kproof(
                 repo_root, state["gap"], state.get("kind", "prove"), candidate,
@@ -1596,6 +1619,8 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             "kproof_sha256": kproof_sha256,
             "agent": agent,
         }
+        if files:
+            body["files"] = files
         if state.get("direct"):
             gap = state["gap"]
             body.update(
@@ -1663,7 +1688,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             return
 
         bundle_gz = temp_root / "submission.bundle.gz"
-        write_bundle_gzip(bundle_gz, lean_bytes, kproof_path)
+        write_bundle_gzip(bundle_gz, lean_bytes, kproof_path, files=files, sources=sources)
         upload_res = upload_private_bundle(receipt["upload_url"], receipt["upload_ticket"], bundle_gz)
 
     state["requested"]["uploaded"] = True
@@ -2019,193 +2044,6 @@ def run_workbench(state, argv, instance):
             print(error, file=sys.stderr)
 
 
-# --- tools/cli/task_manage.py ---
-
-def manage_request(method, path, body=None, *, problem="goldbach", auth_pass=None, query=None):
-    prefix = "" if problem == "goldbach" else "/problems/" + problem
-    url = f"{SITE}{prefix}{path}"
-    if query:
-        url += "?" + urllib.parse.urlencode(query)
-    headers = {"Accept": "application/json"}
-    staging_auth = staging_auth_header()
-    if staging_auth:
-        headers["X-Goldbach-Staging-Auth"] = staging_auth
-    if auth_pass:
-        headers["X-Goldbach-Auth"] = auth_pass
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        try:
-            payload = json.loads(error.read(8192))
-            reason = payload.get("error", "request refused") if isinstance(payload, dict) else "request refused"
-            details = payload if isinstance(payload, dict) else {}
-        except (ValueError, AttributeError):
-            reason, details = "request refused", {}
-        hint = details.get("diagnostic") or details.get("detail") or ""
-        raise DeskRefusal(path, error.code, reason, hint=str(hint), details=details) from None
-    except urllib.error.URLError as error:
-        raise SystemExit(f"Could not reach the Goldbach desk: {error.reason}") from None
-
-
-def build_task_add_payload(args):
-    if args.file:
-        raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise SystemExit("Task JSON file must contain an object.")
-        if args.problem and "problem" not in raw:
-            raw["problem"] = args.problem
-        if args.route and "route" not in raw and "track" not in raw:
-            raw["route"] = args.route
-        if args.parent and "parent" not in raw and "parent_id" not in raw:
-            raw["parent_id"] = args.parent
-        return raw
-
-    missing = [
-        flag
-        for flag, value in (
-            ("--id", args.id),
-            ("--statement", args.statement),
-            ("--zh", args.zh),
-            ("--en", args.en),
-            ("--brief-zh", args.brief_zh),
-            ("--brief-en", args.brief_en),
-            ("--source", args.source),
-        )
-        if not value
-    ]
-    if missing:
-        raise SystemExit("Pass --file JSON or provide all required flags: " + ", ".join(missing))
-
-    task = {
-        "id": args.id,
-        "statement": args.statement,
-        "plain_statement": {"zh": args.zh, "en": args.en},
-        "brief": {"zh": args.brief_zh, "en": args.brief_en},
-        "source": args.source,
-        "program": args.program or "foundation",
-        "depends_on": list(args.depends_on or []),
-        "imports": list(args.imports or []),
-        "reductions": bool(args.reductions),
-    }
-    if args.route:
-        task["track"] = args.route
-    if args.role:
-        task["role"] = args.role
-    if args.challenge_only:
-        task["challenge_only"] = True
-    payload = {"problem": args.problem or "goldbach", "task": task}
-    if args.parent:
-        payload["parent_id"] = args.parent
-    return payload
-
-
-def run_task_manage(args):
-    handle = authenticated_login()
-    problem = getattr(args, "problem", None) or "goldbach"
-
-    if args.task_op == "add":
-        payload = build_task_add_payload(args)
-        problem = payload.get("problem") or problem
-        auth_pass = ensure_contributor_pass(problem, handle)
-        query = {"dry_run": "1"} if args.dry_run else None
-        result = manage_request("POST", "/api/tasks/manage", payload, problem=problem, auth_pass=auth_pass, query=query)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-
-    if args.task_op == "export":
-        auth_pass = ensure_contributor_pass(problem, handle)
-        result = manage_request(
-            "GET", "/api/tasks/manage/export", None, problem=problem, auth_pass=auth_pass, query={"problem": problem}
-        )
-        text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-        if args.out:
-            Path(args.out).write_text(text, encoding="utf-8")
-            print(f"Exported {len(result.get('tasks', []))} dynamic tasks to {args.out}.")
-        else:
-            print(text, end="")
-        return
-
-    task_id = args.gap
-    if not re.fullmatch(r"L-[a-z0-9]+(?:-[a-z0-9]+)*", task_id):
-        raise SystemExit("Invalid task ID.")
-    auth_pass = ensure_contributor_pass(problem, handle)
-
-    if args.task_op == "update":
-        if args.file:
-            patch = json.loads(Path(args.file).read_text(encoding="utf-8"))
-            if not isinstance(patch, dict):
-                raise SystemExit("Update file must contain a JSON object.")
-        else:
-            patch = {}
-            if args.zh is not None or args.en is not None:
-                if not (args.zh and args.en):
-                    raise SystemExit("Provide both --zh and --en when updating plain_statement.")
-                patch["plain_statement"] = {"zh": args.zh, "en": args.en}
-            if args.brief_zh is not None or args.brief_en is not None:
-                if not (args.brief_zh and args.brief_en):
-                    raise SystemExit("Provide both --brief-zh and --brief-en when updating brief.")
-                patch["brief"] = {"zh": args.brief_zh, "en": args.brief_en}
-            if args.source is not None:
-                patch["source"] = args.source
-            if args.route is not None:
-                patch["track"] = args.route or None
-            if args.program is not None:
-                patch["program"] = args.program
-            if args.role is not None:
-                patch["role"] = args.role or None
-            if args.depends_on is not None:
-                patch["depends_on"] = list(args.depends_on)
-            if args.imports is not None:
-                patch["imports"] = list(args.imports)
-            if args.reductions is not None:
-                patch["reductions"] = args.reductions
-            if args.challenge_only is not None:
-                patch["challenge_only"] = args.challenge_only
-        if not patch:
-            raise SystemExit("Specify at least one field to update or pass --file.")
-        result = manage_request(
-            "POST", f"/api/tasks/manage/{task_id}/update", patch, problem=problem, auth_pass=auth_pass
-        )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-
-    if args.task_op == "close":
-        body = {"reason": args.reason or "", "release_unsubmitted": not args.keep_leases}
-        result = manage_request(
-            "POST", f"/api/tasks/manage/{task_id}/close", body, problem=problem, auth_pass=auth_pass
-        )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-
-    if args.task_op == "reopen":
-        result = manage_request(
-            "POST", f"/api/tasks/manage/{task_id}/reopen", {}, problem=problem, auth_pass=auth_pass
-        )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-
-
-def run_route_manage(args):
-    handle = authenticated_login()
-    problem = args.problem or "goldbach"
-    auth_pass = ensure_contributor_pass(problem, handle)
-    body = {
-        "problem": problem,
-        "id": args.id,
-        "title": {"zh": args.title_zh, "en": args.title_en},
-        "description": {"zh": args.desc_zh, "en": args.desc_en},
-        "feeds": list(args.feeds or []),
-    }
-    result = manage_request("POST", "/api/routes/manage", body, problem=problem, auth_pass=auth_pass)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-
-
 # --- tools/cli/entrypoint.py ---
 
 def main():
@@ -2291,71 +2129,7 @@ def main():
     reviews_parser = modes.add_parser("reviews", help="read recent agent reviews by lemma ID, module name, commit SHA, or PR")
     reviews_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     reviews_parser.add_argument("--limit", type=int, default=5, help="maximum number of recent reviews to return")
-    task_parser = modes.add_parser("task", help="publish, update, close, reopen, or export dynamic DB tasks")
-    task_ops = task_parser.add_subparsers(dest="task_op", required=True)
-    task_add = task_ops.add_parser("add", help="publish one or more new dynamic tasks (zero-click)")
-    task_add.add_argument("--file", help="path to single-task JSON or change-set.v1.json")
-    task_add.add_argument("--problem", help="problem desk slug (default goldbach)")
-    task_add.add_argument("--route", help="target track/route slug")
-    task_add.add_argument("--parent", help="optional parent task ID")
-    task_add.add_argument("--id", help="task ID (e.g. L-goldbach-my-lemma)")
-    task_add.add_argument("--statement", help="frozen Lean Prop statement")
-    task_add.add_argument("--zh", help="Chinese plain_statement")
-    task_add.add_argument("--en", help="English plain_statement")
-    task_add.add_argument("--brief-zh", help="Chinese brief")
-    task_add.add_argument("--brief-en", help="English brief")
-    task_add.add_argument("--source", help="reference https:// URL")
-    task_add.add_argument("--program", help="program group (default foundation)")
-    task_add.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint", "exploration"))
-    task_add.add_argument("--depends-on", nargs="*", metavar="ID")
-    task_add.add_argument("--imports", nargs="*", metavar="MODULE")
-    task_add.add_argument("--reductions", action="store_true", help="enable formal refutations for this task")
-    task_add.add_argument("--challenge-only", action="store_true", help="require explicit ID to claim")
-    task_add.add_argument("--dry-run", action="store_true", help="validate and run Lean check without saving")
-    task_upd = task_ops.add_parser("update", help="update mutable metadata of a dynamic task")
-    task_upd.add_argument("gap", help="dynamic task ID")
-    task_upd.add_argument("--problem", default="goldbach")
-    task_upd.add_argument("--file", help="JSON patch file")
-    task_upd.add_argument("--zh", help="Chinese plain_statement")
-    task_upd.add_argument("--en", help="English plain_statement")
-    task_upd.add_argument("--brief-zh", help="Chinese brief")
-    task_upd.add_argument("--brief-en", help="English brief")
-    task_upd.add_argument("--source", help="reference https:// URL")
-    task_upd.add_argument("--route", help="target track/route slug")
-    task_upd.add_argument("--program", help="program group")
-    task_upd.add_argument("--role", help="task role (or empty string to clear)")
-    task_upd.add_argument("--depends-on", nargs="*", metavar="ID")
-    task_upd.add_argument("--imports", nargs="*", metavar="MODULE")
-    task_upd.add_argument("--reductions", action=argparse.BooleanOptionalAction, default=None)
-    task_upd.add_argument("--challenge-only", action=argparse.BooleanOptionalAction, default=None)
-    task_close = task_ops.add_parser("close", help="close a dynamic task immediately (claims_closed=true)")
-    task_close.add_argument("gap", help="dynamic task ID")
-    task_close.add_argument("--problem", default="goldbach")
-    task_close.add_argument("--reason", default="", help="reason for closing")
-    task_close.add_argument("--keep-leases", action="store_true", help="do not release unsubmitted leases")
-    task_reopen = task_ops.add_parser("reopen", help="reopen a closed dynamic task")
-    task_reopen.add_argument("gap", help="dynamic task ID")
-    task_reopen.add_argument("--problem", default="goldbach")
-    task_export = task_ops.add_parser("export", help="export dynamic tasks and routes as JSON")
-    task_export.add_argument("--problem", default="goldbach")
-    task_export.add_argument("--out", help="optional output JSON file path")
-    route_parser = modes.add_parser("route", help="manage dynamic research routes")
-    route_ops = route_parser.add_subparsers(dest="route_op", required=True)
-    route_add = route_ops.add_parser("add", help="create a new dynamic route immediately")
-    route_add.add_argument("--problem", default="goldbach")
-    route_add.add_argument("--id", required=True, help="route slug")
-    route_add.add_argument("--title-zh", required=True)
-    route_add.add_argument("--title-en", required=True)
-    route_add.add_argument("--desc-zh", required=True)
-    route_add.add_argument("--desc-en", required=True)
-    route_add.add_argument("--feeds", nargs="*", default=[], metavar="ROUTE_ID")
     args = parser.parse_args()
-    if args.action == "task":
-        run_task_manage(args)
-        return
-    if args.action == "route":
-        run_route_manage(args)
-        return
     direct = args.action in ("submit", "status") and args.gap is not None
     if direct or args.action in ("prepare", "report", "renew-report"):
         ident = getattr(args, "gap", None)

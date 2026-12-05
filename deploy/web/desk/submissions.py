@@ -36,6 +36,7 @@ from .protocol import (
     fleet_pass,
     positive_id,
     sign_upload_ticket,
+    valid_folder_submission,
     verify_contributor_pass,
 )
 
@@ -119,13 +120,16 @@ class SubmissionsMixin:
                     payload["account_share"] = dict(share)
         return 200, {k: v for k, v in payload.items() if v is not None}
 
-    def _build_upload_ticket(self, conn, lease, github_uid, submission_id, source_sha256, kproof_sha256, sinfo, now):
+    def _submission_gap(self, conn, lease):
         gaps = reductions.catalogue(conn, self.gaps)
         gap_desc = gaps[lease["gap"]]
         if lease["target_module"]:
-            gap_desc = reductions.target(gap_desc, lease["target_module"])
+            return reductions.target(gap_desc, lease["target_module"])
+        return gap_desc
+
+    def _build_upload_ticket(self, gap_desc, lease, github_uid, submission_id, body, sinfo, now):
         return sign_upload_ticket(self.secret, {
-            "v": 1,
+            "v": 2 if "files" in body else 1,
             "problem": self.slug,
             "gap": lease["gap"],
             "kind": lease["kind"],
@@ -138,8 +142,8 @@ class SubmissionsMixin:
             "github_uid": github_uid,
             "submission_id": submission_id,
             **({"shared_rewards": True} if lease["reward_pool_id"] else {}),
-            "source_sha256": source_sha256,
-            "kproof_sha256": kproof_sha256,
+            "source_sha256": body["source_sha256"],
+            "kproof_sha256": body.get("kproof_sha256"),
             "throttled": bool(sinfo["throttled"]),
             "expires_at": now + UPLOAD_TICKET_SECONDS,
         })
@@ -192,6 +196,9 @@ class SubmissionsMixin:
     def _handle_private_submit(self, conn, body, digest, lease, github_uid, handle, auth, fleet, now):
         if auth is None and fleet is None:
             return error(401, "contributor_auth_required")
+        gap = self._submission_gap(conn, lease)
+        if "files" in body and not valid_folder_submission(body, lease["kind"], gap["file"]):
+            return error(400, "invalid_submission_files")
         source_sha256 = body.get("source_sha256")
         kproof_sha256 = body.get("kproof_sha256")
         if not isinstance(source_sha256, str) or not SHA256_HEX.fullmatch(source_sha256):
@@ -213,7 +220,7 @@ class SubmissionsMixin:
                 if any(agent[key] != lease[key] for key in agent):
                     return error(409, "submission_metadata_frozen")
                 ticket = self._build_upload_ticket(
-                    conn, lease, github_uid, lease["head"], source_sha256, kproof_sha256, sinfo, now
+                    gap, lease, github_uid, lease["head"], body, sinfo, now
                 )
                 return 200, {
                     "submitted": True,
@@ -256,7 +263,7 @@ class SubmissionsMixin:
             digest,
         ))
         ticket = self._build_upload_ticket(
-            conn, lease, github_uid, submission_id, source_sha256, kproof_sha256, sinfo, now
+            gap, lease, github_uid, submission_id, body, sinfo, now
         )
         return 200, {
             "submitted": True,
@@ -391,6 +398,10 @@ class SubmissionsMixin:
             ):
                 return error(409, "submission_key_conflict")
             elif existing["run_id"] is not None or existing["received_at"] is not None:
+                if "files" in body and not valid_folder_submission(
+                    body, existing["kind"], self._submission_gap(conn, existing)["file"]
+                ):
+                    return error(400, "invalid_submission_files")
                 try:
                     agent = agent_metadata(body.get("agent"))
                 except ValueError as exc:
@@ -476,6 +487,6 @@ class SubmissionsMixin:
                 if cutoff is not None and now >= cutoff:
                     return error(409, "reward_window_closed")
 
-            if "source_sha256" in body and body.get("pr") in (None, 0):
+            if "files" in body or ("source_sha256" in body and body.get("pr") in (None, 0)):
                 return self._handle_private_submit(conn, body, digest, lease, github_uid, handle, auth, fleet, now)
             return self._handle_pr_submit(conn, body, digest, lease, github_uid, now)

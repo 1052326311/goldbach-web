@@ -7,16 +7,16 @@ import json
 import re
 import sqlite3
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 try:
-    import dynamic_tasks
     import reductions
     from zhihu_oauth import BASE as ZHIHU_PATH
 except ImportError:
-    from .. import dynamic_tasks, reductions
+    from .. import reductions
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
+from .desk.protocol import submission_files_digest
 from .logging_util import emit_event
 
 
@@ -53,7 +53,8 @@ class PostRoutesMixin:
         app = self.APP
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            limit = 262144 if path == "/api/desk/assembly-complete" else 8192
+            submission = path in ("/api/desk/submit", "/api/desk/submit-direct")
+            limit = 262144 if submission or path == "/api/desk/assembly-complete" else 8192
             if not 1 <= size <= limit:
                 return self.reply(413, b'{"error":"invalid request size"}')
             self.connection.settimeout(10)
@@ -61,6 +62,8 @@ class PostRoutesMixin:
             body = json.loads(raw)
             if not isinstance(body, dict):
                 raise ValueError()
+            if submission and size > 8192 and "files" not in body:
+                return self.reply(413, b'{"error":"invalid request size"}')
             if path == "/api/desk/assembly-next" and slug == "goldbach":
                 if not desk.signed(self.headers.get("X-Goldbach-Signature", ""), raw):
                     return self.reply(401, b"{}")
@@ -177,7 +180,7 @@ class PostRoutesMixin:
         try:
             self.connection.settimeout(10)
             size = int(self.headers.get("Content-Length", "0"))
-            if not 1 <= size <= 262144:
+            if not 1 <= size <= 1024 * 1024:
                 return self.reply(413, b"{}")
             body = self.rfile.read(size)
             signature = "sha256=" + hmac.new(app.SECRET, body, hashlib.sha256).hexdigest()
@@ -200,6 +203,10 @@ class PostRoutesMixin:
             run_id = record["run_id"]
             attempt = record["run_attempt"]
             manifest = record["manifest"]
+            folder_verdict = verdict == "ACCEPTED" and isinstance(manifest, dict) and "files" in manifest
+            if size > 262144 and not folder_verdict:
+                return self.reply(413, b"{}")
+            files_digest = submission_files_digest(manifest["files"]) if folder_verdict else None
             head_sha = record.get("head_sha")
             if "head_sha" in record and (not isinstance(head_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", head_sha)):
                 raise ValueError()
@@ -256,7 +263,7 @@ class PostRoutesMixin:
                 conn.row_factory = sqlite3.Row
                 conn.execute("BEGIN IMMEDIATE")
                 lease_row = conn.execute(
-                    "SELECT pr, published_sha FROM goldbach_leases WHERE run_id = ? AND gap = ? AND kind = ? "
+                    "SELECT pr, published_sha, source_sha256 FROM goldbach_leases WHERE run_id = ? AND gap = ? AND kind = ? "
                     "AND (? IS NULL OR head = ? OR published_sha = ?)"
                     " AND NOT EXISTS (SELECT 1 FROM goldbach_check_failures f WHERE f.run_id=goldbach_leases.run_id)"
                     " AND ((? = 'prove' AND (? IS NULL OR target_module IS NULL)) OR target_module = ?)",
@@ -264,6 +271,8 @@ class PostRoutesMixin:
                 ).fetchone()
                 if (desk is not app.DESK or head_sha is not None) and lease_row is None:
                     return self.reply(409, b'{"error":"no matching authorized run"}')
+                if folder_verdict and (lease_row is None or lease_row["source_sha256"] != files_digest):
+                    return self.reply(409, b'{"error":"submission files digest mismatch"}')
                 stored_record = record
                 stored_body = body
                 if lease_row is not None and lease_row["pr"] == 0 and verdict != "ACCEPTED":
@@ -311,74 +320,17 @@ class PostRoutesMixin:
             app.invalidate_desk_cache(desk, verdicts=True)
         self.reply(200, b'{"status":"stored"}')
 
-    def _manage_dynamic(self, path, slug, query, *, method="POST"):
-        app = self.APP
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-            allow_empty = method == "POST" and (path.endswith("/close") or path.endswith("/reopen"))
-            if size < 0 or size > dynamic_tasks.MAX_BODY_BYTES or (size == 0 and not allow_empty):
-                return self.reply(413 if size > dynamic_tasks.MAX_BODY_BYTES else 400, b'{"error":"invalid request size"}')
-            self.connection.settimeout(35)
-            raw = self.rfile.read(size) if size > 0 else b"{}"
-            body = json.loads(raw)
-            if not isinstance(body, dict):
-                raise ValueError()
-        except (ValueError, TypeError, KeyError, OSError):
-            return self.reply(400, b'{"error":"invalid request body"}')
-        now = int(time.time())
-        try:
-            if method == "POST" and path == "/api/tasks/manage":
-                dry_run = parse_qs(query).get("dry_run", ["0"])[0] in {"1", "true", "yes"}
-                status, result = dynamic_tasks.create_tasks(
-                    app, body, self.headers, now, default_problem=slug, dry_run=dry_run
-                )
-            elif method == "POST" and path == "/api/routes/manage":
-                status, result = dynamic_tasks.create_route(app, body, self.headers, now, default_problem=slug)
-            elif method == "PATCH" and path.startswith("/api/tasks/manage/"):
-                task_id = path.removeprefix("/api/tasks/manage/")
-                if not dynamic_tasks.TASK_ID_RE.fullmatch(task_id):
-                    return self.reply(400, b'{"error":"invalid_task_id"}')
-                status, result = dynamic_tasks.update_task(app, task_id, body, self.headers, now)
-            elif method == "POST" and path.startswith("/api/tasks/manage/"):
-                match = re.fullmatch(r"/api/tasks/manage/(L-[a-z0-9]+(?:-[a-z0-9]+)*)/(update|close|reopen)", path)
-                if not match:
-                    return self.reply(404, b'{"error":"unknown_endpoint"}')
-                task_id, action = match[1], match[2]
-                if action == "update":
-                    status, result = dynamic_tasks.update_task(app, task_id, body, self.headers, now)
-                else:
-                    status, result = dynamic_tasks.set_task_closed(
-                        app, task_id, body, self.headers, now, closed=(action == "close")
-                    )
-            else:
-                return self.reply(404, b"{}")
-        except sqlite3.Error as error:
-            app.METRICS.record_sqlite_error()
-            emit_event("sqlite_error", level="ERROR", desk=slug, detail=f"dynamic_manage: {error}")
-            return self.reply(503, b'{"error":"task store temporarily unavailable"}')
-        return self.reply(status, json.dumps(result, ensure_ascii=False).encode())
-
-    def do_PATCH(self):
-        url = urlsplit(self.path)
-        desk, path, slug = self.scope(url.path)
-        if desk is not None and path.startswith("/api/tasks/manage/"):
-            return self._manage_dynamic(path, slug, url.query, method="PATCH")
-        return self.reply(404, b"{}")
-
     def do_POST(self):
-        url = urlsplit(self.path)
         if self.path == "/api/presence":
             visitor = self.headers.get("X-Goldbach-Visit", "")
             if not re.fullmatch(r"[0-9a-f]{32}", visitor):
                 return self.reply(400, b'{"error":"invalid presence identifier"}')
             return self.reply_presence(visitor)
-        if url.path == "/api/track":
+        if urlsplit(self.path).path == "/api/track":
             return self.track_post()
         if self.path.startswith(ZHIHU_PATH + "/"):
-            return self.zhihu_request(url.path)
-        desk, path, slug = self.scope(url.path)
-        if desk is not None and (path == "/api/tasks/manage" or path.startswith("/api/tasks/manage/") or path == "/api/routes/manage"):
-            return self._manage_dynamic(path, slug, url.query, method="POST")
+            return self.zhihu_request(urlsplit(self.path).path)
+        desk, path, slug = self.scope(self.path)
         if desk is not None and path.startswith("/api/desk/"):
             return self.desk_post(desk, path, slug)
         if slug != "goldbach" or path != "/api/verdict":
