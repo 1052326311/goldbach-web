@@ -166,11 +166,35 @@ class Desk(
                 if len(targets) == 1:
                     self.refutation_targets[gap_id] = targets[0]
         self.secret = secret
+        self.external_resolved_fn = None
+        self.global_graph_fn = None
         self.display_db = Path(db_path).with_name("task-display.sqlite3")
         _schema.init_display_db(self.display_db)
         self.moderation_db = Path(db_path).with_name("actor-moderation.sqlite3")
         _schema.init_moderation_db(self.moderation_db)
         _schema.init_desk_db(self, openings)
+
+    def all_resolved_gaps(self, conn):
+        local = self.resolved_gaps(conn)
+        return local | self.external_resolved_fn() if self.external_resolved_fn is not None else local
+
+    def global_graph(self):
+        return self.global_graph_fn() if self.global_graph_fn is not None else (self.gaps, None)
+
+    def superseded_static_gaps(self, all_resolved):
+        gg, gd = self.global_graph()
+        return reductions.superseded_static_tasks(self.gaps, all_resolved, global_gaps=gg, global_dependents=gd)
+
+    def dispatch_context(self, conn, gaps, refs):
+        proved = self.resolved_gaps(conn)
+        all_resolved = proved | (self.external_resolved_fn() if self.external_resolved_fn is not None else set())
+        gg, gd = self.global_graph()
+        superseded = reductions.superseded_static_tasks(self.gaps, all_resolved, global_gaps=gg, global_dependents=gd)
+        metrics = reductions.task_dispatch_metrics(
+            gaps, all_resolved, set(refs), reductions.live_cut_children(conn),
+            global_gaps=gg, global_dependents=gd, superseded_ids=superseded,
+        )
+        return proved, superseded, metrics
 
     @contextmanager
     def transaction(self, write=False):

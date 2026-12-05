@@ -146,17 +146,28 @@ class GetRoutesMixin:
         query = parse_qs(url.query, keep_blank_values=True)
         limit = query.get("limit", ["20"])
         offset = query.get("offset", ["0"])
+        ready_only = query.get("ready_only", ["0"])
+        include_challenges = query.get("include_challenges", ["0"])
+        full_statement = query.get("full_statement", ["0"])
         if (
-            not set(query) <= {"limit", "offset"}
+            not set(query) <= {"limit", "offset", "ready_only", "include_challenges", "full_statement"}
             or len(offset) != 1
             or not re.fullmatch(r"[0-9]{1,6}", offset[0])
             or len(limit) != 1
             or not re.fullmatch(r"[1-9][0-9]{0,2}", limit[0])
             or not 1 <= int(limit[0]) <= 100
+            or any(len(flag) != 1 or flag[0] not in {"0", "1"} for flag in (ready_only, include_challenges, full_statement))
         ):
             return self.reply(400, b'{"error":"invalid limit"}')
         try:
-            return self.public_json(app.available_tasks_cached(desk, int(limit[0]), int(offset[0])))
+            return self.public_json(app.available_tasks_cached(
+                desk,
+                int(limit[0]),
+                int(offset[0]),
+                ready_only=(ready_only[0] == "1"),
+                include_challenges=(include_challenges[0] == "1"),
+                full_statement=(full_statement[0] == "1"),
+            ))
         except sqlite3.Error:
             return self.reply(503, b'{"error":"tasks unavailable"}')
 

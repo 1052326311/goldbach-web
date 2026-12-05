@@ -171,3 +171,51 @@ test('renders settled fallback when no standalone lease score exists and empty h
   assert.match(settledHtml, /由子题组合证明结案/);
   assert.match(settledHtml, /暂无认领记录/);
 });
+
+test('renders cross-desk dependencyEvidence and static_reductions from bundled site.js', () => {
+  const depFnMatch = siteSource.match(/function dependencyEvidence\(gap\)\s*\{[\s\S]*?\r?\n  return block;\r?\n\}/);
+  assert.ok(depFnMatch, 'dependencyEvidence(gap) should exist in site.js');
+  const cutFnMatch = siteSource.match(/function cutEvidence\(gap\)\s*\{[\s\S]*?\r?\n  return block;\r?\n\}/);
+  assert.ok(cutFnMatch, 'cutEvidence(gap) should exist in site.js');
+
+  const context = {
+    lang: 'zh',
+    locale: 'zh-CN',
+    topic: 'goldbach',
+    repository: 'https://github.com/CGandGameEngineLearner/goldbach-proofs',
+    strings: { pointsUnit: '分' },
+    Array,
+    Boolean,
+    Number,
+    encodeURIComponent,
+    element: makeDomNode,
+    anchor: (label, href, cls) => Object.assign(makeDomNode('a', label, cls), { href }),
+    taskLink: (id, label = id, prob = null) => Object.assign(makeDomNode('a', label), { href: `${prob || 'goldbach'}:${id}` }),
+    runLink: () => makeDomNode('a', 'run'),
+    closedClaimLabel: (g) => g?.claims_closed_reason === 'superseded_by_parent' ? '下游目标已解决 · 停止认领' : '已停止新领取',
+  };
+  vm.runInNewContext(depFnMatch[0] + '\n' + cutFnMatch[0], context);
+
+  const sampleGap = {
+    id: 'L-goldbach-top',
+    depends_on: ['L-twin-primes-a'],
+    dependents: ['L-goldbach-end'],
+    static_reductions: [{ inputs: ['L-twin-primes-a'], bridge: 'L-goldbach-bridge' }],
+    dependency_nodes: {
+      'L-twin-primes-a': { id: 'L-twin-primes-a', problem: 'twin-primes', proved: true, plain_statement: { zh: '跨台前置' } },
+      'L-goldbach-bridge': { id: 'L-goldbach-bridge', problem: 'goldbach', proved: false, plain_statement: { zh: '桥接引理' } },
+      'L-goldbach-end': { id: 'L-goldbach-end', problem: 'goldbach', proved: false, plain_statement: { zh: '终点目标' } },
+    },
+  };
+  const depHtml = context.dependencyEvidence(sampleGap).outerHTML;
+  assert.match(depHtml, /上游依赖（1）/);
+  assert.match(depHtml, /跨台前置/);
+  assert.match(depHtml, /\[twin-primes\]/);
+  assert.match(depHtml, /下游影响（1）/);
+  assert.match(depHtml, /终点目标/);
+
+  const cutHtml = context.cutEvidence(sampleGap).outerHTML;
+  assert.match(cutHtml, /静态归约 · 已证条件 1\/2/);
+  assert.match(cutHtml, /已证 · 输入前提 · /);
+  assert.match(cutHtml, /待证 · 桥接蕴涵 · /);
+});

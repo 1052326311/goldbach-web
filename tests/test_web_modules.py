@@ -468,3 +468,150 @@ class WebModulesTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_board_dag_sorting_cross_desk_detail_and_pr23_points_preservation(self):
+        from types import SimpleNamespace
+        from deploy import reductions as red_mod
+        from deploy.desk import Desk
+        from web import board as board_mod
+
+        stalled_cut = next(iter(red_mod.STALLED_CUT_CLAIMS_CLOSED))
+        secret = b"test-secret"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            g_gaps = [
+                {
+                    "id": "L-goldbach-ready-busy",
+                    "statement": "∀ n : ℕ, n = n",
+                    "role": "lemma",
+                    "plain_statement": {"zh": "繁忙就绪题", "en": "Busy ready"},
+                    "brief": {"zh": "简述1", "en": "Brief 1"},
+                },
+                {
+                    "id": "L-goldbach-ready-free",
+                    "statement": "∀ m : ℕ, m = m",
+                    "role": "lemma",
+                    "plain_statement": {"zh": "空闲就绪题", "en": "Free ready"},
+                },
+                {
+                    "id": "L-goldbach-blocked",
+                    "statement": "∀ k : ℕ, k = k",
+                    "role": "lemma",
+                    "depends_on": ["L-twin-primes-base"],
+                    "plain_statement": {"zh": "跨台依赖题", "en": "Cross-desk dep"},
+                },
+                {
+                    "id": "L-goldbach-challenge",
+                    "statement": "∀ c : ℕ, c = c",
+                    "role": "target",
+                    "challenge_only": True,
+                    "plain_statement": {"zh": "挑战题", "en": "Challenge"},
+                },
+                {
+                    "id": "L-goldbach-aux-retire",
+                    "statement": "∀ a : ℕ, a = a",
+                    "role": "lemma",
+                    "plain_statement": {"zh": "待退役辅助", "en": "Aux retire"},
+                },
+                {
+                    "id": "L-goldbach-parent-done",
+                    "statement": "∀ p : ℕ, p = p",
+                    "role": "target",
+                    "depends_on": ["L-goldbach-aux-retire"],
+                    "plain_statement": {"zh": "已完成母题", "en": "Done parent"},
+                },
+            ]
+            t_gaps = [
+                {
+                    "id": "L-twin-primes-base",
+                    "statement": "True",
+                    "role": "lemma",
+                    "plain_statement": {"zh": "孪生素数前置", "en": "Twin primes base"},
+                }
+            ]
+            g_desk = Desk(root / "verdicts.sqlite3", g_gaps, secret, slug="goldbach")
+            t_desk = Desk(root / "twin-primes.sqlite3", t_gaps, secret, slug="twin-primes")
+            desks = {"goldbach": g_desk, "twin-primes": t_desk}
+            cache = BoardCache()
+            for d in desks.values():
+                d.external_resolved_fn = board_mod.external_resolved_for(cache, desks, d)
+                d.global_graph_fn = lambda: board_mod.global_graph_snapshot(cache, desks)
+
+            # Mark L-goldbach-parent-done proved and insert a PR #23 closed cut task on g_desk.
+            cut_desc = json.dumps({
+                "id": stalled_cut,
+                "statement": "True ∧ True",
+                "module": "Conjectures.Cuts.Task" + stalled_cut.removeprefix("L-goldbach-cut-"),
+                "file": "lean/Conjectures/Cuts/Task" + stalled_cut.removeprefix("L-goldbach-cut-") + ".lean",
+                "imports": [],
+                "plain_statement": {"zh": "停滞拆题", "en": "Stalled cut"},
+            })
+            with g_desk.transaction(write=True) as conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS verdicts (run_id INTEGER, attempt INTEGER, body BLOB)")
+                conn.execute(
+                    "INSERT INTO verdicts VALUES (1, 1, ?)",
+                    (json.dumps({"lemma_id": "L-goldbach-parent-done", "verdict": "ACCEPTED", "kind": "prove"}).encode(),),
+                )
+                conn.execute("INSERT INTO cut_tasks VALUES (?, ?)", (stalled_cut, cut_desc))
+                conn.execute("INSERT INTO reductions VALUES (50, 'L-goldbach-ready-free', 'Conjectures.Cuts.Cut50', 'live', NULL)")
+                conn.execute("INSERT INTO cut_premises VALUES (50, 1, ?)", (stalled_cut,))
+                conn.execute("INSERT INTO goldbach_task_openings VALUES (?, ?)", (stalled_cut, 1000))
+
+            # Simulate 3 reported_users working on L-goldbach-ready-busy via heartbeat display DB.
+            import time as _time
+            now = int(_time.time())
+            busy_sha = red_mod.digest("∀ n : ℕ, n = n")
+            from contextlib import closing as _closing
+            import sqlite3 as _sqlite3
+            with _closing(_sqlite3.connect(g_desk.display_db)) as dconn, dconn:
+                for uid in (1, 2, 3):
+                    dconn.execute(
+                        "INSERT INTO task_display_leases(github_uid, desk, gap, statement_sha256, created_at, renewed_at, expires_at, handle, credited_hours) "
+                        "VALUES (?, 'goldbach', 'L-goldbach-ready-busy', ?, ?, ?, ?, ?, 0)",
+                        (uid, busy_sha, now, now, now + 180, f"user{uid}"),
+                    )
+
+            app = SimpleNamespace(
+                DESK=g_desk,
+                DESKS=desks,
+                BOARD_CACHE=cache,
+                RELEASE_SHA="a" * 40,
+                GOLDBACH_CATALOGUE={"tracks": [], "gaps": g_gaps},
+                TASK_ROUTE={},
+                ZHIHU=SimpleNamespace(public_profiles=lambda handles: {}),
+                gap_desk=lambda gid: g_desk if gid in g_desk.gaps else (t_desk if gid in t_desk.gaps else None),
+            )
+            app.research_status = lambda desk, **kw: board_mod.research_status(app, desk, **kw)
+
+            # 1) available_tasks_cached excludes challenge_only by default, ranks reported_users load, and returns metadata.
+            listing = board_mod.available_tasks_cached(app, g_desk, 20)
+            ids = [t["id"] for t in listing["tasks"]]
+            self.assertNotIn("L-goldbach-challenge", ids)
+            self.assertNotIn("L-goldbach-aux-retire", ids)
+            self.assertEqual(ids[0], "L-goldbach-ready-free")
+            self.assertLess(ids.index("L-goldbach-ready-free"), ids.index("L-goldbach-ready-busy"))
+            self.assertNotIn("statement", listing["tasks"][0])
+            self.assertIn("statement_preview", listing["tasks"][0])
+
+            # 2) ready_only / include_challenges / full_statement flags work accurately.
+            ready_list = board_mod.available_tasks_cached(app, g_desk, 20, ready_only=True, full_statement=True)
+            self.assertNotIn("L-goldbach-blocked", [t["id"] for t in ready_list["tasks"]])
+            self.assertIn("statement", ready_list["tasks"][0])
+            with_ch = board_mod.available_tasks_cached(app, g_desk, 20, include_challenges=True)
+            self.assertIn("L-goldbach-challenge", [t["id"] for t in with_ch["tasks"]])
+
+            # 3) Points frozen on superseded_by_parent, NOT frozen on PR #23 closed cut!
+            status_data = board_mod.board_snapshot(app, g_desk)
+            by_id = {g["id"]: g for g in status_data["gaps"]}
+            self.assertIsNone(by_id["L-goldbach-aux-retire"]["points"])
+            self.assertIsNotNone(by_id[stalled_cut]["points"])
+
+            # 4) Cross-desk dependents and dependency_nodes populated on task_detail_cached.
+            detail_t = board_mod.task_detail_cached(app, t_desk, "L-twin-primes-base")
+            self.assertIn("L-goldbach-blocked", detail_t["dependents"])
+            self.assertEqual(detail_t["dependency_nodes"]["L-goldbach-blocked"]["problem"], "goldbach")
+
+            # 5) BoardCache.invalidate(..., verdicts=False) clears global_graph cache.
+            self.assertIsNotNone(cache.global_graph)
+            cache.invalidate(g_desk, verdicts=False, desks=desks)
+            self.assertIsNone(cache.global_graph)

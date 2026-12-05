@@ -18,6 +18,7 @@ from pathlib import Path
 DEPLOY_DIR = Path(__file__).resolve().parents[1] / "deploy"
 if str(DEPLOY_DIR) not in sys.path:
     sys.path.insert(0, str(DEPLOY_DIR))
+from web.dep_overlay import build_dependency_overlay, empty_overlay
 from web.graph import build_fact_graph_db
 
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -157,7 +158,21 @@ def activate(root, db, sha, evidence, keep=4):
             verified_bytes = json.dumps(verified_map, sort_keys=True).encode("utf-8")
             (stage/"verified-imports.json").write_bytes(verified_bytes)
             (stage/"proof-base-revision").write_text(hashlib.sha256(verified_bytes).hexdigest()[:16], encoding="ascii")
-            build_fact_graph_db(stage/"fact-graph.sqlite", parsed["gaps.json"], parsed["problems.json"], verified_map)
+            try:
+                overlay = build_dependency_overlay(db, sha, parsed["gaps.json"], parsed["problems.json"])
+            except Exception as exc:
+                print(f"Warning: dependency overlay build failed for {sha[:12]}: {exc}", file=sys.stderr)
+                overlay = empty_overlay(sha)
+            (stage/"dependency-overlay.json").write_bytes(
+                json.dumps(overlay, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            )
+            build_fact_graph_db(
+                stage/"fact-graph.sqlite",
+                parsed["gaps.json"],
+                parsed["problems.json"],
+                verified_map,
+                overlay=overlay,
+            )
             current=root/"current"
             history=json.loads((current/"history.json").read_bytes()) if (current/"history.json").exists() else []
             import datetime

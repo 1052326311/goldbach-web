@@ -1021,20 +1021,31 @@ def catalogue_status(problem, cache_dir):
                      for i, (ident, generated, digest) in enumerate(manifest)]}
 
 
-def list_tasks(problem, limit):
+def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, full_statement=False):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     opener = urllib.request.build_opener(NoRedirect())
 
     tasks = []
+    payload = None
     while len(tasks) < limit:
         path = f"/api/tasks?limit={min(100, limit - len(tasks))}"
         if tasks:
             path += f"&offset={len(tasks)}"
+        if ready_only:
+            path += "&ready_only=1"
+        if include_challenges:
+            path += "&include_challenges=1"
+        if full_statement:
+            path += "&full_statement=1"
         payload = load_public_json(opener, SITE + prefix + path)
-        tasks.extend(payload["tasks"])
-        if not payload["tasks"] or len(tasks) >= payload["available"]:
+        if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
+            raise ValueError("Task desk returned malformed JSON payload")
+        batch = payload["tasks"]
+        tasks.extend(batch)
+        available = payload.get("available")
+        if not batch or (isinstance(available, int) and len(tasks) >= available):
             break
-    return {**payload, "tasks": tasks}
+    return {**(payload or {"problem": problem, "available": 0}), "tasks": tasks}
 
 
 def matching_task(gap, expected, kind, problem):
@@ -2069,6 +2080,12 @@ def main():
     listing = modes.add_parser("tasks", help="list available tasks without making a claim")
     listing.add_argument("--problem", default="goldbach", help="problem slug, e.g. twin-primes")
     listing.add_argument("--limit", type=int, default=20)
+    listing.add_argument("--ready-only", action="store_true",
+                         help="only include DAG-ready tasks whose prerequisites are all proved")
+    listing.add_argument("--include-challenges", action="store_true",
+                         help="include challenge_only open research problems in the listing")
+    listing.add_argument("--full-statement", action="store_true",
+                         help="include the full Lean statement text instead of a preview")
     catalogue = modes.add_parser("catalogue-status", help="read public proof and assignment status using a cached manifest")
     catalogue.add_argument("--problem", default="goldbach")
     modes.add_parser("open-pr", help="open a legacy route-labelled proof PR after pushing the branch")
@@ -2178,8 +2195,14 @@ def main():
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem) or args.limit < 1:
             parser.error("Provide a valid problem slug and a positive limit.")
         try:
-            tasks = list_tasks(args.problem, args.limit)
-        except urllib.error.URLError as error:
+            tasks = list_tasks(
+                args.problem,
+                args.limit,
+                ready_only=args.ready_only,
+                include_challenges=args.include_challenges,
+                full_statement=args.full_statement,
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
             parser.exit(1, f"Could not read the {args.problem} task desk: {error}\n")
         print(json.dumps(tasks, ensure_ascii=False))
         return

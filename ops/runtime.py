@@ -26,6 +26,7 @@ import re
 WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
 from web import static_release
+from web.dep_overlay import load_dependency_overlay
 from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
 from web.logging_util import classify_client, get_jsonl_logger, hash_client_ip
 from web.registry import build_registry_payload, render_cli_bytes
@@ -85,8 +86,9 @@ def request_handler():
                     if not cached_graph.is_file():
                         gaps_doc=json.loads((snapshot/"gaps.json").read_bytes()) if (snapshot/"gaps.json").is_file() else {}
                         problems_doc=json.loads((snapshot/"problems.json").read_bytes()) if (snapshot/"problems.json").is_file() else {}
+                        overlay=load_dependency_overlay(snapshot)
                         tmp_graph=cache_dir/f".fact-graph-{catalogue_rev[:16]}.tmp"
-                        build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map)
+                        build_fact_graph_db(tmp_graph,gaps_doc,problems_doc,verified_imports_map,overlay=overlay)
                         os.replace(tmp_graph,cached_graph)
                     graph_db_path=cached_graph
                 except (OSError,ValueError):

@@ -6,7 +6,7 @@
  *            与 `taskClaimMetrics`（共享奖池截止与平分状态、近 3 分钟心跳报备人数、历史认领状态 chips）。
  */
 
-import { eventTime, lang, locale, repository, strings } from './config.mjs';
+import { eventTime, lang, locale, repository, strings, topic } from './config.mjs';
 import { anchor, closedClaimLabel, element, runLink, taskLink } from './dom.mjs';
 
 export function cutEvidence(gap) {
@@ -16,7 +16,9 @@ export function cutEvidence(gap) {
     cuts_closed: zh ? '已暂停新的拆题' : 'New cuts are paused',
     cut_depth_limit: zh ? '已到拆题深度上限' : 'Cut depth limit reached',
     cut_limit: zh ? '有效拆法数已达上限' : 'Live cut limit reached',
-    claims_closed: closedClaimLabel(),
+    cut_inactive: zh ? '所属拆法已停用' : 'Cut branch is inactive',
+    superseded_by_parent: zh ? '下游目标已由其他路径解决' : 'Downstream target already settled',
+    claims_closed: closedClaimLabel(gap),
     settled: zh ? '此题已结案' : 'This task is settled'
   };
   const states = {
@@ -85,6 +87,33 @@ export function cutEvidence(gap) {
     }
     block.append(row);
   }
+  const staticReds = Array.isArray(gap.static_reductions) ? gap.static_reductions : [];
+  for (const red of staticReds) {
+    const inputs = Array.isArray(red.inputs) ? red.inputs : [];
+    const bridgeId = red.bridge;
+    const allPremises = bridgeId ? [...inputs, bridgeId] : inputs;
+    const nodes = gap.dependency_nodes || {};
+    const provedCount = allPremises.filter(id => nodes[id]?.proved || nodes[id]?.resolved).length;
+    const row = element('p', (zh ? '静态归约' : 'Static reduction') +
+      (allPremises.length ? ` · ${zh ? '已证条件' : 'Proved conditions'} ${provedCount}/${allPremises.length}` : ''));
+    const list = element('ul');
+    for (const id of allPremises) {
+      const node = nodes[id];
+      const isBridge = id === bridgeId;
+      const done = Boolean(node?.proved || node?.resolved);
+      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Unproved');
+      const roleLabel = isBridge ? (zh ? '桥接蕴涵' : 'Bridge') : (zh ? '输入前提' : 'Premise');
+      const item = element('li', `${stateLabel} · ${roleLabel} · `);
+      const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
+      link.title = id;
+      item.append(link);
+      if (node?.problem && node.problem !== (topic || 'goldbach')) {
+        item.append(' [' + node.problem + ']');
+      }
+      list.append(item);
+    }
+    block.append(row, list);
+  }
   if (gap.assembly) {
     const details = element('details');
     details.append(element('summary', zh ? '父题组合证明与贡献者' : 'Composed proof and contributors'));
@@ -98,6 +127,38 @@ export function cutEvidence(gap) {
     details.append(element('pre', gap.assembly.source));
     block.append(details);
   }
+  return block;
+}
+
+export function dependencyEvidence(gap) {
+  const deps = Array.isArray(gap.depends_on) ? gap.depends_on : [];
+  const dependents = Array.isArray(gap.dependents) ? gap.dependents : [];
+  if (!deps.length && !dependents.length) return '';
+  const zh = lang === 'zh';
+  const currentProblem = topic || 'goldbach';
+  const nodes = gap.dependency_nodes || {};
+  const block = element('div', undefined, 'detail-context detail-dependencies');
+  const renderGroup = (title, ids) => {
+    if (!ids.length) return;
+    block.append(element('p', title));
+    const list = element('ul');
+    for (const id of ids) {
+      const node = nodes[id];
+      const done = Boolean(node?.proved || node?.resolved);
+      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Open');
+      const item = element('li', stateLabel + ' · ');
+      const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
+      link.title = id;
+      item.append(link);
+      if (node?.problem && node.problem !== currentProblem) {
+        item.append(' [' + node.problem + ']');
+      }
+      list.append(item);
+    }
+    block.append(list);
+  };
+  renderGroup(zh ? `上游依赖（${deps.length}）` : `Prerequisites (${deps.length})`, deps);
+  renderGroup(zh ? `下游影响（${dependents.length}）` : `Supports (${dependents.length})`, dependents);
   return block;
 }
 
@@ -188,7 +249,7 @@ export function taskClaimMetrics(gap) {
     scoreValue = zh ? `共享奖池 ${fmt(pool.points)} 分` : `Pool · ${fmt(pool.points)} pts`;
     const cutoff = new Date(pool.closes_at * 1000).toLocaleString(locale);
     scoreSub = pool.finalized_at ? (zh ? '已平分' : 'Shares posted')
-      : gap.claims_closed ? closedClaimLabel()
+      : gap.claims_closed ? closedClaimLabel(gap)
       : Date.now() >= pool.closes_at * 1000 ? (zh ? '已截止，等待结算' : 'Closed · awaiting settlement')
       : (zh ? '交卷截止 ' : 'Submit before ') + cutoff;
     if (pool.opener_handle) scoreSub += (zh ? ' · 首解 @' : ' · First accepted @') + pool.opener_handle;
@@ -206,7 +267,7 @@ export function taskClaimMetrics(gap) {
     scoreValue = zh ? '已停止认领' : 'Claims closed';
     scoreSub = Number.isSafeInteger(gap.points)
       ? (zh ? `冻结前 ${fmt(gap.points)} 分` : `${fmt(gap.points)} pts before close`)
-      : closedClaimLabel();
+      : closedClaimLabel(gap);
   } else if (Number.isSafeInteger(gap.points)) {
     scoreValue = zh ? `当前 ${fmt(gap.points)} 分` : `Current ${fmt(gap.points)} pts`;
     scoreSub = zh ? '每满 3 分钟未解决 +1 分' : '+1 pt per 3 min unsolved';
@@ -224,7 +285,7 @@ export function taskClaimMetrics(gap) {
   } else if (isSettled) {
     currentSub = zh ? '此题已结案，无进行中认领' : 'Settled · no active claims';
   } else if (gap.claims_closed) {
-    currentSub = closedClaimLabel();
+    currentSub = closedClaimLabel(gap);
   } else {
     currentSub = zh ? '当前无人占用' : 'Currently unclaimed';
   }
