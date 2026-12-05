@@ -5,6 +5,10 @@
 - **Image**: `goldbach-prod:runtime` (built from `Goldbach-Proofs/goldbach-web` `main`, `mem_limit: 1024m`, `read_only: true`, `network_mode: host` for loopback proxy `127.0.0.1:7890` to `github.com` OAuth while binding zero TCP ports — inbound enters solely via the bind-mounted Unix socket).
 - **Dual slots**: `blue` (`/opt/goldbach-web-compose/blue/site.sock`) and `green` (`/opt/goldbach-web-compose/green/site.sock`), switched atomically via `/opt/goldbach-web-compose/active.sock` (~0.1s).
 
+## OSS and CDN
+
+Install the reviewed `compose.prod.yaml` and rebuild the production runtime image before enabling the publishers in the production environment file. Set `GOLDBACH_PUBLISH_ASSETS=1` for the frontend and `GOLDBACH_UPLOADS_CDN=1` for moderated logos. The `assets` job must complete before the candidate starts. Verify the candidate socket before switching traffic. To serve origin URLs while completing outstanding withdrawals, set both `GOLDBACH_STATIC_CDN=0` and `GOLDBACH_IMAGE_CDN=0` and keep the logo worker enabled. [Credentials, RAM scopes and local verification](../../README.md#public-images-and-frontend-releases)
+
 ## Stage B Cutover (Low-Traffic Window, After Team Rehearsal)
 1. Run an immediate consistent SQLite backup & verify:
    ```bash

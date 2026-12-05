@@ -187,10 +187,13 @@ def refresh_presence_counts():
 
 _PRESENCE_THREAD = Thread(target=refresh_presence_counts, name="presence-counts", daemon=True)
 _PRESENCE_THREAD.start()
+_LOGO_THREAD = sponsors.logo_publication.start(ZHIHU.db, sponsors.render_public_logo, _PRESENCE_STOP)
 
 
 def stop_background_threads(timeout=2.0):
     _PRESENCE_STOP.set()
+    if _LOGO_THREAD is not None:
+        _LOGO_THREAD.join(timeout=timeout)
     if _PRESENCE_THREAD.is_alive():
         _PRESENCE_THREAD.join(timeout=timeout)
 

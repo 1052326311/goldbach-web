@@ -143,6 +143,9 @@ def update():
     if before: link("previous","releases/"+before)
     try:
         check_dev(folder,sha)
+        if env == "production" and os.getenv("GOLDBACH_PUBLISH_ASSETS") == "1":
+            subprocess.run([sys.executable, "-B", str(folder / "tools/publish_frontend.py")],
+                           cwd=folder, check=True, timeout=600)
         select(sha)
     except Exception as exc:
         write_status(failed_sha=sha,error=str(exc)[:160],active_sha=before,rollback_to=before)

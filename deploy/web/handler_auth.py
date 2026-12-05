@@ -126,7 +126,7 @@ class AuthAndSponsorMixin:
         # Form pages must preserve Origin on same-site POSTs for CSRF validation.
         policy = "same-origin" if path != ZHIHU_PATH + "/callback" else "no-referrer"
         self.send_header("Referrer-Policy", policy)
-        image_sources = "'self' " + image_cdn.ORIGIN if image_cdn.enabled() else "'self'"
+        image_sources = "'self' " + image_cdn.ORIGIN if image_cdn.asset_url("goldbach-icon.svg") else "'self'"
         self.send_header(
             "Content-Security-Policy",
             f"default-src 'none'; img-src {image_sources}; style-src 'self' 'unsafe-inline'; script-src 'self'; "

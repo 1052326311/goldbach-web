@@ -240,7 +240,11 @@ def version_assets(asset_versions, page, prefix="", host=""):
                 # This sprite is read by fetch(). The CDN permits the production origin.
                 url = None
             target = url or f"{prefix}{name}?v={version}"
-            page = page.replace(f'"{prefix}{name}"', f'"{target}"')
+            if url and name in ("site.js", "share-card.js"):
+                page = page.replace(f'<script src="{prefix}{name}"',
+                                    f'<script src="{url}" data-site-script="{prefix}{name}"')
+            else:
+                page = page.replace(f'"{prefix}{name}"', f'"{target}"')
     icon = image_cdn.asset_url("goldbach-icon.svg")
     if icon and not image_cdn.asset_url("site.css"):
         # A newer local stylesheet can still use the published wordmark.

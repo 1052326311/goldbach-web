@@ -1,5 +1,25 @@
 services:
+  assets:
+    image: ${PROD_IMAGE:-goldbach-prod:runtime}
+    pull_policy: never
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "${PROD_UID:?}:${PROD_GID:?}"
+    environment:
+      GOLDBACH_PUBLISH_ASSETS: ${GOLDBACH_PUBLISH_ASSETS:-0}
+      GOLDBACH_STATIC_MANIFEST_DIR: /slot/.static-cdn
+      CREDENTIALS_DIRECTORY: /credentials
+    volumes:
+      - ${RELEASE_PATH:?}:/app:ro
+      - ${ASSET_CREDENTIALS_DIRECTORY:-${CREDENTIALS_DIRECTORY:?}}:/credentials:ro
+      - ${SLOT_PATH:?}:/slot:rw
+    entrypoint: ["/bin/sh", "-ec", 'if [ "$${GOLDBACH_PUBLISH_ASSETS}" = 1 ]; then exec python -B /app/tools/publish_frontend.py; fi']
   web:
+    depends_on:
+      assets:
+        condition: service_completed_successfully
     image: ${PROD_IMAGE:-goldbach-prod:runtime}
     pull_policy: never
     restart: unless-stopped
@@ -15,6 +35,9 @@ services:
     tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
     environment:
       WEB_ENV: production
+      GOLDBACH_UPLOADS_CDN: ${GOLDBACH_UPLOADS_CDN:-0}
+      GOLDBACH_STATIC_CDN: ${GOLDBACH_STATIC_CDN:-${GOLDBACH_PUBLISH_ASSETS:-0}}
+      GOLDBACH_STATIC_MANIFEST_DIR: /socket/.static-cdn
       GOLDBACH_IMAGE_CDN: ${GOLDBACH_IMAGE_CDN:-1}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://www.goldbach.tech}
       SITE_SHA: ${SITE_SHA:?}

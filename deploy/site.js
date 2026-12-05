@@ -2635,8 +2635,9 @@ function initDesktopChrome() {
 }
 
 function initClickTracker() {
-  const scriptSrc = document.currentScript?.src;
-  if (scriptSrc) setTrackEndpoint(new URL('api/track', scriptSrc));
+  const script = document.currentScript;
+  const siteScript = script?.dataset?.siteScript || script?.src;
+  if (siteScript) setTrackEndpoint(new URL('api/track', new URL(siteScript, document.baseURI)));
   document.addEventListener('click', event => {
     const shareBtn = event.target.closest?.('#share-card-download, [data-share-export]');
     if (shareBtn) {

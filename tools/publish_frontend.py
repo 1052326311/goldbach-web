@@ -1,0 +1,37 @@
+"""Publish the checked-in frontend for a production slot, or export a local release preview."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from deploy.web import static_release
+
+
+def publish_local(directory):
+    record = static_release.publish()
+    destination = Path(directory or os.environ.get("GOLDBACH_PREVIEW_DIR", ROOT / ".local" / "preview")).resolve()
+    # Render with an anonymous, disposable DB and no publisher credentials.
+    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG",
+                                           "GOLDBACH_PREVIEW_BASE_URL", "GOLDBACH_PREVIEW_DATA") if key in os.environ}
+    env["GOLDBACH_STATIC_MANIFEST_DIR"] = str(static_release.marker(record).parent.resolve())
+    html = subprocess.check_output([sys.executable, "-B", str(ROOT / "tools/render_frontend.py"), record["bundle"]], env=env)
+    destination.mkdir(parents=True, exist_ok=True)
+    with (destination / ".html-publish.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        static_release.atomic(destination / f"index-{record['bundle']}.html", html)
+        static_release.atomic(destination / "index.html", html)
+    print(f"Published {len(record['files'])} frontend assets. Preview: {destination / 'index.html'}")
+
+
+if __name__ == "__main__":
+    # Release archives already contain the CI-checked build. Their filesystem can be read-only.
+    release = static_release.publish()
+    print(f"Frontend release ready: {release['bundle']}")

@@ -55,7 +55,9 @@ def published_assets():
 
 
 def asset_url(name):
-    return published_assets().get(name) if enabled() else None
+    from . import static_release
+
+    return static_release.url(name) or (published_assets().get(name) if enabled() else None)
 
 
 # Revisions uploaded after the release receipt can become visible without deploying again.

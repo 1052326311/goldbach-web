@@ -18,9 +18,9 @@ from urllib.parse import urlsplit
 from PIL import Image, UnidentifiedImageError
 
 if __package__:
-    from .web import image_cdn
+    from .web import image_cdn, logo_publication
 else:
-    from web import image_cdn
+    from web import image_cdn, logo_publication
 
 DESK = "/auth/zhihu/sponsors"
 STYLE = "/sponsor-settings.css"
@@ -104,6 +104,7 @@ def setup(db):
                       WHERE kind='participant' AND participant_duplicate=0""")
         # An older table only gains the column above, so the kind index waits for the migration.
         db.execute("CREATE INDEX IF NOT EXISTS sponsor_kind ON sponsor_logos(kind,state,id)")
+        logo_publication.setup(db)
 
 
 def kind_param(value):
@@ -263,13 +264,13 @@ def coinitiator_lockup(path, lang, prefix):
         try:
             with closing(sqlite3.connect(path)) as db:
                 row = db.execute(
-                    f"SELECT id, revision, website FROM sponsor_logos "
+                    f"SELECT id, revision, website, {logo_publication.published_column()} FROM sponsor_logos "
                     f"WHERE state='approved' AND participant_duplicate=0 AND name='知乎科学' "
                     f"ORDER BY {DISPLAY_ORDER} LIMIT 1"
                 ).fetchone()
                 if row:
-                    ident, revision, website = row
-                    logo_path = image_cdn.logo_url(ident, revision, prefix)
+                    ident, revision, website, published = row
+                    logo_path = logo_publication.display_url(ident, revision, prefix, published)
                     if website:
                         co_url = website
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='links'").fetchone():
@@ -333,17 +334,17 @@ def footer_credit(path, lang, prefix):
 
 def wall(path, lang, prefix):
     with closing(sqlite3.connect(path)) as db:
-        rows = db.execute(f"SELECT id,name,website,kind,revision FROM sponsor_logos "
+        rows = db.execute(f"SELECT id,name,website,kind,revision,{logo_publication.published_column()} FROM sponsor_logos "
                           f"WHERE state='approved' AND participant_duplicate=0 ORDER BY {DISPLAY_ORDER}").fetchall()
     zh = lang == "zh"
     sections = []
     for kind, meta in KINDS.items():
         cards = []
-        for ident, name, website, row_kind, revision in rows:
+        for ident, name, website, row_kind, revision, published in rows:
             if (row_kind or "participant") != kind:
                 continue
             alt = escape(name) if website else ""
-            src = image_cdn.logo_url(ident, revision, prefix)
+            src = logo_publication.display_url(ident, revision, prefix, published)
             image = (f'<img loading="lazy" decoding="async" '
                      f'src="{src}" alt="{alt}">')
             if website:
