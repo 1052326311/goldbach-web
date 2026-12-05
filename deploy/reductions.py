@@ -169,6 +169,14 @@ TWIN_PRIME_CUT_CLAIMS_EXPLICIT = frozenset({
     "L-twin-primes-cut-37f3e636d2e8eeb1ebf7d2d4",
     "L-twin-primes-cut-3d694079f6ca95a5f8df60d0",
 })
+# Unsolved Goldbach cut IDs closed on 2026-12-05 after repeated failed verifications (OOM, timeouts).
+GOLDBACH_CUT_CLAIMS_CLOSED = frozenset({
+    "L-goldbach-cut-667935a6d7527be3ee921f31",
+    "L-goldbach-cut-8db46434cc03d5f1c40587a3",
+    "L-goldbach-cut-ac21cbfc6b3ea0da898faa58",
+    "L-goldbach-cut-b6957f6301c6d1967fb7545f",
+    "L-goldbach-cut-c354deaafbc0fa38d65bf988",
+})
 
 def cuts_enabled():
     """New cuts are frozen unless the desk process sets GOLDBACH_CUTS_ENABLED=1."""
@@ -253,7 +261,7 @@ def cut_descriptor(data):
     if (gap["id"] == "L-goldbach-cut-2227bc30cdcedfaeb5f95979"
             and gap.get("imports") == ["PEqualNP.Outside.L_goldbach_skirt_paired_annulus_kernel"]):
         gap["imports"] = ["Conjectures.Goldbach.SkirtPairedAnnulusKernel"]
-    if gap["id"] in CUT_CLAIMS_CLOSED or gap["id"] in TWIN_PRIME_CUT_CLAIMS_CLOSED:
+    if gap["id"] in CUT_CLAIMS_CLOSED or gap["id"] in TWIN_PRIME_CUT_CLAIMS_CLOSED or gap["id"] in GOLDBACH_CUT_CLAIMS_CLOSED:
         gap["claims_closed"] = True
     elif gap["id"] in CUT_CLAIMS_EXPLICIT or gap["id"] in TWIN_PRIME_CUT_CLAIMS_EXPLICIT:
         gap["challenge_only"] = True
