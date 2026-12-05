@@ -14,8 +14,9 @@ import sqlite3
 import time
 
 if __package__ and __package__.startswith("deploy."):
-    from ... import reductions
+    from ... import dynamic_tasks, reductions
 else:
+    import dynamic_tasks
     import reductions
 
 from ..logging_util import emit_event
@@ -198,12 +199,12 @@ class VerdictsMixin:
                 or ("kind" in body and lease["kind"] != body["kind"])
                 or (
                     (not dry_run and (lease["kind"] != "prove" or reductions.GENERATED_ID.fullmatch(gap) or body.get("module")))
-                    and (lease["target_module"] or self.gaps.get(gap, {}).get("module")) != body.get("module")
+                    and (lease["target_module"] or reductions.catalogue(conn, self.gaps).get(gap, {}).get("module")) != body.get("module")
                 )
                 or (
                     dry_run
                     and body.get("module") is not None
-                    and (lease["target_module"] or self.gaps.get(gap, {}).get("module")) != body.get("module")
+                    and (lease["target_module"] or reductions.catalogue(conn, self.gaps).get(gap, {}).get("module")) != body.get("module")
                 )
                 or reductions.digest(reductions.catalogue(conn, self.gaps).get(gap, {}).get("statement", "")) != expected_hash
             ):
@@ -442,12 +443,14 @@ class VerdictsMixin:
                 "SELECT gap,kind,statement_sha256 FROM goldbach_leases WHERE target_module=? ORDER BY rowid DESC LIMIT 1",
                 (module,),
             ).fetchone()
-            if not row:
-                return None
-            gap = reductions.catalogue(conn, self.gaps).get(row["gap"])
-            if not gap or reductions.digest(gap["statement"]) != row["statement_sha256"]:
-                return None
-            return {"kind": row["kind"], "gap": reductions.target(gap, module)}
+            if row:
+                gap = reductions.catalogue(conn, self.gaps).get(row["gap"])
+                if gap and reductions.digest(gap["statement"]) == row["statement_sha256"]:
+                    return {"kind": row["kind"], "gap": reductions.target(gap, module)}
+            dyn = dynamic_tasks.load_dynamic_task_by_module(conn, module)
+            if dyn is not None:
+                return {"kind": "prove", "gap": dyn}
+            return None
 
     def research_gaps(self, conn, gap_id=None):
         query = "SELECT gap,certificate FROM assembled_proofs"
@@ -458,9 +461,12 @@ class VerdictsMixin:
             gap = self.gaps.get(gap_id)
             if gap is None:
                 row = conn.execute("SELECT descriptor FROM cut_tasks WHERE id=?", (gap_id,)).fetchone()
-                if row is None:
-                    return
-                gap = reductions.cut_descriptor(row[0])
+                if row is not None:
+                    gap = reductions.cut_descriptor(row[0])
+                else:
+                    gap = dynamic_tasks.load_dynamic_task(conn, gap_id)
+                    if gap is None:
+                        return
             gaps = {gap_id: gap}
             query += " WHERE gap=?"
             params = (gap_id,)
