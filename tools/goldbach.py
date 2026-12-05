@@ -709,7 +709,7 @@ _GUARD_IMPORT_WORD = re.compile(r"(?:^|[^A-Za-z0-9_])import(?:[^A-Za-z0-9_]|$)")
 _GUARD_THEOREM_LINE = re.compile(r"^\s*(?:@\[(?:local )?simp\] )?(?:(?:private|protected) )?theorem ")
 
 
-_COMMUNITY_MODULE = re.compile(r"^Conjectures\.[A-Z][A-Za-z0-9]*\.[A-Z][A-Za-z0-9]*$")
+_COMMUNITY_MODULE = re.compile(r"Conjectures(?:\.[A-Z][A-Za-z0-9]*){2,}")
 
 
 BUNDLE_MAGIC = b"GBDL\x01"
@@ -718,7 +718,7 @@ BUNDLE_MAGIC = b"GBDL\x01"
 MAX_PROOF_BYTES = 2 * 1024 * 1024
 
 
-def local_check_proof(lean_bytes, gap, repo_root):
+def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_theorem=True):
     if not lean_bytes:
         raise SystemExit("REFUSED: the proof file is empty.")
     if len(lean_bytes) > MAX_PROOF_BYTES:
@@ -754,9 +754,10 @@ def local_check_proof(lean_bytes, gap, repo_root):
         community_ok = (
             bool(_COMMUNITY_MODULE.fullmatch(mod))
             and mod != gap.get("module")
+            and not (bundle_modules and mod.startswith(gap["module"] + "."))
             and (repo_root / "lean" / Path(*mod.split("."))).with_suffix(".lean").is_file()
         )
-        if not (base_ok or listed_ok or community_ok):
+        if not (mod in bundle_modules or base_ok or listed_ok or community_ok):
             raise SystemExit(
                 f"REFUSED: line {idx + 1}: import {mod} is not allowed "
                 "(use Mathlib, the pinned GRH modules, modules permitted by gap.imports, "
@@ -782,8 +783,43 @@ def local_check_proof(lean_bytes, gap, repo_root):
             )
         if _GUARD_THEOREM_LINE.match(line):
             theorems += 1
-    if theorems == 0:
+    if require_theorem and theorems == 0:
         raise SystemExit("REFUSED: the file holds no theorem declaration.")
+
+
+def read_submission_sources(repo_root, base, head, gap, kind):
+    raw = subprocess.check_output([
+        "git", "diff", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none",
+        "-z", base, head, "--",
+    ], cwd=repo_root)
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    changes = {path: meta.split() for meta, path in zip(fields[::2], fields[1::2])}
+    entry = gap["file"]
+    if len(changes) == 1 and entry in changes and changes[entry][-1] == "A":
+        source = (repo_root / entry).read_bytes()
+        local_check_proof(source, gap, repo_root)
+        return {entry: source}
+    if kind != "prove" or entry not in changes or not 2 <= len(changes) <= 64:
+        raise SystemExit("The task branch must add the assigned Lean file and up to 63 helper files.")
+    prefix = entry.removesuffix(".lean") + "/"
+    for path, (_, mode, _, _, status) in changes.items():
+        if (mode != "100644" or status != "A" or (path != entry and not path.startswith(prefix))
+                or not re.fullmatch(r"lean/(?:[A-Z][A-Za-z0-9]*/)*[A-Z][A-Za-z0-9]*\.lean", path)):
+            raise SystemExit(f"Unexpected change in proof folder submission: {path!r}")
+
+    modules = {path.removeprefix("lean/").removesuffix(".lean").replace("/", ".") for path in changes}
+    sources = {}
+    total = 0
+    for path in sorted(changes):
+        blob = changes[path][3]
+        size = int(subprocess.check_output(["git", "cat-file", "-s", blob], cwd=repo_root))
+        total += size
+        if not 1 <= size <= MAX_PROOF_BYTES or total > 8 * 1024 * 1024:
+            raise SystemExit(f"Proof folder exceeds source size limits or contains an empty file: {path}")
+        source = subprocess.check_output(["git", "cat-file", "blob", blob], cwd=repo_root)
+        local_check_proof(source, gap, repo_root, bundle_modules=modules, require_theorem=path == entry)
+        sources[path] = source
+    return sources
 
 
 def try_export_local_kproof(repo_root, gap, kind, out_path):
@@ -862,10 +898,18 @@ def try_export_local_kproof(repo_root, gap, kind, out_path):
     return True, None
 
 
-def write_bundle_gzip(dest_gz, lean_bytes, kproof_path=None):
+def write_bundle_gzip(dest_gz, lean_bytes, kproof_path=None, *, files=(), sources=None):
     kproof_len = kproof_path.stat().st_size if kproof_path is not None else 0
     with dest_gz.open("wb") as raw_out:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0) as gz:
+            if files:
+                gz.write(b"GBDL\x02" + struct.pack("<I", len(files)))
+                for item in files:
+                    path = item["path"].encode("utf-8")
+                    gz.write(struct.pack("<I", len(path)) + path)
+                    gz.write(bytes.fromhex(item["sha256"]) + struct.pack("<I", item["bytes"]))
+                    gz.write(sources[item["path"]])
+                return
             gz.write(BUNDLE_MAGIC)
             gz.write(struct.pack("<I", len(lean_bytes)))
             gz.write(lean_bytes)
@@ -1542,18 +1586,17 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
     if command("git", "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
-    expected_diff = "A\0" + state["gap"]["file"] + "\0"
-    diff = subprocess.check_output(
-        ["git", "diff", "--name-status", "-z", state["base"], head, "--"], encoding="utf-8"
-    )
-    if diff != expected_diff:
-        raise SystemExit("The task branch must add exactly the assigned Lean file.")
-
     repo_root = Path(command("git", "rev-parse", "--show-toplevel"))
-    proof_file = repo_root / state["gap"]["file"]
-    lean_bytes = proof_file.read_bytes()
-    local_check_proof(lean_bytes, state["gap"], repo_root)
-    source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
+    sources = read_submission_sources(repo_root, state["base"], head, state["gap"], state.get("kind", "prove"))
+    lean_bytes = sources[state["gap"]["file"]]
+    files = []
+    if len(sources) > 1:
+        files = [{"path": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                 for name, data in sources.items()]
+        canonical = json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        source_sha256 = hashlib.sha256(canonical).hexdigest()
+    else:
+        source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
 
     if state.get("submitted_head") == head and state.get("agent") != agent:
         raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values.")
@@ -1575,7 +1618,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
         temp_root = Path(temp_dir)
         kproof_path = None
         kproof_sha256 = None
-        if not no_kproof:
+        if not files and not no_kproof:
             candidate = temp_root / "proof.kproof"
             exported, note = try_export_local_kproof(
                 repo_root, state["gap"], state.get("kind", "prove"), candidate,
@@ -1596,6 +1639,8 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             "kproof_sha256": kproof_sha256,
             "agent": agent,
         }
+        if files:
+            body["files"] = files
         if state.get("direct"):
             gap = state["gap"]
             body.update(
@@ -1663,7 +1708,7 @@ def submit_private(path, state, agent, *, no_kproof=False, gist=None, challenge_
             return
 
         bundle_gz = temp_root / "submission.bundle.gz"
-        write_bundle_gzip(bundle_gz, lean_bytes, kproof_path)
+        write_bundle_gzip(bundle_gz, lean_bytes, kproof_path, files=files, sources=sources)
         upload_res = upload_private_bundle(receipt["upload_url"], receipt["upload_ticket"], bundle_gz)
 
     state["requested"]["uploaded"] = True

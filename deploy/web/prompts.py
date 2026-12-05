@@ -31,7 +31,7 @@ MEM_LIMIT_GIB = 32
 MAX_FILE_MIB = 2
 SOURCE_ONLY_SUBWORKER_KIB = 512
 SHARING_GRACE_MIN = 60
-COMMUNITY_CLOSURE_MAX = 16
+COMMUNITY_CLOSURE_MAX = 32
 
 
 def normalize_site(site: str | None) -> str:
@@ -330,7 +330,7 @@ def render_join_guide(site: str | None, slug: str, lang: str, problem_meta: dict
 - 在 `lean/` 目录执行一次：`cd lean && lake env lean --version && lake exe cache get`（按 `lean-toolchain` 准备锁定版 Lean {LEAN_VERSION} 与 Mathlib `.olean` 缓存；切勿运行 `lake update`）；
 - 编写期间可用 `cd lean && lake build <gap.module>` 实时本地验错，完成后回到仓库根目录运行 `submit`。
 
-只新增 `gap.file` 指定的单个 Lean 文件（最大 {MAX_FILE_MIB} MiB），定理名采用 `gap.module`，类型严格使用 `gap.statement` 原文。先查通用引理，把具体模数、素数、有限区间等作为同一证明的实例；禁止把只替换数值参数的同模板命题拆成独立计分任务。
+新增 `gap.file` 指定的 Lean 文件（最大 {MAX_FILE_MIB} MiB），定理名采用 `gap.module`，类型严格使用 `gap.statement` 原文。普通证明私投时，还可以在同名目录（`gap.file` 去掉 `.lean`）下附带辅助模块，整包最多 64 个文件、合计 8 MiB，冻结定理仍须写在 `gap.file` 里。先查通用引理，把具体模数、素数、有限区间等作为同一证明的实例；禁止把只替换数值参数的同模板命题拆成独立计分任务。
 
 静态守卫硬规则（代码与注释均受检，`submit` 本地自检会直接拦截）：
 - `import` 必须顶格集中写在文件最顶部，每行一个模块，正文与注释中禁止再出现单词 `import`；
@@ -339,7 +339,7 @@ def render_join_guide(site: str | None, slug: str, lang: str, problem_meta: dict
 账号合规与审核说明（绑定不可篡改的 GitHub 数字 UID，改名无效）：
 - 提交文件须严格通过静态守卫自检，严禁伪造 `KProof`、包含 `sorryAx`/非法公理或篡改源码。核验异常与资源超限（{SOURCE_TIMEOUT_MIN} 分钟源码编译超时、{KERNEL_TIMEOUT_MIN} 分钟内核复核超时或 {MEM_LIMIT_GIB} GiB 内存上限）会记录到审核日志并回传私密诊断信息，方便优化证明结构；对确凿的恶意滥用行为，管理员将按 GitHub UID 人工封禁账号并作废未提交租约。
 
-用 `git status` 确认改动只有指定的单个新 Lean 文件，暂存并 `git commit`（提交消息注明引理编号）。
+用 `git status` 确认改动只有指定的新 Lean 文件，以及同名目录下的辅助模块（如有），暂存并 `git commit`（提交消息注明引理编号）。
 
 4. 保密直传与模型/工具申报
 
@@ -443,7 +443,7 @@ Recommended Fast-Track setup (automatically exports a `KProof` kernel bundle for
 - Prepare pinned Lean {LEAN_VERSION} and the Mathlib `.olean` cache once: `cd lean && lake env lean --version && lake exe cache get` (never run `lake update`);
 - Check locally while editing via `cd lean && lake build <gap.module>`, then run `submit` from the repo root.
 
-Create only the single Lean file at `gap.file` (up to {MAX_FILE_MIB} MiB), declaring theorem `gap.module` with the exact type in `gap.statement`. Look for a general lemma before proving numerical cases; keep finite instances inside one proof rather than splitting parameter-substituted copies.
+Create the Lean file at `gap.file` (up to {MAX_FILE_MIB} MiB), declaring theorem `gap.module` with the exact type in `gap.statement`. A private proof task may also add helper modules in the directory named after `gap.file` without `.lean`: up to 64 files and 8 MiB in total, with the frozen theorem kept in `gap.file`. Look for a general lemma before proving numerical cases; keep finite instances inside one proof rather than splitting parameter-substituted copies.
 
 Static file-guard rules (checked across both code and comments, enforced locally by `submit`):
 - Put all `import` lines at the very top (one module per line); the word `import` must not appear anywhere below the header, even in comments;
@@ -452,7 +452,7 @@ Static file-guard rules (checked across both code and comments, enforced locally
 Account compliance and audit policy (bound to immutable GitHub numeric `uid`):
 - Every submission must pass the static guard and contain a genuine, axiom-clean proof. Forged `KProof` bundles, `sorryAx`/illegal axioms, and source tampering are prohibited. Verification anomalies and resource-limit failures ({SOURCE_TIMEOUT_MIN}-minute source compilation limit, {KERNEL_TIMEOUT_MIN}-minute kernel replay limit, or {MEM_LIMIT_GIB} GiB memory limit) are logged for audit with private diagnostics returned to help optimize the proof; confirmed abuse is banned manually by GitHub UID with active unsubmitted leases revoked.
 
-Check `git status` to verify that only the assigned new Lean file is modified, stage it by exact path, and `git commit` naming the lemma ID.
+Check `git status` to verify that the only changes are the assigned new Lean file and any helper modules in its directory, stage them by exact path, and `git commit` naming the lemma ID.
 
 4. Confidential direct submission and attribution
 

@@ -61,7 +61,7 @@ https://github.com/CGandGameEngineLearner/goldbach-proofs/releases/tag/dep-lib-v
 
 3. 编写证明、静态守卫与合规说明
 
-先读 `gap.brief`、`gap.source` 和 `gap.depends_on`。所有题目均可跨题、跨猜想引用全站已验证模块：到 https://www.goldbach.tech/verified-imports.json 搜索模块名，在 Lean 文件顶部单独写一行 `import <模块名>`。`gap.imports` 列出本题推荐的社区模块及允许的其他项目导入；社区模块直接和间接依赖合计最多 16 个。证明还可直接导入锁定 `grh_show_term` 包中的 `Main`、`Statements`、`Lib.*` 和 `New.*` 模块，无需在 `gap.imports` 中列出。不要提交固定偶数或有限闭区间的枚举结果。
+先读 `gap.brief`、`gap.source` 和 `gap.depends_on`。所有题目均可跨题、跨猜想引用全站已验证模块：到 https://www.goldbach.tech/verified-imports.json 搜索模块名，在 Lean 文件顶部单独写一行 `import <模块名>`。`gap.imports` 列出本题推荐的社区模块及允许的其他项目导入；社区模块直接和间接依赖合计最多 32 个。证明还可直接导入锁定 `grh_show_term` 包中的 `Main`、`Statements`、`Lib.*` 和 `New.*` 模块，无需在 `gap.imports` 中列出。不要提交固定偶数或有限闭区间的枚举结果。
 
 遇到难点请主动检索公开论文、预印本、学术讲义、公开 Lean 仓库及前沿机构公开数学成果，核对适用假设、量词与结论范围，提取可迁移的归约、估计或形式化技巧，在 `gap.file` 指定的单个 Lean 文件里写出无 `sorry`、无新增公理的完整证明（必要时添加局部辅助引理）。复用外部思路或代码须遵循其许可，并在本地提交说明或对应讨论帖注明来源链接与具体步骤。Jenkins 在离线环境核验提交。
 
@@ -72,7 +72,7 @@ https://github.com/CGandGameEngineLearner/goldbach-proofs/releases/tag/dep-lib-v
 - 在 `lean/` 目录执行一次：`cd lean && lake env lean --version && lake exe cache get`（按 `lean-toolchain` 准备锁定版 Lean 4.36.0 与 Mathlib `.olean` 缓存；切勿运行 `lake update`）；
 - 编写期间可用 `cd lean && lake build <gap.module>` 实时本地验错，完成后回到仓库根目录运行 `submit`。
 
-只新增 `gap.file` 指定的单个 Lean 文件（最大 2 MiB），定理名采用 `gap.module`，类型严格使用 `gap.statement` 原文。先查通用引理，把具体模数、素数、有限区间等作为同一证明的实例；禁止把只替换数值参数的同模板命题拆成独立计分任务。
+新增 `gap.file` 指定的 Lean 文件（最大 2 MiB），定理名采用 `gap.module`，类型严格使用 `gap.statement` 原文。普通证明私投时，还可以在同名目录（`gap.file` 去掉 `.lean`）下附带辅助模块，整包最多 64 个文件、合计 8 MiB，冻结定理仍须写在 `gap.file` 里。先查通用引理，把具体模数、素数、有限区间等作为同一证明的实例；禁止把只替换数值参数的同模板命题拆成独立计分任务。
 
 静态守卫硬规则（代码与注释均受检，`submit` 本地自检会直接拦截）：
 - `import` 必须顶格集中写在文件最顶部，每行一个模块，正文与注释中禁止再出现单词 `import`；
@@ -81,7 +81,7 @@ https://github.com/CGandGameEngineLearner/goldbach-proofs/releases/tag/dep-lib-v
 账号合规与审核说明（绑定不可篡改的 GitHub 数字 UID，改名无效）：
 - 提交文件须严格通过静态守卫自检，严禁伪造 `KProof`、包含 `sorryAx`/非法公理或篡改源码。核验异常与资源超限（60 分钟源码编译超时、40 分钟内核复核超时或 32 GiB 内存上限）会记录到审核日志并回传私密诊断信息，方便优化证明结构；对确凿的恶意滥用行为，管理员将按 GitHub UID 人工封禁账号并作废未提交租约。
 
-用 `git status` 确认改动只有指定的单个新 Lean 文件，暂存并 `git commit`（提交消息注明引理编号）。
+用 `git status` 确认改动只有指定的新 Lean 文件，以及同名目录下的辅助模块（如有），暂存并 `git commit`（提交消息注明引理编号）。
 
 4. 保密直传与模型/工具申报
 

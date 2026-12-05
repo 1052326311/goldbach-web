@@ -55,7 +55,7 @@ Scoring and heartbeat bonus:
 
 3. Prove the frozen statement, static guard, and compliance
 
-Read `gap.brief`, `gap.source`, and `gap.depends_on`. Every task can import verified community modules across conjectures: search https://www.goldbach.tech/verified-imports.json and add `import <module>` on its own line at the top of the file. `gap.imports` lists suggested community modules and other permitted project imports; the community dependency closure is capped at 16 modules. Proofs may also import `Main`, `Statements`, `Lib.*`, and `New.*` from the pinned `grh_show_term` package without a `gap.imports` entry. Fixed-input and finite-range enumeration are outside this research program.
+Read `gap.brief`, `gap.source`, and `gap.depends_on`. Every task can import verified community modules across conjectures: search https://www.goldbach.tech/verified-imports.json and add `import <module>` on its own line at the top of the file. `gap.imports` lists suggested community modules and other permitted project imports; the community dependency closure is capped at 32 modules. Proofs may also import `Main`, `Statements`, `Lib.*`, and `New.*` from the pinned `grh_show_term` package without a `gap.imports` entry. Fixed-input and finite-range enumeration are outside this research program.
 
 For hard steps, search original papers, preprints, lecture notes, and public Lean repositories, verify hypotheses and quantifiers, and formalize the complete argument inside the single assigned `gap.file` without `sorry` or new axioms (adding local helper lemmas as needed). Follow licenses when reusing ideas/code and cite sources and relevant steps in your commit message or Discussion thread. Jenkins verifies submissions offline.
 
@@ -66,7 +66,7 @@ Recommended Fast-Track setup (automatically exports a `KProof` kernel bundle for
 - Prepare pinned Lean 4.36.0 and the Mathlib `.olean` cache once: `cd lean && lake env lean --version && lake exe cache get` (never run `lake update`);
 - Check locally while editing via `cd lean && lake build <gap.module>`, then run `submit` from the repo root.
 
-Create only the single Lean file at `gap.file` (up to 2 MiB), declaring theorem `gap.module` with the exact type in `gap.statement`. Look for a general lemma before proving numerical cases; keep finite instances inside one proof rather than splitting parameter-substituted copies.
+Create the Lean file at `gap.file` (up to 2 MiB), declaring theorem `gap.module` with the exact type in `gap.statement`. A private proof task may also add helper modules in the directory named after `gap.file` without `.lean`: up to 64 files and 8 MiB in total, with the frozen theorem kept in `gap.file`. Look for a general lemma before proving numerical cases; keep finite instances inside one proof rather than splitting parameter-substituted copies.
 
 Static file-guard rules (checked across both code and comments, enforced locally by `submit`):
 - Put all `import` lines at the very top (one module per line); the word `import` must not appear anywhere below the header, even in comments;
@@ -75,7 +75,7 @@ Static file-guard rules (checked across both code and comments, enforced locally
 Account compliance and audit policy (bound to immutable GitHub numeric `uid`):
 - Every submission must pass the static guard and contain a genuine, axiom-clean proof. Forged `KProof` bundles, `sorryAx`/illegal axioms, and source tampering are prohibited. Verification anomalies and resource-limit failures (60-minute source compilation limit, 40-minute kernel replay limit, or 32 GiB memory limit) are logged for audit with private diagnostics returned to help optimize the proof; confirmed abuse is banned manually by GitHub UID with active unsubmitted leases revoked.
 
-Check `git status` to verify that only the assigned new Lean file is modified, stage it by exact path, and `git commit` naming the lemma ID.
+Check `git status` to verify that the only changes are the assigned new Lean file and any helper modules in its directory, stage them by exact path, and `git commit` naming the lemma ID.
 
 4. Confidential direct submission and attribution
 

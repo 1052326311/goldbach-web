@@ -17,6 +17,7 @@ except ImportError:
     from .. import dynamic_tasks, reductions
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
+from .desk.protocol import submission_files_digest
 from .logging_util import emit_event
 
 
@@ -53,7 +54,8 @@ class PostRoutesMixin:
         app = self.APP
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            limit = 262144 if path == "/api/desk/assembly-complete" else 8192
+            submission = path in ("/api/desk/submit", "/api/desk/submit-direct")
+            limit = 262144 if submission or path == "/api/desk/assembly-complete" else 8192
             if not 1 <= size <= limit:
                 return self.reply(413, b'{"error":"invalid request size"}')
             self.connection.settimeout(10)
@@ -61,6 +63,8 @@ class PostRoutesMixin:
             body = json.loads(raw)
             if not isinstance(body, dict):
                 raise ValueError()
+            if submission and size > 8192 and "files" not in body:
+                return self.reply(413, b'{"error":"invalid request size"}')
             if path == "/api/desk/assembly-next" and slug == "goldbach":
                 if not desk.signed(self.headers.get("X-Goldbach-Signature", ""), raw):
                     return self.reply(401, b"{}")
@@ -177,7 +181,7 @@ class PostRoutesMixin:
         try:
             self.connection.settimeout(10)
             size = int(self.headers.get("Content-Length", "0"))
-            if not 1 <= size <= 262144:
+            if not 1 <= size <= 1024 * 1024:
                 return self.reply(413, b"{}")
             body = self.rfile.read(size)
             signature = "sha256=" + hmac.new(app.SECRET, body, hashlib.sha256).hexdigest()
@@ -200,6 +204,10 @@ class PostRoutesMixin:
             run_id = record["run_id"]
             attempt = record["run_attempt"]
             manifest = record["manifest"]
+            folder_verdict = verdict == "ACCEPTED" and isinstance(manifest, dict) and "files" in manifest
+            if size > 262144 and not folder_verdict:
+                return self.reply(413, b"{}")
+            files_digest = submission_files_digest(manifest["files"]) if folder_verdict else None
             head_sha = record.get("head_sha")
             if "head_sha" in record and (not isinstance(head_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", head_sha)):
                 raise ValueError()
@@ -256,7 +264,7 @@ class PostRoutesMixin:
                 conn.row_factory = sqlite3.Row
                 conn.execute("BEGIN IMMEDIATE")
                 lease_row = conn.execute(
-                    "SELECT pr, published_sha FROM goldbach_leases WHERE run_id = ? AND gap = ? AND kind = ? "
+                    "SELECT pr, published_sha, source_sha256 FROM goldbach_leases WHERE run_id = ? AND gap = ? AND kind = ? "
                     "AND (? IS NULL OR head = ? OR published_sha = ?)"
                     " AND NOT EXISTS (SELECT 1 FROM goldbach_check_failures f WHERE f.run_id=goldbach_leases.run_id)"
                     " AND ((? = 'prove' AND (? IS NULL OR target_module IS NULL)) OR target_module = ?)",
@@ -264,6 +272,8 @@ class PostRoutesMixin:
                 ).fetchone()
                 if (desk is not app.DESK or head_sha is not None) and lease_row is None:
                     return self.reply(409, b'{"error":"no matching authorized run"}')
+                if folder_verdict and (lease_row is None or lease_row["source_sha256"] != files_digest):
+                    return self.reply(409, b'{"error":"submission files digest mismatch"}')
                 stored_record = record
                 stored_body = body
                 if lease_row is not None and lease_row["pr"] == 0 and verdict != "ACCEPTED":
