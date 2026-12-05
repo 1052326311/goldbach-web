@@ -261,8 +261,24 @@ def cut_descriptor(data):
 
 
 def catalogue(conn, static):
-    return {**static, **{key: cut_descriptor(data) for key, data in conn.execute(
+    merged = {**static, **{key: cut_descriptor(data) for key, data in conn.execute(
         "SELECT id,descriptor FROM cut_tasks")}}
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dynamic_tasks'"
+    ).fetchone():
+        for key, data, closed, reason in conn.execute(
+            "SELECT id, descriptor_json, claims_closed, closed_reason FROM dynamic_tasks"
+        ):
+            gap = {**json.loads(data), "parallel": True, "dynamic": True}
+            if closed:
+                gap["claims_closed"] = True
+                if reason:
+                    gap["claims_closed_reason"] = reason
+            else:
+                gap.pop("claims_closed", None)
+                gap.pop("claims_closed_reason", None)
+            merged[key] = gap
+    return merged
 
 
 def validate_children(children):
