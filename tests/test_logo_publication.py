@@ -86,7 +86,8 @@ class PublicationRecoveryTests(unittest.TestCase):
             self.db.execute("CREATE TABLE sponsor_cdn_imports(logo_id,revision)")
             self.db.execute("INSERT INTO sponsor_cdn_target VALUES(1,?)",
                             (json.dumps(["other-bucket","cn-beijing",flow.image_cdn.ORIGIN]),))
-            self.db.execute("INSERT INTO sponsor_cdn_objects VALUES (11,1,'old',0,0,1),(12,1,NULL,0,2,1)")
+            self.db.execute("""INSERT INTO sponsor_cdn_objects VALUES
+                            (11,1,'old',0,0,1),(12,1,NULL,0,2,1),(15,3,'old',0,0,1)""")
             self.db.execute("INSERT INTO sponsor_cdn_imports VALUES (8,1)")
         sponsors.setup(self.db)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM logo_publications").fetchone()[0], 0)
@@ -102,7 +103,16 @@ class PublicationRecoveryTests(unittest.TestCase):
         self.cloud.refresh_logo.assert_called_once_with("uploads/sponsors/12-1.png")
         self.add(8, 2, "withdrawn")
         sponsors.setup(self.db)
+        # Ledger entry 15-3 must survive while its moderation record is missing or older.
+        self.add(15, 2, "withdrawn")
         self.assertEqual(self.sync(), 0)
+        self.cloud.delete_logo.assert_not_called()
+        with self.db:
+            self.db.execute("UPDATE sponsor_logos SET revision=3, state='approved' WHERE id=15")
+        self.assertEqual(self.sync(), 1)
+        self.cloud.verify.assert_called_with("uploads/sponsors/15-3.png", b"public", "image/png")
+        self.cloud.put.assert_not_called()
+        self.cloud.delete_logo.assert_not_called()
 
     def test_rollback_finishes_withdrawals_without_uploading_and_explicit_drain_retires_approved(self):
         self.add(11, 1, "approved")

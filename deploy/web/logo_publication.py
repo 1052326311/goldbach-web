@@ -99,7 +99,12 @@ def adopt_migrated(db):
                 db.executemany("INSERT INTO logo_publication_imports(name) VALUES(?)", [(name,) for _, _, name in known])
 
 
-def retire(db, ident, revision, phase, key):
+def retire(db, ident, revision, phase, key, *, drain=False):
+    # A partial restore can contain the cloud ledger before the matching moderation row.
+    if not drain and phase not in ("delete", "purge"):
+        known = db.execute("SELECT 1 FROM sponsor_logos WHERE id=? AND revision>=?", (ident, revision)).fetchone()
+        if not known:
+            return
     # Persist the next operation before relinquishing ownership. A crash can retry either API.
     if phase != "purge":
         with db:
@@ -117,7 +122,7 @@ def sync_one(db, ident, revision, render, publish, drain):
         LEFT JOIN sponsor_logos s ON {ACTIVE} WHERE p.logo_id=? AND p.revision=?""", (ident, revision)).fetchone()
     key = f"uploads/sponsors/{ident}-{revision}.png"
     if png is None or phase in ("delete", "purge") or drain:
-        retire(db, ident, revision, phase, key)
+        retire(db, ident, revision, phase, key, drain=drain)
         return
     if not publish:
         return
@@ -168,9 +173,12 @@ def sync_batch(path, render):
                                        new)
             due = db.execute(f"""SELECT p.logo_id,p.revision FROM logo_publications p
                 LEFT JOIN sponsor_logos s ON {ACTIVE}
-                WHERE (s.id IS NULL OR p.phase IN ('delete','purge') OR ? OR (? AND p.phase<>'published'))
+                WHERE (p.phase IN ('delete','purge') OR ? OR (? AND s.id IS NOT NULL AND p.phase<>'published')
+                       OR (s.id IS NULL AND EXISTS (
+                           SELECT 1 FROM sponsor_logos m WHERE m.id=p.logo_id AND m.revision>=p.revision)))
                 AND (p.retry_at<=? OR (s.id IS NULL AND p.phase NOT IN ('delete','purge')))
-                ORDER BY s.id IS NOT NULL, p.logo_id, p.revision LIMIT ?""", (drain, publish, int(time.time()), BATCH)).fetchall()
+                ORDER BY s.id IS NOT NULL, p.logo_id, p.revision LIMIT ?""",
+                             (drain, publish, int(time.time()), BATCH)).fetchall()
             for ident, revision in due:
                 try:
                     sync_one(db, ident, revision, render, publish, drain)
