@@ -218,11 +218,29 @@ def make_handler_class(app: GoldbachApplication) -> type[BaseHTTPRequestHandler]
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
             print(f"[{ts}] {self.address_string()} {fmt % args}", flush=True)
 
+        def _has_unread_body(self) -> bool:
+            if getattr(self, "_body_consumed", False):
+                return False
+            if self.headers.get("Transfer-Encoding"):
+                return True
+            raw_len = (self.headers.get("Content-Length") or "").strip()
+            if not raw_len:
+                return False
+            try:
+                return int(raw_len) != 0
+            except ValueError:
+                return True
+
         def _send_bytes(self, status: int, body: bytes, content_type: str, extra_headers: dict[str, str] | None = None) -> None:
+            close_conn = self._has_unread_body()
+            if close_conn:
+                self.close_connection = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            if close_conn:
+                self.send_header("Connection", "close")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -237,6 +255,7 @@ def make_handler_class(app: GoldbachApplication) -> type[BaseHTTPRequestHandler]
         def _read_body(self) -> bytes:
             raw_len = self.headers.get("Content-Length")
             if raw_len is None:
+                self._body_consumed = True
                 return b""
             try:
                 length = int(raw_len)
@@ -244,7 +263,9 @@ def make_handler_class(app: GoldbachApplication) -> type[BaseHTTPRequestHandler]
                 raise StoreError("invalid_content_length", "invalid Content-Length")
             if length < 0 or length > MAX_REQUEST_BODY_BYTES:
                 raise StoreError("payload_too_large", f"body exceeds {MAX_REQUEST_BODY_BYTES} bytes", status=413)
-            return self.rfile.read(length) if length else b""
+            data = self.rfile.read(length) if length else b""
+            self._body_consumed = True
+            return data
 
         def _read_json(self) -> dict[str, Any]:
             raw = self._read_body()
@@ -271,6 +292,7 @@ def make_handler_class(app: GoldbachApplication) -> type[BaseHTTPRequestHandler]
             return app.store.try_authenticate_token(self._bearer_token())
 
         def _dispatch(self, method: str) -> None:
+            self._body_consumed = False
             parsed = urlparse(self.path)
             path = unquote(parsed.path).rstrip("/") or "/"
             qs = parse_qs(parsed.query)
