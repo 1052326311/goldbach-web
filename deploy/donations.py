@@ -556,13 +556,13 @@ def _logo():
     return sponsors.AFDIAN_LOGO.replace('class="tip-logo"', 'class="mark"')
 
 
-def board(path, lang):
+def board(path, lang, *, now=None):
     """Render the public donation disclosure section for the home page."""
     if not enabled():
         return ""
     zh = lang == "zh"
     T = TEXT["zh" if zh else "en"]
-    now = int(time.time())
+    now = int(time.time()) if now is None else int(now)
     today = datetime.fromtimestamp(now, CN_TZ)
     start_today = int(today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     start_month = int(today.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())

@@ -8,7 +8,6 @@ import os
 import sqlite3
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import closing
 from datetime import datetime
@@ -23,6 +22,8 @@ from web.handler_post import PostRoutesMixin
 # Two published primes give a 512-bit test key; the real Afdian key is checked separately.
 _P, _Q = 2**255 - 19, 2**256 - 2**32 - 977
 TEST_KEY = (_P * _Q, 65537, pow(65537, -1, (_P - 1) * (_Q - 1)))
+# A fixed clock keeps the board tests independent of any global time patch left by earlier test modules.
+FIXED_NOW = int(datetime(2026, 12, 6, 12, 0, tzinfo=donations.CN_TZ).timestamp())
 
 
 def order(no, user, amount, *, remark="", status=2):
@@ -45,8 +46,8 @@ class DonationTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = str(Path(directory) / "contributor-links.sqlite3")
-        self.now = int(time.time())
-        self.day = datetime.fromtimestamp(self.now, donations.CN_TZ).strftime("%Y%m%d")
+        self.now = FIXED_NOW
+        self.day = "20261206"
         with closing(sqlite3.connect(self.path)) as db, db:
             donations.setup(db)
 
@@ -159,7 +160,7 @@ class DonationTests(unittest.TestCase):
                 {"user": {"user_id": "b" * 32, "name": "王小明"}},
                 {"user": {"user_id": "c" * 32, "name": "一只素数"}},
             ])
-        html = donations.board(self.path, "zh")
+        html = donations.board(self.path, "zh", now=self.now)
         self.assertIn("社区捐赠公开", html)
         self.assertIn("</span>425</p>", html)
         self.assertEqual(html.count("</span>125</p>"), 2)
@@ -175,15 +176,15 @@ class DonationTests(unittest.TestCase):
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
         self.assertIn(donations.AFDIAN_URL, html)
-        self.assertIn("Community donations", donations.board(self.path, "en"))
+        self.assertIn("Community donations", donations.board(self.path, "en", now=self.now))
 
     def test_board_empty_state_and_switch(self):
-        html = donations.board(self.path, "zh")
+        html = donations.board(self.path, "zh", now=self.now)
         self.assertIn("暂无记录", html)
         self.assertIn("今天还没有捐赠", html)
         self.assertIn("共 0 位支持者", html)
         with patch.dict(os.environ, {"GOLDBACH_DONATIONS": "0"}):
-            self.assertEqual(donations.board(self.path, "zh"), "")
+            self.assertEqual(donations.board(self.path, "zh", now=self.now), "")
 
     def test_sync_confirms_pending_and_purges_test_orders(self):
         pending = order(self.day + "1200006666666", "f" * 32, "50.00")
