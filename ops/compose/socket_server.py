@@ -5,7 +5,7 @@ from pathlib import Path
 import socket
 import socketserver
 import sys
-from threading import Thread
+from threading import BoundedSemaphore, Thread
 from uuid import uuid4
 sys.path.insert(0, "/app/ops")
 from runtime import request_handler
@@ -14,6 +14,29 @@ from runtime import request_handler
 class Gateway(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     request_queue_size = 128
+    max_workers = 32
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True, max_workers=None):
+        if max_workers is not None:
+            if max_workers < 1:
+                raise ValueError("max_workers must be positive")
+            self.max_workers = max_workers
+        self._worker_slots = BoundedSemaphore(self.max_workers)
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
+    def process_request(self, request, client_address):
+        self._worker_slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
 
     def get_request(self):
         conn, _ = super().get_request()
