@@ -90,7 +90,6 @@ TEXT = {
         "anon_group_sub": "共 {n} 位",
         "unknown_name": "爱发电用户",
         "supporter_sub": "支持 {n} 次 · 最近 {last}",
-        "public_amount": "公开金额",
         "hidden_amount": "金额未公开",
         "search_placeholder": "搜索昵称",
         "search_label": "搜索支持者昵称",
@@ -103,8 +102,8 @@ TEXT = {
         "no_result_text": "昵称来自爱发电，支持模糊匹配；匿名支持者无法检索。",
         "empty_today": ("今天还没有捐赠", "第一笔会显示在这里。"),
         "empty_month": ("本月还没有捐赠", "第一笔会显示在这里。"),
-        "note": "<b>金额为爱发电订单实付金额（CNY）。</b>个人金额默认不公开；订单备注写 <code>公开金额</code> 可公开本人金额，"
-                "写 <code>公开留言</code> 可公开留言，写 <code>匿名</code> 不显示昵称。数据可在爱发电主页核对。",
+        "note": "<b>金额为爱发电订单实付金额（CNY），默认公开。</b>订单备注写 <code>隐藏金额</code> 可隐藏本人金额，"
+                "写 <code>匿名</code> 不显示昵称，写 <code>公开留言</code> 可公开留言。数据可在爱发电主页核对。",
     },
     "en": {
         "title": "Community donations",
@@ -129,7 +128,6 @@ TEXT = {
         "anon_group_sub": "{n} in total",
         "unknown_name": "Afdian user",
         "supporter_sub": "{n} payments · last {last}",
-        "public_amount": "amount shared",
         "hidden_amount": "amount private",
         "search_placeholder": "Search nickname",
         "search_label": "Search supporter nickname",
@@ -142,9 +140,9 @@ TEXT = {
         "no_result_text": "Nicknames come from Afdian and match partially. Anonymous supporters cannot be searched.",
         "empty_today": ("No donations today yet", "The first one will show up here."),
         "empty_month": ("No donations this month yet", "The first one will show up here."),
-        "note": "<b>Amounts are paid amounts in CNY from Afdian orders.</b> Individual amounts are private by default. Add "
-                "<code>公开金额</code> to the order note to share your amount, <code>公开留言</code> to share your message, and "
-                "<code>匿名</code> to hide your nickname. Figures can be checked on the Afdian page.",
+        "note": "<b>Amounts are paid amounts in CNY from Afdian orders and are public by default.</b> Add "
+                "<code>隐藏金额</code> to the order note to hide your amount, <code>匿名</code> to hide your nickname, "
+                "and <code>公开留言</code> to share your message. Figures can be checked on the Afdian page.",
     },
 }
 
@@ -497,22 +495,23 @@ def _clock(stamp, fmt):
 
 
 def _directives(remark):
-    """Order notes carry the donor's display choices; everything else stays private."""
+    """Order notes carry the donor's display choices. Amounts are public unless the note opts out."""
     text = remark or ""
+    hidden = ("隐藏金额" in text or "匿名" in text) and "公开金额" not in text
     message = ""
     if "公开留言" in text:
-        message = re.sub(r"\s+", " ", re.sub(r"公开金额|公开留言|匿名", " ", text)).strip()[:200]
-    return "匿名" in text, "公开金额" in text, message
+        message = re.sub(r"\s+", " ", re.sub(r"公开金额|公开留言|隐藏金额|匿名", " ", text)).strip()[:200]
+    return "匿名" in text, hidden, message
 
 
-def _amount(cents_value, open_amount, T):
-    if open_amount:
-        return f'<div class="amount"><strong>¥{_yuan(cents_value)}</strong><span>{T["public_amount"]}</span></div>'
+def _amount(cents_value, shown, T):
+    if shown:
+        return f'<div class="amount"><strong>¥{_yuan(cents_value)}</strong></div>'
     return f'<div class="amount hidden"><strong>{T["hidden_amount"]}</strong></div>'
 
 
 def _entry(row, T, *, with_date):
-    anonymous, open_amount, message = _directives(row["remark"])
+    anonymous, hidden, message = _directives(row["remark"])
     name = T["anon"] if anonymous or not row["name"] else row["name"]
     initial = T["anon_initial"] if anonymous or not row["name"] else name[:1].upper()
     who = f'<strong>{escape(name)}</strong>'
@@ -521,7 +520,7 @@ def _entry(row, T, *, with_date):
     stamp = _clock(row["created_at"], "%m-%d %H:%M" if with_date else "%H:%M")
     return (f'<li class="entry"><time>{stamp}</time>'
             f'<span class="avatar{" anon" if anonymous or not row["name"] else ""}" aria-hidden="true">{escape(initial)}</span>'
-            f'<div class="who">{who}</div>{_amount(row["total_cents"], open_amount, T)}</li>')
+            f'<div class="who">{who}</div>{_amount(row["total_cents"], not hidden, T)}</li>')
 
 
 def _supporter(row, T):
@@ -530,7 +529,7 @@ def _supporter(row, T):
     return (f'<li class="entry no-time" data-name="{escape(name.lower())}">'
             f'<span class="avatar" aria-hidden="true">{escape(name[:1].upper())}</span>'
             f'<div class="who"><strong>{escape(name)}</strong><span class="sub">{escape(sub)}</span></div>'
-            f'{_amount(row["cents"], row["open_amount"], T)}</li>')
+            f'{_amount(row["cents"], not row["hide_amount"], T)}</li>')
 
 
 def _anon_group(count, T):
@@ -567,7 +566,8 @@ def _supporters(db):
     rows = db.execute(
         """SELECT o.user_id, SUM(o.total_cents) AS cents, COUNT(*) AS payments, MAX(o.created_at) AS last_at,
                   MAX(CASE WHEN o.remark LIKE '%匿名%' THEN 1 ELSE 0 END) AS anonymous,
-                  MAX(CASE WHEN o.remark LIKE '%公开金额%' THEN 1 ELSE 0 END) AS open_amount, s.name
+                  MAX(CASE WHEN (o.remark LIKE '%隐藏金额%' OR o.remark LIKE '%匿名%')
+                            AND o.remark NOT LIKE '%公开金额%' THEN 1 ELSE 0 END) AS hide_amount, s.name
            FROM afdian_orders o LEFT JOIN afdian_sponsors s ON s.user_id=o.user_id
            WHERE o.confirmed=1 AND o.status=2
            GROUP BY o.user_id ORDER BY last_at DESC, o.user_id""").fetchall()
