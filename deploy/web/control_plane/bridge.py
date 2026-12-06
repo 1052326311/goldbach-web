@@ -29,11 +29,44 @@ def seed_tasks_from_desks(
 ) -> int:
     """Idempotently sync tasks & routes from existing DESKS into PlatformStore without touching proofs_dir."""
     now = int(time.time())
-    vmap = verified_imports_map or {}
+    vmap = verified_imports_map if verified_imports_map is not None else {}
     docs = catalogue_docs or {}
     imported = 0
 
+    def desk_status(tid, mod, gap, proved_in_desk):
+        if tid in proved_in_desk or mod in vmap:
+            return "proved"
+        return "closed" if gap.get("claims_closed") else "open"
+
+    def close_if_open(tid, slug, mod, status):
+        resolution = (mod, vmap.get(mod), "seed") if status == "proved" else (None, None, None)
+        store._conn.execute(
+            """
+            UPDATE tasks SET status=?, closed_reason=?, resolved_module=?, resolved_sha256=?,
+                canonical_submission_id=?, updated_at=?
+            WHERE id=? AND desk=? AND status='open'
+            """,
+            (status, "seed_claims_closed" if status == "closed" else "", *resolution, int(time.time()), tid, slug),
+        )
+
+    def current_desk_status(task: sqlite3.Row) -> str:
+        # The store calls this under its lock before awarding a seed task, which the Desk may have solved since import.
+        desk = desks.get(task["desk"])
+        proved: set[str] = set()
+        if desk is not None:
+            try:
+                with desk.transaction() as conn:
+                    proved = set(desk.proved_gaps(conn))
+            except sqlite3.Error:
+                pass
+        gap = (getattr(desk, "gaps", None) or {}).get(task["id"], {})
+        status = desk_status(task["id"], task["module"], gap, proved)
+        if status != "open":
+            close_if_open(task["id"], task["desk"], task["module"], status)
+        return status
+
     with store._tx():
+        store.desk_task_status = current_desk_status
         for slug, desk_obj in desks.items():
             store._conn.execute(
                 "INSERT OR IGNORE INTO desks(slug, title_zh, title_en, created_at) VALUES(?,?,?,?)",
@@ -85,8 +118,9 @@ def seed_tasks_from_desks(
                     policy.safe_join(store.proofs_dir, fpath)
                 except ValueError:
                     continue
-                is_proved = (tid in proved_in_desk) or (mod in vmap)
-                status = "proved" if is_proved else ("closed" if gap.get("claims_closed") else "open")
+                status = desk_status(tid, mod, gap, proved_in_desk)
+                resolution = (mod, vmap.get(mod), "seed") if status == "proved" else (None, None, None)
+                closed_reason = "seed_claims_closed" if status == "closed" else ""
                 meta = {
                     "plain_statement": gap.get("plain_statement") or {},
                     "brief": gap.get("brief") or {},
@@ -106,20 +140,20 @@ def seed_tasks_from_desks(
                     (
                         tid, slug, str(gap.get("track") or gap.get("route") or "default"),
                         mod, fpath, stmt, policy.sha256_text(stmt),
-                        "seed", status, "seed_claims_closed" if status == "closed" else "",
+                        "seed", status, closed_reason,
                         1, now,
                         json.dumps(gap.get("depends_on") or []),
                         json.dumps(gap.get("imports") or []),
                         json.dumps(meta, ensure_ascii=False),
                         "seed-import", now,
-                        mod if is_proved else None,
-                        vmap.get(mod) if is_proved else None,
-                        "seed" if is_proved else None,
+                        *resolution,
                         now, now,
                     ),
                 )
                 if cur.rowcount:
                     imported += 1
+                elif status != "open":
+                    close_if_open(tid, slug, mod, status)
     return imported
 
 
@@ -132,7 +166,7 @@ def _deterministic_run_id(key: str) -> int:
 
 def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_result: dict[str, Any]) -> bool:
     """Bridge an accepted pull-worker proof/refutation/assembly verdict into the original Desk DB."""
-    if not app or job_result.get("verdict") != "accepted":
+    if not app or job_result.get("verdict") != "accepted" or job_result.get("submission_state") == "superseded":
         return False
 
     job = store.get_job(job_id, viewer={"actor_id": 0, "scopes": ["admin"]})

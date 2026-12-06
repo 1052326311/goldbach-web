@@ -11,13 +11,14 @@ from contextlib import contextmanager
 import graphlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import policy
 
@@ -197,16 +198,19 @@ CREATE TABLE IF NOT EXISTS pending_task_drafts (
 );
 
 CREATE TABLE IF NOT EXISTS verified_proofs (
-    module         TEXT PRIMARY KEY,
-    desk           TEXT NOT NULL,
-    task_id        TEXT NOT NULL,
-    submission_id  TEXT NOT NULL,
-    entry_file     TEXT NOT NULL,
-    entry_sha256   TEXT NOT NULL,
-    decl_name      TEXT NOT NULL DEFAULT '',
-    files_json     TEXT NOT NULL,
-    manifest_json  TEXT NOT NULL DEFAULT '{}',
-    verified_at    INTEGER NOT NULL
+    module              TEXT PRIMARY KEY,
+    desk                TEXT NOT NULL,
+    task_id             TEXT NOT NULL,
+    submission_id       TEXT NOT NULL,
+    entry_file          TEXT NOT NULL,
+    entry_sha256        TEXT NOT NULL,
+    decl_name           TEXT NOT NULL DEFAULT '',
+    files_json          TEXT NOT NULL,
+    manifest_json       TEXT NOT NULL DEFAULT '{}',
+    verified_at         INTEGER NOT NULL,
+    archived_commit_sha TEXT,
+    archived_pr_url     TEXT,
+    archived_at         INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS workers (
@@ -260,6 +264,7 @@ class PlatformStore:
     """Thread-safe & multi-process-safe SQLite WAL store + immutable proof vault."""
 
     def __init__(self, state_dir: Path | str, *, baseline_verified_imports: dict[str, str] | None = None):
+        self.desk_task_status: Callable[[sqlite3.Row], str] | None = None
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._baseline_verified_imports: dict[str, str] = {
@@ -289,6 +294,7 @@ class PlatformStore:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=30000")
             self._conn.executescript(SCHEMA_SQL)
+            self._ensure_archive_columns_locked()
             now = int(time.time())
             with self._tx():
                 for slug, zh, en in DEFAULT_DESKS:
@@ -298,6 +304,17 @@ class PlatformStore:
                     )
             # Reconcile verified-imports.json from committed DB truth on startup
             self._rebuild_verified_index_locked()
+
+    def _ensure_archive_columns_locked(self) -> None:
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(verified_proofs)").fetchall()}
+        migrations = (
+            ("archived_commit_sha", "ALTER TABLE verified_proofs ADD COLUMN archived_commit_sha TEXT"),
+            ("archived_pr_url", "ALTER TABLE verified_proofs ADD COLUMN archived_pr_url TEXT"),
+            ("archived_at", "ALTER TABLE verified_proofs ADD COLUMN archived_at INTEGER"),
+        )
+        for col, ddl in migrations:
+            if col not in cols:
+                self._conn.execute(ddl)
 
     @contextmanager
     def _tx(self) -> Iterator[None]:
@@ -1493,10 +1510,14 @@ class PlatformStore:
 
                 if final_verdict == "accepted":
                     # Enforce business rules BEFORE any proof publication
-                    if task["status"] != "open":
+                    status = task["status"]
+                    if status == "open" and sub["kind"] == "prove" and task["origin"] == "seed" and self.desk_task_status:
+                        # The original Desk may have solved this task since import; the hook also closes the row.
+                        status = self.desk_task_status(task)
+                    if status != "open":
                         # Late concurrent proof: DO NOT overwrite canonical proof or verified-imports!
                         sub_state = "superseded"
-                        final_diag = f"task already {task['status']} before verification finished"
+                        final_diag = f"task already {status} before verification finished"
                     elif sub["kind"] == "cut":
                         children = body.get("children") or manifest.get("children") or []
                         child_descs = body.get("child_descriptions") or manifest.get("child_descriptions") or []
@@ -1861,6 +1882,134 @@ class PlatformStore:
             if policy.sha256_bytes(raw) != row["entry_sha256"]:
                 raise StoreError("proof_digest_mismatch", f"on-disk proof digest mismatch for {module!r}", status=500)
             return row["entry_file"], raw
+
+    def list_unarchived_proofs(self, *, limit: int = 16) -> list[dict[str, Any]]:
+        """Return accepted proofs not yet archived into the Git data-warehouse repository."""
+        cap = max(1, min(64, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT vp.*,
+                       t.route_id AS task_route_id,
+                       t.statement AS task_statement,
+                       t.imports_json AS task_imports_json,
+                       t.depends_on_json AS task_depends_on_json,
+                       t.metadata_json AS task_metadata_json,
+                       t.origin AS task_origin,
+                       s.kind AS submission_kind,
+                       s.model AS submission_model,
+                       s.harness AS submission_harness,
+                       a.handle AS author_handle
+                FROM verified_proofs vp
+                LEFT JOIN tasks t ON t.id = vp.task_id
+                LEFT JOIN submissions s ON s.id = vp.submission_id
+                LEFT JOIN actors a ON a.id = s.actor_id
+                WHERE vp.archived_commit_sha IS NULL
+                ORDER BY vp.verified_at ASC, vp.module ASC
+                LIMIT ?
+                """,
+                (cap,),
+            ).fetchall()
+
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                file_records = json.loads(r["files_json"] or "[]")
+                files_content: dict[str, str] = {}
+                files_sha256: dict[str, str] = {}
+                missing = False
+                for rec in file_records:
+                    rel = str(rec.get("path") or "").strip()
+                    expected_sha = str(rec.get("sha256") or "").strip()
+                    if not rel:
+                        continue
+                    try:
+                        p = policy.safe_join(self.proofs_dir, rel)
+                    except ValueError:
+                        missing = True
+                        break
+                    if not p.is_file():
+                        missing = True
+                        break
+                    raw = p.read_bytes()
+                    actual_sha = policy.sha256_bytes(raw)
+                    if expected_sha and actual_sha != expected_sha:
+                        missing = True
+                        break
+                    files_content[rel] = raw.decode("utf-8")
+                    files_sha256[rel] = actual_sha
+                if missing or r["entry_file"] not in files_content:
+                    continue
+                if files_sha256.get(r["entry_file"]) != r["entry_sha256"]:
+                    continue
+
+                meta = json.loads(r["task_metadata_json"] or "{}")
+                items.append({
+                    "module": r["module"],
+                    "desk": r["desk"],
+                    "task_id": r["task_id"],
+                    "submission_id": r["submission_id"],
+                    "kind": r["submission_kind"] or ("assembly" if str(r["submission_id"]).startswith("asm:") else "prove"),
+                    "entry_file": r["entry_file"],
+                    "entry_sha256": r["entry_sha256"],
+                    "decl_name": r["decl_name"],
+                    "files": files_content,
+                    "files_sha256": files_sha256,
+                    "manifest": json.loads(r["manifest_json"] or "{}"),
+                    "verified_at": r["verified_at"],
+                    "author_handle": r["author_handle"] or "goldbach-ci",
+                    "model": r["submission_model"] or "",
+                    "harness": r["submission_harness"] or "",
+                    "task": {
+                        "id": r["task_id"],
+                        "desk": r["desk"],
+                        "route_id": r["task_route_id"] or "default",
+                        "statement": r["task_statement"] or "",
+                        "imports": json.loads(r["task_imports_json"] or "[]"),
+                        "depends_on": json.loads(r["task_depends_on_json"] or "[]"),
+                        "origin": r["task_origin"] or "seed",
+                        "plain_statement": meta.get("plain_statement") or {},
+                        "brief": meta.get("brief") or {},
+                    },
+                })
+            return items
+
+    def mark_proofs_archived(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        actor_handle: str = "merge-train",
+    ) -> dict[str, Any]:
+        """Idempotently record Git warehouse commit SHA & PR URL for archived proofs."""
+        if not isinstance(entries, list) or not entries:
+            raise StoreError("invalid_entries", "archived entries list is required")
+        now = int(time.time())
+        updated_modules: list[str] = []
+        with self._tx():
+            for item in entries:
+                if not isinstance(item, dict):
+                    raise StoreError("invalid_entry", "each archive entry must be an object")
+                mod = str(item.get("module") or "").strip()
+                sha = str(item.get("commit_sha") or "").strip().lower()
+                pr_url = str(item.get("pr_url") or "").strip()
+                if not mod or not re.fullmatch(r"[0-9a-f]{40}", sha):
+                    raise StoreError("invalid_entry", f"invalid module or 40-hex commit_sha for {mod!r}")
+                cur = self._conn.execute(
+                    """
+                    UPDATE verified_proofs
+                    SET archived_commit_sha = ?, archived_pr_url = ?, archived_at = ?
+                    WHERE module = ?
+                    """,
+                    (sha, pr_url, now, mod),
+                )
+                if cur.rowcount:
+                    updated_modules.append(mod)
+                    self._audit_locked(
+                        "proof.archived",
+                        actor_handle,
+                        mod,
+                        {"commit_sha": sha, "pr_url": pr_url},
+                    )
+        return {"archived": len(updated_modules), "modules": updated_modules}
 
     # ------------------------------------------------------------------
     # Rankings, Workers & Overview
