@@ -701,7 +701,9 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
             "run_id": legacy_run_id,
             "run_attempt": 1,
         }).encode("utf-8")
+        from deploy.web.desk.schema import ensure_verdicts_table
         with desk_obj.transaction(write=True) as dconn:
+            ensure_verdicts_table(dconn, desk_obj.db_path)
             dconn.execute("INSERT OR IGNORE INTO verdicts VALUES (?, 1, ?)", (legacy_run_id, legacy_rec))
         self.rt.current_app.invalidate_desk_cache(desk_obj, verdicts=True)
 
