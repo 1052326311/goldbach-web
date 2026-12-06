@@ -55,6 +55,10 @@ class DonationTests(unittest.TestCase):
         self.assertEqual(modulus.bit_length(), 2048)
         self.assertEqual(exponent, 65537)
 
+    def test_stylesheet_is_loaded_for_inline_delivery(self):
+        self.assertIn(".donations-figures", donations.STYLE)
+        self.assertNotIn("</style", donations.STYLE.lower())
+
     def test_request_signature_matches_documented_vector(self):
         self.assertEqual(donations.sign_request("123", '{"a":333}', 1624339905, "abc"), "a4acc28b81598b7e5d84ebdc3e91710c")
 

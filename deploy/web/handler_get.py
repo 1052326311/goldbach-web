@@ -74,6 +74,8 @@ def render_homepage(app, slug, lang, headers):
         disclosed = donations.board(app.ZHIHU.db, lang) if slug == "goldbach" else ""
     except sqlite3.Error:
         disclosed = ""
+    if disclosed and donations.STYLE:
+        page = page.replace("</head>", f"<style>{donations.STYLE}</style></head>", 1)
     page = page.replace("<!-- community donations -->", disclosed, 1)
     page = app.version_assets(page, prefix, host)
     return page

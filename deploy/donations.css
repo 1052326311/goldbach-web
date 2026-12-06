@@ -1,5 +1,5 @@
 /*
- * 【样式层 13】社区捐赠公开（13-community-donations.css）
+ * 社区捐赠公开（donations.css）——由 deploy/donations.py 读入并内联到首页 <head>，不并入 site.css。
  * 【设计意图】捐赠公示是金额披露而不是排行：合计数字最大，资金用途紧随其后，个人金额默认不公开，
  *            因此不设名次徽章与榜首描边，沿用纸色账本风格并复用贡献榜的 tab 与行体系。
  * 【核心实现】`.donations` 版块、`.donations-figures` 三个数字、`.donations-usage` 用途说明、

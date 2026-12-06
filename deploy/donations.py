@@ -26,8 +26,16 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
+from pathlib import Path
 from threading import Thread
 from urllib.request import Request, urlopen
+
+# The board ships its own stylesheet inline: site.css is pinned by the CDN publication receipt
+# (deploy/web/published-images.json), so changing it would require a new upload before release.
+try:
+    STYLE = (Path(__file__).resolve().parent / "donations.css").read_text(encoding="utf-8")
+except OSError:
+    STYLE = ""
 
 AFDIAN_URL = "https://ifdian.net/a/lifesize"
 API_ROOT = "https://ifdian.net/api/open"
