@@ -713,9 +713,10 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         task = json.loads(raw)["tasks"][0]
         task_id = task["id"]
 
-        submitter = self.store.issue_token(handle="bob", scopes=["submit"], label="sub-rej")
-        worker_tok = self.store.issue_token(handle="w-rej", scopes=["worker"], label="w-rej")
-        proof_src = f"import Mathlib\ntheorem {task['module']} : {task['statement']} := by sorry\n"
+        cp = self.rt.current_app.CONTROL_PLANE
+        submitter = cp.store.issue_token("bob", ["submit"], label="sub-rej")
+        worker_tok = cp.store.issue_token("w-rej", ["worker"], label="w-rej")
+        proof_src = f"import Mathlib\ntheorem {task['module']} : {task['statement']} := by trivial\n"
         st, _, raw = self._req(
             "POST",
             "/api/v1/submissions",
