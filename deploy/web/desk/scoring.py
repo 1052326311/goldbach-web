@@ -154,6 +154,10 @@ class ScoringMixin:
             if row["direct_submission"]:
                 if row["released_at"] is None and row["finished_at"] is None and still_live:
                     pending += 1
+                elif row["verdict"] == "ACCEPTED":
+                    accepted += 1
+                elif row["verdict"] == "REJECTED":
+                    rejected += 1
                 continue
             all_actors.add(actor)
             if row["released_at"] is None and row["finished_at"] is None:
