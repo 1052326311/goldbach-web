@@ -1,9 +1,9 @@
 /*
- * 社区捐赠公开（donations.css）——由 deploy/donations.py 读入并内联到首页 <head>，不并入 site.css。
- * 【设计意图】捐赠公示是金额披露而不是排行：合计数字最大，资金用途紧随其后，个人金额默认不公开，
+ * 社区捐赠公开（donations.css）——由 deploy/donations.py 读入并内联到每张首页 <head>，不并入 site.css。
+ * 【设计意图】捐赠公示是金额披露而不是排行：标题下直接是资金用途与记录列表，金额默认公开、可按备注隐藏，
  *            因此不设名次徽章与榜首描边，沿用纸色账本风格并复用贡献榜的 tab 与行体系。
- * 【核心实现】`.donations` 版块、`.donations-figures` 三个数字、`.donations-usage` 用途说明、
- *            `.donations-tabs` / `.donations-feed` 记录列表、`.donations-search` 昵称检索与 `.donations-more` 分页。
+ * 【核心实现】`.donations` 版块、`.donations-usage` 用途说明、`.donations-tabs` / `.donations-feed` 记录列表、
+ *            `.donations-scroll` 固定高度内滚动、`.donations-search` 昵称检索与 `.donations-more` 分页。
  */
 
 .donations { margin-block: clamp(2.6rem, 6vw, 4.7rem) 0; padding-block: clamp(1.45rem, 3vw, 2.3rem); border-block: 1px solid var(--line); }
@@ -22,15 +22,6 @@
 .donations-cta:hover { background: #234636; border-color: #234636; }
 .donations-cta .mark { width: 1.05em; height: 1.05em; fill: currentColor; }
 .donations-cta .arrow { opacity: .7; }
-
-.donations-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin-block-start: 1.5rem; }
-.donation-figure { padding: 1rem 1.1rem 1.05rem; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--sheet); box-shadow: var(--shadow-1); }
-.donation-figure.is-primary { border-color: var(--open-pill-border); background: linear-gradient(180deg, var(--rank1-hover) 0%, var(--rank1-bg) 100%); }
-.donation-figure .label { color: var(--muted); font: 600 .74rem/1 var(--mono); letter-spacing: .05em; }
-.donation-figure .value { margin-block: .5rem .35rem; color: var(--ink); font: 530 clamp(1.75rem, 3.2vw, 2.35rem)/1 var(--serif); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
-.donation-figure .value .yen { margin-inline-end: .12rem; color: var(--gold-text); font-size: .62em; }
-.donation-figure .meta { color: var(--muted); font-size: .8rem; }
-.donation-figure.is-today .value { color: var(--orange); }
 
 .donations-usage { margin-block-start: 1.15rem; }
 .donations-usage h3 { color: var(--muted); font: 600 .74rem/1 var(--mono); letter-spacing: .05em; }
@@ -106,7 +97,6 @@
 .donations-note code { padding: .05rem .3rem; border-radius: var(--r-xs); background: var(--blue-pale); color: var(--ink); font: .76rem/1.4 var(--mono); }
 
 @media (max-width: 720px) {
-  .donations-figures { grid-template-columns: 1fr; }
   .donations-scroll { max-height: 20rem; }
   .donations-feed .entry { grid-template-columns: 4.3rem 2.05rem minmax(0, 1fr) auto; gap: .55rem; padding-inline: .7rem; }
   .donations-feed .entry.no-time { grid-template-columns: 2.05rem minmax(0, 1fr) auto; }
