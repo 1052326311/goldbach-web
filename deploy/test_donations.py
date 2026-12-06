@@ -57,7 +57,8 @@ class DonationTests(unittest.TestCase):
         self.assertEqual(exponent, 65537)
 
     def test_stylesheet_is_loaded_for_inline_delivery(self):
-        self.assertIn(".donations-figures", donations.STYLE)
+        self.assertIn(".donations-scroll", donations.STYLE)
+        self.assertNotIn("donations-figures", donations.STYLE)
         self.assertNotIn("</style", donations.STYLE.lower())
 
     def test_request_signature_matches_documented_vector(self):
