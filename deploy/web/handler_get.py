@@ -29,6 +29,11 @@ from .pages import (
 from .share import RANKINGS_PAGE_SIZE
 
 
+def disclosure(app, lang, prefix=""):
+    """Community donation disclosure: one shared section under every desk's public leaderboard."""
+    return donations.board(app.ZHIHU.db, lang, prefix=prefix)
+
+
 def render_homepage(app, slug, lang, headers):
     page = (app.ROOT / f"{lang}.html").read_text(encoding="utf-8")
     if slug != "goldbach":
@@ -71,7 +76,7 @@ def render_homepage(app, slug, lang, headers):
     else:
         page = page.replace("</main>", supporting + "</main>", 1)
     try:
-        disclosed = donations.board(app.ZHIHU.db, lang) if slug == "goldbach" else ""
+        disclosed = disclosure(app, lang, prefix)
     except sqlite3.Error:
         disclosed = ""
     if disclosed and donations.STYLE:
