@@ -664,8 +664,8 @@ def _logo():
         return ""
 
 
-def board(path, lang, *, now=None, size=PAGE_SIZE):
-    """Render the public donation disclosure section for the home page."""
+def board(path, lang, *, now=None, size=PAGE_SIZE, prefix=""):
+    """Render the public donation disclosure section for any home page (main site or a conjecture sub-site)."""
     if not enabled():
         return ""
     zh = lang == "zh"
@@ -709,7 +709,7 @@ def board(path, lang, *, now=None, size=PAGE_SIZE):
         f'{escape(T["tabs"][key])}</button>' for key in ("today", "month", "all"))
     return (
         f'<section class="donations" id="donations" aria-labelledby="donations-title" '
-        f'data-donations-api="api/donations">'
+        f'data-donations-api="{prefix}api/donations">'
         f'<div class="donations-head"><div><h2 id="donations-title">{T["title"]}</h2>'
         f'<p class="donations-sub">{T["sub"]}<span class="sep">/</span>'
         f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{T["source"]}</a></p></div>'
