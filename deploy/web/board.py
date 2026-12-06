@@ -91,18 +91,34 @@ class BoardCache:
                 self.locks[desk] = lock
             return lock
 
-    def invalidate(self, desk, *, verdicts=False, desks=None):
+    def _soft_expire_locked(self, scope):
+        """Keep the old snapshot for stale-while-revalidate, but mark it as already expired."""
+        entry = self.snapshots.get(scope)
+        if entry is not None:
+            _, data, meta = entry
+            self.snapshots[scope] = (time.monotonic() - 0.001, data, meta)
+
+    def invalidate(self, desk, *, verdicts=False, desks=None, soft=False):
         self.resolved_cache.pop(desk, None)
         with self.graph_lock:
             self.global_graph = None
         with self.refresh_lock:
             if verdicts and desks:
-                for scope in desks.values():
+                scopes = list(desks.values())
+                if not any(scope is desk for scope in scopes):
+                    scopes.append(desk)
+                for scope in scopes:
                     self.gen[scope] = self.gen.get(scope, 0) + 1
-                self.snapshots.clear()
+                    if scope is desk and not soft:
+                        self.snapshots.pop(scope, None)
+                    else:
+                        self._soft_expire_locked(scope)
             else:
                 self.gen[desk] = self.gen.get(desk, 0) + 1
-                self.snapshots.pop(desk, None)
+                if soft:
+                    self._soft_expire_locked(desk)
+                else:
+                    self.snapshots.pop(desk, None)
         self.rankings_snapshots.pop(desk, None)
         self.claim_counts.pop(desk, None)
         if verdicts:
