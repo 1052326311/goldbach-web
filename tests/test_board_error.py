@@ -31,12 +31,23 @@ class _BoardHandler(GetRoutesMixin):
         self.APP = app
         self.response = None
         self.logged = []
+        self.reply_calls = 0
+        self.public_json_calls = 0
+        self.public_json_catalogue = None
+        self.write_error = None
 
     def reply(self, status, body):
+        self.reply_calls += 1
+        if self.write_error is not None:
+            raise self.write_error
         self.response = (status, body)
         return self.response
 
     def public_json(self, payload, catalogue=False):
+        self.public_json_calls += 1
+        self.public_json_catalogue = catalogue
+        if self.write_error is not None:
+            raise self.write_error
         self.response = (200, json.dumps(payload).encode("utf-8"))
         return self.response
 
@@ -51,9 +62,17 @@ def _handler_raising(exc):
     return _BoardHandler(SimpleNamespace(board_snapshot=board_snapshot))
 
 
-def _call_board(handler):
-    url = urlsplit("/api/task-page?lang=en")
-    return handler._get_api_board(SimpleNamespace(slug="goldbach"), "/api/task-page", url)
+def _handler_succeeding(payload):
+    return _BoardHandler(SimpleNamespace(
+        board_snapshot=lambda _desk: {"snapshot": True},
+        task_page=lambda _desk, _data, _query: payload,
+        catalogue_status=lambda _desk, _data, _query: payload,
+    ))
+
+
+def _call_board(handler, path="/api/task-page", query="lang=en"):
+    url = urlsplit(f"{path}?{query}")
+    return handler._get_api_board(SimpleNamespace(slug="goldbach"), path, url)
 
 
 class BoardInternalErrorTests(unittest.TestCase):
@@ -112,6 +131,88 @@ class BoardInternalErrorTests(unittest.TestCase):
         self.assertIn("RuntimeError", record["detail"])
         self.assertIn("Traceback", record["traceback"])
         self.assertIn("request_id", record)
+
+
+    def test_data_phase_failure_emits_exactly_one_event_with_traceback(self):
+        handler = _handler_raising(RuntimeError("boom"))
+        with patch.object(handler_get, "emit_event") as emit:
+            _call_board(handler)
+        self.assertEqual(emit.call_count, 1)
+        args, kwargs = emit.call_args
+        self.assertEqual(args[0], "board_internal_error")
+        self.assertEqual(kwargs["level"], "ERROR")
+        self.assertEqual(kwargs["desk"], "goldbach")
+        self.assertEqual(kwargs["path"], "/api/task-page")
+        self.assertIn("RuntimeError", kwargs["detail"])
+        self.assertIn("Traceback", kwargs["traceback"])
+        self.assertEqual(handler.reply_calls, 1)
+        self.assertEqual(handler.public_json_calls, 0)
+        self.assertEqual(len(handler.logged), 1)
+
+    def test_invalid_query_still_returns_400(self):
+        handler = _handler_succeeding({"tasks": []})
+        _call_board(handler, query="lang=en&bogus=1")
+        status, body = handler.response
+        self.assertEqual(status, 400)
+        self.assertEqual(body, b'{"error":"invalid board query"}')
+        self.assertEqual(handler.reply_calls, 1)
+        self.assertEqual(handler.public_json_calls, 0)
+
+    def test_success_path_writes_once_without_events(self):
+        handler = _handler_succeeding({"tasks": []})
+        with patch.object(handler_get, "emit_event") as emit:
+            _call_board(handler)
+        emit.assert_not_called()
+        status, body = handler.response
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body.decode("utf-8")), {"tasks": []})
+        self.assertEqual(handler.public_json_calls, 1)
+        self.assertFalse(handler.public_json_catalogue)
+        self.assertEqual(handler.reply_calls, 0)
+
+    def test_catalogue_status_success_path_keeps_catalogue_flag(self):
+        handler = _handler_succeeding({"view": "compact"})
+        _call_board(handler, path="/api/catalogue-status", query="view=compact")
+        status, body = handler.response
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body.decode("utf-8")), {"view": "compact"})
+        self.assertEqual(handler.public_json_calls, 1)
+        self.assertTrue(handler.public_json_catalogue)
+        self.assertEqual(handler.reply_calls, 0)
+
+
+class BoardWritePhaseTests(unittest.TestCase):
+    def test_disconnect_while_writing_success_response_emits_no_event(self):
+        handler = _handler_succeeding({"tasks": []})
+        handler.write_error = BrokenPipeError("client went away")
+        with patch.object(handler_get, "emit_event") as emit:
+            with self.assertRaises(BrokenPipeError):
+                _call_board(handler)
+        emit.assert_not_called()
+        self.assertEqual(handler.public_json_calls, 1)
+        self.assertEqual(handler.reply_calls, 0)
+        self.assertEqual(handler.logged, [])
+
+    def test_disconnect_while_writing_error_response_does_not_double_write(self):
+        handler = _handler_raising(RuntimeError("dirty task data: missing 'points'"))
+        handler.write_error = ConnectionResetError("connection reset by peer")
+        with patch.object(handler_get, "emit_event") as emit:
+            with self.assertRaises(ConnectionResetError):
+                _call_board(handler)
+        self.assertEqual(emit.call_count, 1)
+        self.assertEqual(emit.call_args[0][0], "board_internal_error")
+        self.assertEqual(handler.reply_calls, 1)
+        self.assertEqual(handler.public_json_calls, 0)
+
+    def test_disconnect_while_writing_sqlite_503_emits_no_event(self):
+        handler = _handler_raising(sqlite3.OperationalError("database is locked"))
+        handler.write_error = TimeoutError("timed out")
+        with patch.object(handler_get, "emit_event") as emit:
+            with self.assertRaises(TimeoutError):
+                _call_board(handler)
+        emit.assert_not_called()
+        self.assertEqual(handler.reply_calls, 1)
+        self.assertEqual(handler.public_json_calls, 0)
 
 
 if __name__ == "__main__":
