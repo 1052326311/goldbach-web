@@ -189,6 +189,75 @@ class DonationTests(unittest.TestCase):
         with patch.dict(os.environ, {"GOLDBACH_DONATIONS": "0"}):
             self.assertEqual(donations.board(self.path, "zh", now=self.now), "")
 
+    def test_panel_pages_without_shipping_the_whole_ledger(self):
+        orders = [order(self.day + f"12{i:02d}00{i:06d}", f"{i:032x}", "10.00") for i in range(25)]
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, orders, source="api", confirmed=True, now=self.now)
+        first = donations.panel(self.path, "zh", "today", 1, "", now=self.now)
+        third = donations.panel(self.path, "zh", "today", 3, "", now=self.now)
+        beyond = donations.panel(self.path, "zh", "today", 9, "", now=self.now)
+        self.assertEqual((first["total"], first["pages"], first["page"]), (25, 3, 1))
+        self.assertEqual(first["html"].count("<li"), 10)
+        self.assertEqual((third["page"], third["html"].count("<li")), (3, 5))
+        self.assertEqual(beyond["page"], 3)
+        self.assertIn("共 25 笔", first["count_label"])
+        self.assertIn("加载更多（还有 15 条）", first["more_label"])
+        self.assertEqual(third["more_label"], "")
+
+    def test_panel_search_excludes_anonymous_and_groups_them_last(self):
+        orders = [order(self.day + f"09000{i:07d}", f"{i + 1:032x}", "5.00") for i in range(3)]
+        orders += [order(self.day + f"10000{i:07d}", f"{i + 10:032x}", "5.00", remark="匿名") for i in range(2)]
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, orders, source="api", confirmed=True, now=self.now)
+            donations.store_sponsors(db, [
+                {"user": {"user_id": f"{i + 1:032x}", "name": name}} for i, name in enumerate(("Alice", "Bob", "Carol"))
+            ])
+        all_page = donations.panel(self.path, "zh", "all", 1, "", now=self.now)
+        found = donations.panel(self.path, "zh", "all", 1, "bo", now=self.now)
+        hidden = donations.panel(self.path, "zh", "all", 1, "zzz", now=self.now)
+        self.assertEqual(all_page["count_label"], "共 5 位支持者")
+        self.assertEqual(all_page["html"].count("<li"), 4)
+        self.assertIn('data-anon="1"', all_page["html"].split("<li")[-1])
+        self.assertEqual(found["count_label"], "找到 1 位")
+        self.assertEqual(found["html"].count("<li"), 1)
+        self.assertIn("Bob", found["html"])
+        self.assertTrue(hidden["empty"])
+        self.assertEqual(hidden["empty_title"], "没有找到「zzz」")
+
+    def test_donations_api_route_serves_pages(self):
+        from urllib.parse import urlsplit
+        from web.handler_get import GetRoutesMixin
+
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, [order(self.day + "0900001111111", "a" * 32, "5.00")],
+                                   source="api", confirmed=True, now=self.now)
+            donations.store_sponsors(db, [{"user": {"user_id": "a" * 32, "name": "Alice"}}])
+
+        class Handler(GetRoutesMixin):
+            APP = SimpleNamespace(ZHIHU=SimpleNamespace(db=self.path))
+
+            def reply(self, status, body, *args, **kwargs):
+                self.response = (status, json.loads(body))
+                return self.response
+
+            def public_json(self, payload, cache=None, **kwargs):
+                self.response = (200, payload)
+                return self.response
+
+        handler = Handler()
+        handler._get_api_donations(urlsplit("/api/donations?tab=all&page=1&lang=zh"))
+        self.assertEqual(handler.response[0], 200)
+        self.assertEqual(handler.response[1]["count_label"], "共 1 位支持者")
+        self.assertIn("Alice", handler.response[1]["html"])
+        for broken in ("/api/donations?tab=all&page=0", "/api/donations?tab=all&evil=1",
+                       "/api/donations?tab=nope", "/api/donations?tab=all&q=" + "x" * 41,
+                       "/api/donations?tab=all&page=1&page=2"):
+            handler._get_api_donations(urlsplit(broken))
+            self.assertEqual(handler.response[0], 400, broken)
+        with patch.dict(os.environ, {"GOLDBACH_DONATIONS": "0"}):
+            handler._get_api_donations(urlsplit("/api/donations?tab=all"))
+            self.assertEqual(handler.response[0], 404)
+
     def test_sync_confirms_pending_and_purges_test_orders(self):
         pending = order(self.day + "1200006666666", "f" * 32, "50.00")
         test_order = order(self.day + "1200007777777", "9" * 32, "0.00")

@@ -96,7 +96,9 @@ TEXT = {
         "search_label": "搜索支持者昵称",
         "total_count": "共 {n} 位支持者",
         "found": "找到 {n} 位",
-        "show_more": "显示更多（还有 {n} 位）",
+        "payments_count": "共 {n} 笔",
+        "load_more": "加载更多（还有 {n} 条）",
+        "all_empty": ("还没有支持者", "第一笔捐赠会显示在这里。"),
         "no_result_title": "没有找到「{q}」",
         "no_result_text": "昵称来自爱发电，支持模糊匹配；匿名支持者无法检索。",
         "empty_today": ("今天还没有捐赠", "第一笔会显示在这里。"),
@@ -133,7 +135,9 @@ TEXT = {
         "search_label": "Search supporter nickname",
         "total_count": "{n} supporters",
         "found": "{n} found",
-        "show_more": "Show more ({n} remaining)",
+        "payments_count": "{n} payments",
+        "load_more": "Load more ({n} left)",
+        "all_empty": ("No supporters yet", "The first donation will show up here."),
         "no_result_title": "No match for “{q}”",
         "no_result_text": "Nicknames come from Afdian and match partially. Anonymous supporters cannot be searched.",
         "empty_today": ("No donations today yet", "The first one will show up here."),
@@ -538,20 +542,114 @@ def _anon_group(count, T):
             f'{_amount(0, False, T)}</li>')
 
 
-def _feed_html(rows, T, *, with_date, empty):
-    if not rows:
-        title, text = empty
-        return (f'<div class="donations-empty"><strong>{escape(title)}</strong><p>{escape(text)} '
-                f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{escape(T["cta"])}</a></p></div>')
-    return '<ul class="donations-feed">' + "".join(_entry(row, T, with_date=with_date) for row in rows) + "</ul>"
+def _empty_state(title, text, T):
+    return (f'<div class="donations-empty"><strong>{escape(title)}</strong><p>{escape(text)} '
+            f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{escape(T["cta"])}</a></p></div>')
 
 
-def _feed(db, since, limit):
+def _orders_total(db, since):
+    return db.execute("SELECT COUNT(*), COALESCE(SUM(total_cents),0) FROM afdian_orders "
+                      "WHERE confirmed=1 AND status=2 AND created_at>=?", (since,)).fetchone()
+
+
+def _orders_page(db, since, page, size):
+    """One page of paid orders, newest first; the page window is pushed into SQLite."""
     return db.execute(
         """SELECT o.total_cents, o.remark, o.created_at, s.name
            FROM afdian_orders o LEFT JOIN afdian_sponsors s ON s.user_id=o.user_id
            WHERE o.confirmed=1 AND o.status=2 AND o.created_at>=?
-           ORDER BY o.created_at DESC, o.out_trade_no DESC LIMIT ?""", (since, limit)).fetchall()
+           ORDER BY o.created_at DESC, o.out_trade_no DESC LIMIT ? OFFSET ?""",
+        (since, size, (page - 1) * size)).fetchall()
+
+
+def _supporters(db):
+    """Aggregate paid orders per donor, most recent first, split into named and anonymous."""
+    rows = db.execute(
+        """SELECT o.user_id, SUM(o.total_cents) AS cents, COUNT(*) AS payments, MAX(o.created_at) AS last_at,
+                  MAX(CASE WHEN o.remark LIKE '%匿名%' THEN 1 ELSE 0 END) AS anonymous,
+                  MAX(CASE WHEN o.remark LIKE '%公开金额%' THEN 1 ELSE 0 END) AS open_amount, s.name
+           FROM afdian_orders o LEFT JOIN afdian_sponsors s ON s.user_id=o.user_id
+           WHERE o.confirmed=1 AND o.status=2
+           GROUP BY o.user_id ORDER BY last_at DESC, o.user_id""").fetchall()
+    return [row for row in rows if not row["anonymous"]], [row for row in rows if row["anonymous"]]
+
+
+def _panel(db, T, tab, page, query, now, size):
+    """One page of one tab: row markup plus the labels the browser needs to keep paging."""
+    today = datetime.fromtimestamp(now, CN_TZ)
+    start_today = int(today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    start_month = int(today.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+    data = {"tab": tab, "page": page, "pages": 1, "total": 0, "html": "", "empty": True,
+            "count_label": "", "more_label": "", "empty_title": "", "empty_text": ""}
+    if tab == "all":
+        named, anonymous = _supporters(db)
+        if query:
+            needle = query.casefold()
+            named = [row for row in named if needle in (row["name"] or "").casefold()]
+            anonymous = []
+        rows = [_supporter(row, T) for row in named]
+        if anonymous:
+            rows.append(_anon_group(len(anonymous), T))
+        total = len(rows)
+        pages = max(1, -(-total // size))
+        page = min(page, pages)
+        count = len(named) + len(anonymous)
+        data.update({
+            "pages": pages, "total": total, "empty": total == 0,
+            "html": "".join(rows[(page - 1) * size: page * size]),
+            "count_label": (T["found"] if query else T["total_count"]).format(n=count),
+            "empty_title": T["no_result_title"].format(q=query) if query else T["all_empty"][0],
+            "empty_text": T["no_result_text"] if query else T["all_empty"][1],
+        })
+    else:
+        since = start_today if tab == "today" else start_month
+        count, _cents = _orders_total(db, since)
+        pages = max(1, -(-count // size))
+        page = min(page, pages)
+        rows = _orders_page(db, since, page, size)
+        empty = T["empty_today"] if tab == "today" else T["empty_month"]
+        data.update({
+            "pages": pages, "total": count, "empty": count == 0,
+            "html": "".join(_entry(row, T, with_date=(tab == "month")) for row in rows),
+            "count_label": T["payments_count"].format(n=count),
+            "empty_title": empty[0], "empty_text": empty[1],
+        })
+    data["page"] = page
+    if data["pages"] > page:
+        data["more_label"] = T["load_more"].format(n=data["total"] - page * size)
+    return data
+
+
+def panel(path, lang, tab="today", page=1, query="", *, now=None, size=PAGE_SIZE):
+    """Render one page of one tab for the browser's incremental requests."""
+    if not enabled():
+        return {"tab": tab, "page": 1, "pages": 1, "total": 0, "html": "", "empty": True,
+                "count_label": "", "more_label": "", "empty_title": "", "empty_text": ""}
+    T = TEXT["zh" if lang == "zh" else "en"]
+    now = int(time.time()) if now is None else int(now)
+    page = max(1, int(page))
+    size = max(1, min(int(size), 50))
+    query = (query or "").strip()[:40]
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        return _panel(db, T, tab, page, query, now, size)
+
+
+def _panel_html(data, T, *, tab, search=""):
+    more = (f'<button type="button" class="donations-more" data-donations-more data-tab="{tab}"'
+            f' data-page="{data["page"]}"{" hidden" if not data["more_label"] else ""}>'
+            f'{escape(data["more_label"] or T["load_more"].format(n=0))}</button>')
+    return (
+        f'<div class="donations-panel" data-donations-panel="{tab}">{search}'
+        f'<div class="donations-scroll" data-donations-scroll>'
+        f'<ul class="donations-feed" data-donations-list{" hidden" if data["empty"] else ""}>{data["html"]}</ul>'
+        f'<div class="donations-empty" data-donations-empty{" hidden" if not data["empty"] else ""}>'
+        f'<strong data-donations-empty-title>{escape(data["empty_title"])}</strong>'
+        f'<p data-donations-empty-text>{escape(data["empty_text"])} '
+        f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{escape(T["cta"])}</a></p></div></div>'
+        f'<div class="donations-panel-foot"><span class="donations-total" data-donations-count>'
+        f'{escape(data["count_label"])}</span>{more}</div></div>'
+    )
 
 
 def _logo():
@@ -566,7 +664,7 @@ def _logo():
         return ""
 
 
-def board(path, lang, *, now=None):
+def board(path, lang, *, now=None, size=PAGE_SIZE):
     """Render the public donation disclosure section for the home page."""
     if not enabled():
         return ""
@@ -576,6 +674,9 @@ def board(path, lang, *, now=None):
     today = datetime.fromtimestamp(now, CN_TZ)
     start_today = int(today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     start_month = int(today.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+    search = (f'<div class="donations-search"><input type="search" id="donations-q" '
+              f'placeholder="{escape(T["search_placeholder"])}" aria-label="{escape(T["search_label"])}" '
+              f'autocomplete="off" maxlength="40"></div>')
     with closing(sqlite3.connect(path, timeout=30)) as db:
         db.row_factory = sqlite3.Row
         total_cents, total_orders, total_users, first_at = db.execute(
@@ -587,23 +688,9 @@ def board(path, lang, *, now=None):
         day_cents, day_orders = db.execute(
             "SELECT COALESCE(SUM(total_cents),0), COUNT(*) FROM afdian_orders "
             "WHERE confirmed=1 AND status=2 AND created_at>=?", (start_today,)).fetchone()
-        today_rows = _feed(db, start_today, FEED_LIMIT)
-        month_rows = _feed(db, start_month, FEED_LIMIT)
-        supporters = db.execute(
-            """SELECT o.user_id, SUM(o.total_cents) AS cents, COUNT(*) AS payments, MAX(o.created_at) AS last_at,
-                      MAX(CASE WHEN o.remark LIKE '%匿名%' THEN 1 ELSE 0 END) AS anonymous,
-                      MAX(CASE WHEN o.remark LIKE '%公开金额%' THEN 1 ELSE 0 END) AS open_amount, s.name
-               FROM afdian_orders o LEFT JOIN afdian_sponsors s ON s.user_id=o.user_id
-               WHERE o.confirmed=1 AND o.status=2
-               GROUP BY o.user_id ORDER BY last_at DESC, o.user_id""").fetchall()
-
-    named = [row for row in supporters if not row["anonymous"]]
-    anon_users = len(supporters) - len(named)
-    rows_html = "".join(_supporter(row, T) for row in named)
-    if anon_users:
-        rows_html += _anon_group(anon_users, T)
-    people = len(named) + anon_users
-    remaining = people - PAGE_SIZE
+        panels = "".join(
+            _panel_html(_panel(db, T, tab, 1, "", now, size), T, tab=tab, search=search if tab == "all" else "")
+            for tab in ("today", "month", "all"))
 
     def figure(kind, label, value, meta):
         return (f'<div class="donation-figure {kind}"><p class="label">{escape(label)}</p>'
@@ -620,24 +707,9 @@ def board(path, lang, *, now=None):
     tabs = "".join(
         f'<button type="button" data-donations-tab="{key}" aria-pressed="{"true" if key == "today" else "false"}">'
         f'{escape(T["tabs"][key])}</button>' for key in ("today", "month", "all"))
-    search = (f'<div class="donations-search"><input type="search" id="donations-q" placeholder="{escape(T["search_placeholder"])}" '
-              f'aria-label="{escape(T["search_label"])}" autocomplete="off">'
-              f'<span class="count" id="donations-count" data-total-label="{escape(T["total_count"])}" '
-              f'data-found-label="{escape(T["found"])}">{escape(T["total_count"].format(n=people))}</span></div>')
-    more = (f'<button type="button" class="donations-more" id="donations-more" data-more-label="{escape(T["show_more"])}"'
-            f'{"" if remaining > 0 else " hidden"}>{escape(T["show_more"].format(n=max(remaining, 0)))}</button>')
-    none = (f'<div class="donations-empty" id="donations-none" data-none-label="{escape(T["no_result_title"])}" hidden>'
-            f'<strong>{escape(T["no_result_title"].format(q=""))}</strong><p>{escape(T["no_result_text"])}</p></div>')
-    panels = (
-        f'<div class="donations-panel" data-donations-panel="today">'
-        f'{_feed_html(today_rows, T, with_date=False, empty=T["empty_today"])}</div>'
-        f'<div class="donations-panel" data-donations-panel="month">'
-        f'{_feed_html(month_rows, T, with_date=True, empty=T["empty_month"])}</div>'
-        f'<div class="donations-panel" data-donations-panel="all">{search}'
-        f'<ul class="donations-feed" id="donations-supporters" data-total="{people}">{rows_html}</ul>{more}{none}</div>'
-    )
     return (
-        f'<section class="donations" id="donations" aria-labelledby="donations-title">'
+        f'<section class="donations" id="donations" aria-labelledby="donations-title" '
+        f'data-donations-api="api/donations">'
         f'<div class="donations-head"><div><h2 id="donations-title">{T["title"]}</h2>'
         f'<p class="donations-sub">{T["sub"]}<span class="sep">/</span>'
         f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{T["source"]}</a></p></div>'
