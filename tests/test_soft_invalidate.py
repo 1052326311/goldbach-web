@@ -162,6 +162,7 @@ class HandlerSoftInvalidateTests(unittest.TestCase):
         scopes = {f"desk-{i}": _Scope(f"desk-{i}") for i in range(11)}
         app = SimpleNamespace(
             DESKS=scopes,
+            BOARD_CACHE=BoardCache(),
             invalidate_desk_cache=lambda d, *, verdicts=False, soft=False: recorded.append((d, verdicts, soft)),
         )
 
@@ -189,6 +190,7 @@ class HandlerSoftInvalidateTests(unittest.TestCase):
         desk = _Desk()
         app = SimpleNamespace(
             DESKS={"goldbach": desk},
+            BOARD_CACHE=BoardCache(),
             invalidate_desk_cache=lambda d, *, verdicts=False, soft=False: recorded.append((d, verdicts, soft)),
         )
 
