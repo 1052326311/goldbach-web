@@ -71,7 +71,11 @@ def claim(path, requested, problem, kind="prove", candidates=None):
         if problem is None:
             generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested or "")
             problem = generated[1] if generated else next((slug for slug, config in problems.items()
-                            if any(task["id"] == requested for task in config["gaps"])), "goldbach")
+                            if any(task["id"] == requested for task in config["gaps"])), None)
+            if problem is None and requested:
+                problem = next((slug for slug in sorted(problems.keys(), key=len, reverse=True)
+                                if requested.startswith(f"L-{slug}-")), "goldbach")
+            problem = problem or "goldbach"
         if problem != "goldbach" and problem not in problems:
             raise SystemExit("Unknown research problem.")
     problem = problem or "goldbach"

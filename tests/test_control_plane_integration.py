@@ -552,6 +552,143 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         self.assertFalse((store.proofs_dir / task["file"]).exists())
         self.assertEqual(store.get_verified_imports_bytes(), imports)
 
+    def test_07_legacy_goldbach_cli_submits_dynamic_task_via_desk_upload(self) -> None:
+        import struct
+        import time
+        from tools.cli.catalogue import matching_task
+        from web.desk.protocol import contributor_pass
+
+        cp = self.rt.current_app.CONTROL_PLANE
+        admin = cp.store.issue_token("pub-dyn", ["admin", "publish", "submit"], label="test-dyn-pub")
+        worker_tok = cp.store.issue_token("ci-worker-dyn", ["worker"], label="test-dyn-worker")
+
+        # 1) Publish a dynamic task (not in local Git research/gaps.json!)
+        tid = "L-goldbach-red-b-rough-three-damping"
+        stmt = "∀ n : Nat, n = n"
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/tasks",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {admin['token']}"},
+            body=json.dumps({
+                "desk": "goldbach",
+                "skip_lean_check": True,
+                "tasks": [{
+                    "id": tid,
+                    "route_id": "correlation",
+                    "statement": stmt,
+                    "plain_statement": {"zh": "动态题兼容测试", "en": "Dynamic task legacy CLI compat test"},
+                    "imports": [],
+                }],
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+
+        # 2) Legacy CLI prepare-task returns dynamic=True and matching_task accepts expected=None!
+        st, _, raw = self._req(
+            "POST",
+            "/api/desk/prepare-task",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({"gap": tid, "kind": "prove"}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        prep = json.loads(raw)
+        gap = prep["gap"]
+        self.assertTrue(gap.get("dynamic"))
+        self.assertTrue(matching_task(gap, None, "prove", "goldbach"))
+
+        # 3) Legacy CLI submit-direct routes upload_url to /api/v1/desk-upload!
+        proof_src = f"theorem {gap['module']} : ({stmt}) := fun _ => rfl\n"
+        proof_bytes = proof_src.encode("utf-8")
+        source_sha = hashlib.sha256(proof_bytes).hexdigest()
+        lease_token = "t" * 43
+        auth_pass = contributor_pass(self.rt.current_app.SECRET, 12345, "matthew-test", int(time.time()) + 3600)
+
+        st, _, raw = self._req(
+            "POST",
+            "/api/desk/submit-direct",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {lease_token}",
+                "X-Goldbach-Auth": auth_pass,
+            },
+            body=json.dumps({
+                "gap": tid,
+                "kind": "prove",
+                "module": gap["module"],
+                "statement_sha256": hashlib.sha256(stmt.encode("utf-8")).hexdigest(),
+                "source_sha256": source_sha,
+                "kproof_sha256": None,
+                "agent": {"model": "gpt-5", "harness": "codex", "harness_version": "1.0"},
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        receipt = json.loads(raw)
+        self.assertTrue(receipt["upload_url"].endswith("/api/v1/desk-upload"), receipt)
+
+        # 4) Legacy CLI PUTs GBDL v1 gzip bundle with signed X-Goldbach-Upload-Ticket
+        gbdl_v1 = b"GBDL\x01" + struct.pack("<I", len(proof_bytes)) + proof_bytes + struct.pack("<I", 0)
+        gz_bundle = gzip.compress(gbdl_v1)
+        st, _, raw = self._req(
+            "PUT",
+            "/api/v1/desk-upload",
+            headers={
+                "Content-Type": "application/gzip",
+                "X-Goldbach-Upload-Ticket": receipt["upload_ticket"],
+            },
+            body=gz_bundle,
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        upload_res = json.loads(raw)
+        self.assertTrue(upload_res["received"])
+
+        # 5) Worker leases & accepts job -> legacy `goldbach.py status` shows accepted + published_sha!
+        w_hdrs = {"Content-Type": "application/json", "Authorization": f"Bearer {worker_tok['token']}"}
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/worker/lease",
+            headers=w_hdrs,
+            body=json.dumps({"worker_id": "w-dyn", "capabilities": ["standard"], "lease_seconds": 120}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+        job = json.loads(raw)["job"]
+        self.assertIsNotNone(job)
+
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/worker/jobs/{job['job_id']}/result",
+            headers=w_hdrs,
+            body=json.dumps({
+                "lease_token": job["lease_token"],
+                "verdict": "accepted",
+                "manifest": {"engine": "leck", "module": gap["module"], "kind": "prove"},
+                "diagnostic": "",
+                "elapsed_ms": 25,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        # Merge train ack populates published_sha
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/worker/archive/ack",
+            headers=w_hdrs,
+            body=json.dumps({"archived": [{"module": gap["module"], "commit_sha": "b" * 40, "pr_url": "https://example/pr/1"}]}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+
+        # Legacy `goldbach.py status` endpoint sees accepted + published_sha!
+        st, _, raw = self._req(
+            "POST",
+            "/api/desk/status",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {lease_token}"},
+            body=b"{}",
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        status_data = json.loads(raw)
+        self.assertEqual(status_data["state"], "accepted")
+        self.assertEqual(status_data["verdict"], "ACCEPTED")
+        self.assertEqual(status_data["published_sha"], "b" * 40)
+
 
 if __name__ == "__main__":
     unittest.main()
