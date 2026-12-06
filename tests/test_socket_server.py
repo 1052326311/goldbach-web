@@ -3,6 +3,7 @@ import os
 import socket
 import socketserver
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -15,6 +16,23 @@ OPS = ROOT / "ops"
 sys.path.insert(0, str(OPS))
 MODULE = OPS / "compose" / "socket_server.py"
 
+HAS_UNIX_STREAM_SERVER = hasattr(socketserver, "UnixStreamServer")
+
+
+class TcpStreamServer(socketserver.TCPServer):
+    """Stands in for socketserver.UnixStreamServer on platforms without AF_UNIX."""
+
+
+def socketserver_for_import():
+    """Return socketserver itself, or a private copy that adds a Unix stream
+    server stand-in. The stdlib module itself is never mutated."""
+    if HAS_UNIX_STREAM_SERVER:
+        return socketserver
+    stand_in = types.ModuleType("socketserver")
+    stand_in.__dict__.update(socketserver.__dict__)
+    stand_in.UnixStreamServer = TcpStreamServer
+    return stand_in
+
 
 def load_socket_server():
     """Import the module under test and put every global it needed back."""
@@ -22,20 +40,18 @@ def load_socket_server():
     runtime_stub = types.ModuleType("runtime")
     runtime_stub.request_handler = lambda: None
     sys.modules["runtime"] = runtime_stub
-    patched_unix = not hasattr(socketserver, "UnixStreamServer")
-    if patched_unix:
-        socketserver.UnixStreamServer = socketserver.TCPServer
+    previous_socketserver = sys.modules["socketserver"]
+    sys.modules["socketserver"] = socketserver_for_import()
     try:
         spec = importlib.util.spec_from_file_location("socket_server", MODULE)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     finally:
+        sys.modules["socketserver"] = previous_socketserver
         if previous_runtime is None:
             del sys.modules["runtime"]
         else:
             sys.modules["runtime"] = previous_runtime
-        if patched_unix:
-            del socketserver.UnixStreamServer
     return module
 
 
@@ -44,6 +60,11 @@ socket_server = load_socket_server()
 
 def close_server(server):
     server.server_close()
+
+
+def remove_socket_path(path, directory):
+    Path(path).unlink(missing_ok=True)
+    os.rmdir(directory)
 
 
 def stop_serving(server, thread):
@@ -117,12 +138,23 @@ class GatewayTestCase(unittest.TestCase):
         environ.start()
         self.addCleanup(environ.stop)
         os.environ.pop("GOLDBACH_MAX_WORKERS", None)
+        self.socket_path = None
+
+    def server_address(self):
+        """Bind the kind of address production binds: a Unix socket path when the
+        platform has AF_UNIX servers, a loopback TCP endpoint otherwise."""
+        if not HAS_UNIX_STREAM_SERVER:
+            return ("127.0.0.1", 0)
+        directory = tempfile.mkdtemp()
+        self.socket_path = os.path.join(directory, "gw.sock")
+        self.addCleanup(remove_socket_path, self.socket_path, directory)
+        return self.socket_path
 
     def start_server(self, serve, **kwargs):
         handler = patch.object(socket_server, "request_handler", lambda: serve)
         handler.start()
         self.addCleanup(handler.stop)
-        server = socket_server.Gateway(("127.0.0.1", 0), None, **kwargs)
+        server = socket_server.Gateway(self.server_address(), None, **kwargs)
         self.addCleanup(close_server, server)
         return server
 
@@ -133,7 +165,12 @@ class GatewayTestCase(unittest.TestCase):
         return thread
 
     def connect(self, server):
-        client = socket.create_connection(server.server_address, timeout=5)
+        if self.socket_path is None:
+            client = socket.create_connection(server.server_address, timeout=5)
+        else:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(5)
+            client.connect(self.socket_path)
         self.addCleanup(client.close)
         return client
 
