@@ -555,11 +555,15 @@ def _feed(db, since, limit):
 
 
 def _logo():
+    """Afdian's mark, shared with the sponsor tip card; absent in standalone ops runs."""
     try:
-        import sponsors
-    except ImportError:
-        from . import sponsors
-    return sponsors.AFDIAN_LOGO.replace('class="tip-logo"', 'class="mark"')
+        try:
+            import sponsors
+        except ImportError:
+            from . import sponsors
+        return sponsors.AFDIAN_LOGO.replace('class="tip-logo"', 'class="mark"')
+    except Exception:
+        return ""
 
 
 def board(path, lang, *, now=None):
