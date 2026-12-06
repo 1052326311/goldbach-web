@@ -595,16 +595,25 @@ def snapshot_meta(data):
 def rebuild_snapshot(app, desk):
     cache = app.BOARD_CACHE
     with cache.desk_lock(desk):
-        while True:
-            with cache.refresh_lock:
-                gen = cache.gen.get(desk, 0)
-            with cache.status_build:
-                data = app.research_status(desk, compact=True, board=True, index=True)
-                meta = snapshot_meta(data)
-            with cache.refresh_lock:
-                if cache.gen.get(desk, 0) == gen:
-                    cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
-                    return data, meta
+        with cache.refresh_lock:
+            gen = cache.gen.get(desk, 0)
+            verdict_gen = cache.verdict_gen.get(desk, 0)
+        with cache.status_build:
+            data = app.research_status(desk, compact=True, board=True, index=True)
+            meta = snapshot_meta(data)
+        stale_refreshed = False
+        with cache.refresh_lock:
+            if cache.gen.get(desk, 0) == gen:
+                cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
+            elif desk not in cache.snapshots and cache.verdict_gen.get(desk, 0) == verdict_gen:
+                # gen changed during the build, but the cache is empty: still store an
+                # already-expired snapshot so queued readers can reuse it, and refresh async.
+                # A verdict invalidation must never be masked by a pre-verdict snapshot.
+                cache.snapshots[desk] = (time.monotonic() - 0.001, data, meta)
+                stale_refreshed = True
+        if stale_refreshed:
+            trigger_background_refresh(app, desk)
+        return data, meta
 
 
 def trigger_background_refresh(app, desk):
@@ -629,52 +638,50 @@ def trigger_background_refresh(app, desk):
 def board_snapshot_bundle(app, desk):
     cache = app.BOARD_CACHE
     now = time.monotonic()
-    with cache.refresh_lock:
-        gen = cache.gen.get(desk, 0)
     cached = cache.snapshots.get(desk)
-    with cache.refresh_lock:
-        valid = cache.gen.get(desk, 0) == gen
-    if not valid:
-        cached = None
     if cached:
         expires, data, meta = cached
         if expires > now:
-            with cache.refresh_lock:
-                if cache.gen.get(desk, 0) == gen:
-                    cache.snapshot_hits += 1
-                    return data, meta
+            cache.snapshot_hits += 1
+            return data, meta
         if now - expires <= SNAPSHOT_STALE_MAX:
-            with cache.refresh_lock:
-                valid = cache.gen.get(desk, 0) == gen
-            if valid:
+            cache.snapshot_hits += 1
+            trigger_background_refresh(app, desk)
+            return data, meta
+    with cache.desk_lock(desk):
+        now = time.monotonic()
+        cached = cache.snapshots.get(desk)
+        if cached:
+            expires, data, meta = cached
+            if expires > now:
+                cache.snapshot_hits += 1
+                return data, meta
+            if now - expires <= SNAPSHOT_STALE_MAX:
+                # Threads queued on desk_lock must reuse a soft-expired snapshot instead of
+                # all falling through to a synchronous rebuild.
                 cache.snapshot_hits += 1
                 trigger_background_refresh(app, desk)
                 return data, meta
-    with cache.desk_lock(desk):
-        now = time.monotonic()
+        cache.snapshot_misses += 1
         with cache.refresh_lock:
             gen = cache.gen.get(desk, 0)
-        cached = cache.snapshots.get(desk)
+            verdict_gen = cache.verdict_gen.get(desk, 0)
+        with cache.status_build:
+            data = app.research_status(desk, compact=True, board=True, index=True)
+            meta = snapshot_meta(data)
+        stale_refreshed = False
         with cache.refresh_lock:
-            valid = cache.gen.get(desk, 0) == gen
-        if not valid:
-            cached = None
-        if cached and cached[0] > now:
-            with cache.refresh_lock:
-                if cache.gen.get(desk, 0) == gen:
-                    cache.snapshot_hits += 1
-                    return cached[1], cached[2]
-        cache.snapshot_misses += 1
-        while True:
-            with cache.refresh_lock:
-                gen = cache.gen.get(desk, 0)
-            with cache.status_build:
-                data = app.research_status(desk, compact=True, board=True, index=True)
-                meta = snapshot_meta(data)
-            with cache.refresh_lock:
-                if cache.gen.get(desk, 0) == gen:
-                    cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
-                    return data, meta
+            if cache.gen.get(desk, 0) == gen:
+                cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
+            elif desk not in cache.snapshots and cache.verdict_gen.get(desk, 0) == verdict_gen:
+                # gen changed during the build, but the cache is empty: still store an
+                # already-expired snapshot so queued readers can reuse it, and refresh async.
+                # A verdict invalidation must never be masked by a pre-verdict snapshot.
+                cache.snapshots[desk] = (time.monotonic() - 0.001, data, meta)
+                stale_refreshed = True
+        if stale_refreshed:
+            trigger_background_refresh(app, desk)
+        return data, meta
 
 
 def board_snapshot(app, desk):
