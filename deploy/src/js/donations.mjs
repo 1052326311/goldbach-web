@@ -1,15 +1,12 @@
 /*
  * 【模块职责】社区捐赠公开区块的渐进增强（donations.mjs）
- * 【设计意图】服务端已渲染完整名单；脚本只负责 tab 切换、昵称检索和分页显示，脚本不可用时三段内容仍可读。
- * 【核心实现】导出 `initDonations()`：按 `data-donations-tab` / `data-donations-panel` 切换面板，
- *            在「全部支持者」里按 `data-name` 过滤 `<li>`、高亮命中并更新计数与「显示更多」。
+ * 【设计意图】服务端只渲染每个标签页的第一页；脚本负责 tab 切换、按页追加、昵称检索，
+ *            这样首页 HTML 不会随捐赠条数线性变长，列表在固定高度的容器里滚动。
+ * 【核心实现】导出 `initDonations()`：读取 `data-donations-api` 拉取下一页，
+ *            把 `html` 追加到 `[data-donations-list]`，并同步计数、空态与「加载更多」按钮。
  */
 
-const PAGE = 10;
-
-function fill(template, values) {
-  return template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
-}
+const SEARCH_DELAY = 250;
 
 export function initDonations() {
   const root = document.getElementById('donations');
@@ -26,56 +23,75 @@ export function initDonations() {
   for (const tab of tabs) tab.addEventListener('click', () => show(tab.dataset.donationsTab));
   show(tabs[0].dataset.donationsTab);
 
+  const endpoint = root.dataset.donationsApi;
+  if (!endpoint) return;
+
+  const panelOf = (tab) => panels.find((panel) => panel.dataset.donationsPanel === tab) || null;
+
+  const apply = (panel, data, append) => {
+    if (!panel) return;
+    const list = panel.querySelector('[data-donations-list]');
+    const empty = panel.querySelector('[data-donations-empty]');
+    const count = panel.querySelector('[data-donations-count]');
+    const more = panel.querySelector('[data-donations-more]');
+    if (!list || !empty || !count || !more) return;
+    if (append) list.insertAdjacentHTML('beforeend', data.html);
+    else list.innerHTML = data.html;
+    list.hidden = data.empty;
+    empty.hidden = !data.empty;
+    const title = empty.querySelector('[data-donations-empty-title]');
+    const text = empty.querySelector('[data-donations-empty-text]');
+    if (title) title.textContent = data.empty_title;
+    if (text && text.firstChild) text.firstChild.textContent = `${data.empty_text} `;
+    count.textContent = data.count_label;
+    more.dataset.page = String(data.page);
+    more.textContent = data.more_label || '';
+    more.hidden = !data.more_label;
+    more.disabled = false;
+  };
+
+  const request = async (tab, page, query, signal) => {
+    const url = new URL(endpoint, document.baseURI);
+    url.searchParams.set('tab', tab);
+    url.searchParams.set('page', String(page));
+    if (query) url.searchParams.set('q', query);
+    try {
+      const response = await fetch(url, {signal, headers: {'Accept': 'application/json'}});
+      return response.ok ? await response.json() : null;
+    } catch (error) {
+      return null;
+    }
+  };
+
+  for (const more of root.querySelectorAll('[data-donations-more]')) {
+    more.addEventListener('click', async () => {
+      const tab = more.dataset.tab;
+      more.disabled = true;
+      const data = await request(tab, Number(more.dataset.page || '1') + 1, '');
+      if (!data) {
+        more.disabled = false;
+        return;
+      }
+      apply(panelOf(tab), data, true);
+    });
+  }
+
   const input = root.querySelector('#donations-q');
-  const list = root.querySelector('#donations-supporters');
-  const count = root.querySelector('#donations-count');
-  const more = root.querySelector('#donations-more');
-  const none = root.querySelector('#donations-none');
-  if (!input || !list || !count || !more || !none) return;
-
-  const rows = [...list.children];
-  const names = new Map(rows.map((row) => [row, row.querySelector('strong')?.textContent || '']));
-  const labels = {
-    total: count.dataset.totalLabel || count.textContent,
-    found: count.dataset.foundLabel || count.textContent,
-    more: more.dataset.moreLabel || more.textContent,
-    none: none.dataset.noneLabel || '',
+  const all = panelOf('all');
+  if (!input || !all) return;
+  let controller = null;
+  let timer = 0;
+  const search = async () => {
+    if (controller) controller.abort();
+    controller = new AbortController();
+    const data = await request('all', 1, input.value.trim(), controller.signal);
+    if (!data || controller.signal.aborted) return;
+    apply(all, data, false);
+    const scroll = all.querySelector('[data-donations-scroll]');
+    if (scroll) scroll.scrollTop = 0;
   };
-  const total = Number(list.dataset.total) || rows.length;
-  const title = none.querySelector('strong');
-  let limit = PAGE;
-
-  const highlight = (row, query) => {
-    const node = row.querySelector('strong');
-    const text = names.get(row);
-    if (!node) return;
-    const at = query ? text.toLowerCase().indexOf(query) : -1;
-    if (at < 0) {
-      if (node.firstElementChild) node.textContent = text;
-      return;
-    }
-    const mark = document.createElement('mark');
-    mark.textContent = text.slice(at, at + query.length);
-    node.replaceChildren(document.createTextNode(text.slice(0, at)), mark, document.createTextNode(text.slice(at + query.length)));
-  };
-
-  const refresh = () => {
-    const query = input.value.trim().toLowerCase();
-    const matched = rows.filter((row) => !query || (row.dataset.name || '').includes(query));
-    const found = matched.filter((row) => row.dataset.anon !== '1').length;
-    for (const row of rows) {
-      row.hidden = !matched.includes(row) || matched.indexOf(row) >= limit;
-      highlight(row, query);
-    }
-    count.textContent = fill(query ? labels.found : labels.total, {n: query ? found : total});
-    const remaining = matched.length - Math.min(matched.length, limit);
-    more.hidden = remaining <= 0;
-    more.textContent = fill(labels.more, {n: remaining});
-    none.hidden = matched.length > 0;
-    if (title) title.textContent = fill(labels.none, {q: input.value.trim()});
-  };
-
-  input.addEventListener('input', () => { limit = PAGE; refresh(); });
-  more.addEventListener('click', () => { limit += PAGE; refresh(); });
-  refresh();
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(search, SEARCH_DELAY);
+  });
 }

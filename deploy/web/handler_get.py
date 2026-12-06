@@ -378,6 +378,27 @@ class GetRoutesMixin:
             return self.reply(503, b'{"error":"rankings unavailable"}')
         return self.public_json(payload, cache="public, max-age=10")
 
+    def _get_api_donations(self, url):
+        """One page of the donation board, so the home page never ships the full ledger."""
+        app = self.APP
+        params = parse_qs(url.query, keep_blank_values=True)
+        if not set(params) <= {"tab", "page", "q", "lang"} or any(len(values) != 1 for values in params.values()):
+            return self.reply(400, b'{"error":"invalid donations query"}')
+        tab = params.get("tab", ["today"])[0]
+        lang = params.get("lang", ["zh"])[0]
+        page = params.get("page", ["1"])[0]
+        query = params.get("q", [""])[0]
+        if (tab not in {"today", "month", "all"} or lang not in {"zh", "en"}
+                or not re.fullmatch(r"[1-9][0-9]{0,2}", page) or len(query) > 40):
+            return self.reply(400, b'{"error":"invalid donations query"}')
+        if not donations.enabled():
+            return self.reply(404, b'{"error":"donations disabled"}')
+        try:
+            payload = donations.panel(app.ZHIHU.db, lang, tab, int(page), query)
+        except sqlite3.Error:
+            return self.reply(503, b'{"error":"donations unavailable"}')
+        return self.public_json(payload, cache="public, max-age=20")
+
     def _get_api_share_card(self, desk, url):
         app = self.APP
         params = parse_qs(url.query, keep_blank_values=True)
@@ -529,6 +550,8 @@ class GetRoutesMixin:
             return self._get_api_rankings(desk, url)
         if path == "/api/share-card":
             return self._get_api_share_card(desk, url)
+        if path == "/api/donations":
+            return self._get_api_donations(url)
         if path == "/api/status":
             return self.reply(
                 410,
