@@ -279,6 +279,28 @@ class DonationTests(unittest.TestCase):
             handler._get_api_donations(urlsplit("/api/donations?tab=all"))
             self.assertEqual(handler.response[0], 404)
 
+    def test_board_prefixes_the_api_url_for_sub_sites(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, [order(self.day + "0900001111111", "a" * 32, "5.00")],
+                                   source="api", confirmed=True, now=self.now)
+        main_site = donations.board(self.path, "zh", now=self.now)
+        sub_site = donations.board(self.path, "zh", now=self.now, prefix="../../")
+        self.assertIn('data-donations-api="api/donations"', main_site)
+        self.assertIn('data-donations-api="../../api/donations"', sub_site)
+        self.assertIn('id="donations"', sub_site)
+
+    def test_every_desk_reuses_the_same_disclosure(self):
+        from web.handler_get import disclosure
+
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, [order(self.day + "0900001111111", "a" * 32, "5.00")],
+                                   source="api", confirmed=True, now=self.now)
+        app = SimpleNamespace(ZHIHU=SimpleNamespace(db=self.path))
+        for prefix in ("", "../../"):
+            html = disclosure(app, "zh", prefix)
+            self.assertIn("社区捐赠公开", html)
+            self.assertIn(f'data-donations-api="{prefix}api/donations"', html)
+
     def test_sync_confirms_pending_and_purges_test_orders(self):
         pending = order(self.day + "1200006666666", "f" * 32, "50.00")
         test_order = order(self.day + "1200007777777", "9" * 32, "0.00")
