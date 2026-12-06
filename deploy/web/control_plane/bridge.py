@@ -10,8 +10,10 @@ Responsibilities:
 
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 import time
 from typing import Any
@@ -377,8 +379,87 @@ def sync_archived_to_desk(app: Any, store: PlatformStore, entries: list[dict[str
     return updated
 
 
+def _normalize_plain_statement(raw: Any, tid: str) -> dict[str, str]:
+    if isinstance(raw, dict):
+        zh = str(raw.get("zh") or "").strip()
+        en = str(raw.get("en") or "").strip()
+        if zh or en:
+            return {"zh": zh or en, "en": en or zh}
+    return {"zh": tid, "en": tid}
+
+
+def _normalize_brief(raw: Any) -> dict[str, str]:
+    if isinstance(raw, dict):
+        return {
+            "zh": str(raw.get("zh") or ""),
+            "en": str(raw.get("en") or ""),
+        }
+    return {"zh": "", "en": ""}
+
+
+def _upsert_gap_list(gap_list: Any, tid: str, gap: dict[str, Any]) -> None:
+    if not isinstance(gap_list, list):
+        return
+    for idx, existing in enumerate(gap_list):
+        if isinstance(existing, dict) and existing.get("id") == tid:
+            gap_list[idx] = gap
+            return
+    gap_list.append(gap)
+
+
+def _release_closed_task_leases(desk_obj: Any, tid: str, reason: str) -> None:
+    """Release unsubmitted active Desk leases and display heartbeats for a closed task."""
+    now = int(time.time())
+    diag = f"Task closed in control plane: {reason}" if reason else "Task closed in control plane."
+    try:
+        with desk_obj.transaction(write=True) as dconn:
+            if dconn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='goldbach_leases'"
+            ).fetchone():
+                dconn.execute(
+                    """
+                    UPDATE goldbach_leases
+                    SET released_at = ?,
+                        release_reason = 'superseded',
+                        private_diagnostic = COALESCE(private_diagnostic, ?)
+                    WHERE gap = ?
+                      AND verdict IS NULL
+                      AND released_at IS NULL
+                      AND finished_at IS NULL
+                      AND run_id IS NULL
+                      AND reward_pool_id IS NULL
+                    """,
+                    (now, diag[:4000], tid),
+                )
+    except sqlite3.Error:
+        pass
+
+    display_db = getattr(desk_obj, "display_db", None)
+    if not display_db:
+        return
+    display_path = Path(display_db)
+    if not display_path.exists():
+        return
+    try:
+        try:
+            from ..desk.schema import configure_connection, db_write_lock
+        except ImportError:
+            from web.desk.schema import configure_connection, db_write_lock  # type: ignore[no-redef]
+        with db_write_lock(display_path), closing(sqlite3.connect(display_path, timeout=30)) as db, db:
+            configure_connection(db, timeout_ms=30000, write=True)
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_display_leases'"
+            ).fetchone():
+                db.execute(
+                    "DELETE FROM task_display_leases WHERE desk = ? AND gap = ?",
+                    (getattr(desk_obj, "slug", "goldbach"), tid),
+                )
+    except sqlite3.Error:
+        pass
+
+
 def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[str] | None = None) -> int:
-    """Project dynamic tasks from PlatformStore into live original DESKS + BOARD_CACHE so the untouched frontend displays them."""
+    """Project control-plane tasks, metadata updates, and close/reopen states into live original DESKS + BOARD_CACHE."""
     if app is None:
         return 0
     desks = getattr(app, "DESKS", None) or {}
@@ -391,12 +472,12 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                 return 0
             placeholders = ",".join("?" for _ in task_ids)
             rows = store._conn.execute(
-                f"SELECT * FROM tasks WHERE origin != 'seed' AND id IN ({placeholders}) ORDER BY created_at ASC",
+                f"SELECT * FROM tasks WHERE id IN ({placeholders}) ORDER BY created_at ASC",
                 tuple(task_ids),
             ).fetchall()
         else:
             rows = store._conn.execute(
-                "SELECT * FROM tasks WHERE origin != 'seed' ORDER BY created_at ASC"
+                "SELECT * FROM tasks WHERE origin != 'seed' OR status = 'closed' ORDER BY created_at ASC"
             ).fetchall()
 
     touched_desks: set[str] = set()
@@ -413,12 +494,54 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             continue
         tid = row["id"]
         meta = json.loads(row["metadata_json"] or "{}")
-        plain = meta.get("plain_statement")
-        if not isinstance(plain, dict) or not (plain.get("zh") or plain.get("en")):
-            plain = {"zh": tid, "en": tid}
-        brief = meta.get("brief")
-        if not isinstance(brief, dict):
-            brief = {"zh": "", "en": ""}
+        status = str(row["status"] or "open")
+        closed_reason = str(row["closed_reason"] or "").strip()
+
+        if row["origin"] == "seed":
+            existing = desk_obj.gaps.get(tid)
+            if existing is None:
+                continue
+            if task_ids is None and closed_reason == "seed_claims_closed" and existing.get("claims_closed"):
+                continue
+            gap = dict(existing)
+            if isinstance(meta.get("plain_statement"), dict) and (
+                meta["plain_statement"].get("zh") or meta["plain_statement"].get("en")
+            ):
+                gap["plain_statement"] = _normalize_plain_statement(meta["plain_statement"], tid)
+            if isinstance(meta.get("brief"), dict):
+                gap["brief"] = _normalize_brief(meta["brief"])
+            if "source" in meta:
+                gap["source"] = str(meta.get("source") or "")
+            if "program" in meta:
+                gap["program"] = str(meta.get("program") or "")
+            if task_ids is not None:
+                gap["depends_on"] = json.loads(row["depends_on_json"] or "[]")
+                gap["imports"] = json.loads(row["imports_json"] or "[]")
+                route_id = str(row["route_id"] or "").strip()
+                if route_id and route_id != "default":
+                    gap["track"] = route_id
+                    if isinstance(task_route, dict):
+                        task_route[tid] = route_id
+            if status == "closed":
+                gap["claims_closed"] = True
+                if closed_reason and closed_reason != "seed_claims_closed":
+                    gap["claims_closed_reason"] = closed_reason
+            else:
+                gap.pop("claims_closed", None)
+                gap.pop("claims_closed_reason", None)
+            desk_obj.gaps[tid] = gap
+            if slug == "goldbach":
+                _upsert_gap_list(goldbach_gaps, tid, gap)
+            elif isinstance(problems, dict) and slug in problems:
+                _upsert_gap_list(problems[slug].get("gaps"), tid, gap)
+            if status == "closed" and closed_reason != "seed_claims_closed":
+                _release_closed_task_leases(desk_obj, tid, closed_reason)
+            touched_desks.add(slug)
+            synced += 1
+            continue
+
+        plain = _normalize_plain_statement(meta.get("plain_statement"), tid)
+        brief = _normalize_brief(meta.get("brief"))
         stmt = row["statement"]
         route_id = row["route_id"] or "default"
         gap = {
@@ -428,8 +551,8 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             "statement": stmt,
             "plain_statement": plain,
             "brief": brief,
-            "source": meta.get("source") or "",
-            "program": meta.get("program") or "",
+            "source": str(meta.get("source") or ""),
+            "program": str(meta.get("program") or ""),
             "track": route_id,
             "parallel": True,
             "assumptions": [],
@@ -438,21 +561,20 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             "role": "lemma",
             "dynamic": True,
         }
-        already = tid in desk_obj.gaps
+        if status == "closed":
+            gap["claims_closed"] = True
+            if closed_reason:
+                gap["claims_closed_reason"] = closed_reason
         desk_obj.gaps[tid] = gap
         desk_obj.statement_hashes[tid] = hashlib.sha256(stmt.encode("utf-8")).hexdigest()
         if isinstance(gap_desks, dict):
             gap_desks[tid] = slug
         if isinstance(task_route, dict):
             task_route[tid] = route_id
-        if not already:
-            if slug == "goldbach" and isinstance(goldbach_gaps, list):
-                if not any(g.get("id") == tid for g in goldbach_gaps):
-                    goldbach_gaps.append(gap)
-            elif isinstance(problems, dict) and slug in problems:
-                pgaps = problems[slug].get("gaps")
-                if isinstance(pgaps, list) and not any(g.get("id") == tid for g in pgaps):
-                    pgaps.append(gap)
+        if slug == "goldbach":
+            _upsert_gap_list(goldbach_gaps, tid, gap)
+        elif isinstance(problems, dict) and slug in problems:
+            _upsert_gap_list(problems[slug].get("gaps"), tid, gap)
         try:
             with desk_obj.transaction(write=True) as dconn:
                 if dconn.execute(
@@ -464,15 +586,25 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                     )
         except sqlite3.Error:
             pass
+        if status == "closed":
+            _release_closed_task_leases(desk_obj, tid, closed_reason)
         touched_desks.add(slug)
         synced += 1
 
-    if touched_desks and hasattr(app, "invalidate_desk_cache"):
+    board_cache = getattr(app, "BOARD_CACHE", None)
+    if touched_desks:
         for slug in touched_desks:
-            try:
-                app.invalidate_desk_cache(desks[slug], verdicts=True)
-            except Exception:
-                pass
+            desk_obj = desks[slug]
+            if hasattr(app, "invalidate_desk_cache"):
+                try:
+                    app.invalidate_desk_cache(desk_obj, verdicts=True)
+                except Exception:
+                    pass
+            if board_cache is not None and hasattr(board_cache, "invalidate_claim_counts"):
+                try:
+                    board_cache.invalidate_claim_counts(desk_obj)
+                except Exception:
+                    pass
     return synced
 
 

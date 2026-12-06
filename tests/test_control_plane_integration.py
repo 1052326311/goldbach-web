@@ -768,6 +768,155 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         self.assertEqual(results[0]["verdict"], "REJECTED")
         self.assertGreater(int(results[0]["run_id"]), legacy_run_id)
 
+    def test_09_close_reopen_patch_and_hydrate_sync_to_original_desk(self) -> None:
+        import time
+        from web.desk.protocol import contributor_pass
+
+        app = self.rt.current_app
+        cp = app.CONTROL_PLANE
+        pub = cp.store.issue_token("pub-sync", ["admin", "publish", "submit"], label="test-sync")
+        pub_hdrs = {"Content-Type": "application/json", "Authorization": f"Bearer {pub['token']}"}
+
+        # 1) Publish a dynamic task without plain_statement (initially shows task ID as title)
+        tid = "L-goldbach-blue-sync-close-patch-test"
+        stmt = "∀ k : Nat, k + 0 = k"
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/tasks",
+            headers=pub_hdrs,
+            body=json.dumps({
+                "desk": "goldbach",
+                "skip_lean_check": True,
+                "tasks": [{"id": tid, "route_id": "correlation", "statement": stmt, "imports": []}],
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+        st, _, raw = self._req("GET", f"/api/task?lemma={tid}")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["plain_statement"]["zh"], tid)
+
+        # 2) PATCH metadata in control plane -> immediately updates Desk /api/task, /api/task-page, and app.GAPS
+        st, _, raw = self._req(
+            "PATCH",
+            f"/api/v1/tasks/{tid}",
+            headers=pub_hdrs,
+            body=json.dumps({
+                "plain_statement": {"zh": "蓝队 · 同步标题测试", "en": "Blue · Sync title test"},
+                "brief": {"zh": "修订版简介", "en": "Revised brief"},
+                "source": "https://example.org/discussion/1",
+                "program": "correlation",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={tid}")
+        self.assertEqual(st, 200)
+        detail = json.loads(raw)
+        self.assertEqual(detail["plain_statement"]["zh"], "蓝队 · 同步标题测试")
+        self.assertEqual(detail["brief"]["zh"], "修订版简介")
+        self.assertEqual(detail["source"], "https://example.org/discussion/1")
+        self.assertEqual(detail["program"], "correlation")
+        app_gap = next(g for g in app.GAPS if g.get("id") == tid)
+        self.assertEqual(app_gap["plain_statement"]["zh"], "蓝队 · 同步标题测试")
+
+        st, _, raw = self._req("GET", "/api/task-page?lang=zh&q=%E5%90%8C%E6%AD%A5%E6%A0%87%E9%A2%98%E6%B5%8B%E8%AF%95&limit=24")
+        self.assertEqual(st, 200)
+        self.assertEqual([g["id"] for g in json.loads(raw)["gaps"]], [tid])
+
+        # 3) Claim via legacy Desk + register display heartbeat -> active_claims=1, reported_users=1
+        auth_pass = contributor_pass(app.SECRET, 54321, "sync-worker", int(time.time()) + 3600)
+        st, _, raw = self._req(
+            "POST",
+            "/api/desk/claim",
+            headers={"Content-Type": "application/json", "X-Goldbach-Auth": auth_pass},
+            body=json.dumps({"handle": "sync-worker", "gap": tid}).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+        st, _, raw = self._req(
+            "POST",
+            "/api/desk/display-register",
+            headers={"Content-Type": "application/json", "X-Goldbach-Auth": auth_pass},
+            body=json.dumps({"gap": tid}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        st, _, raw = self._req("GET", f"/api/task?lemma={tid}")
+        detail = json.loads(raw)
+        self.assertEqual(detail["active_claims"], 1)
+        self.assertEqual(detail["reported_users"], 1)
+
+        # 4) Close via control plane -> Desk sets claims_closed=True, releases active claim & display heartbeat
+        close_reason = "冻结 Lean 陈述已修订。请使用 v2。"
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/tasks/{tid}/close",
+            headers=pub_hdrs,
+            body=json.dumps({"reason": close_reason}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={tid}")
+        self.assertEqual(st, 200)
+        detail = json.loads(raw)
+        self.assertTrue(detail["claims_closed"])
+        self.assertEqual(detail["claims_closed_reason"], close_reason)
+        self.assertEqual(detail["active_claims"], 0)
+        self.assertEqual(detail["reported_users"], 0)
+        self.assertIsNone(detail["assignment"])
+
+        st, _, raw = self._req(
+            "POST",
+            "/api/desk/claim",
+            headers={"Content-Type": "application/json", "X-Goldbach-Auth": auth_pass},
+            body=json.dumps({"handle": "sync-worker", "gap": tid}).encode("utf-8"),
+        )
+        self.assertEqual(st, 409, raw.decode("utf-8", "replace"))
+        self.assertEqual(json.loads(raw)["error"], "claims_closed")
+
+        # 5) Reopen via control plane -> Desk clears claims_closed
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/tasks/{tid}/reopen",
+            headers=pub_hdrs,
+            body=b"{}",
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        st, _, raw = self._req("GET", f"/api/task?lemma={tid}")
+        self.assertFalse(json.loads(raw)["claims_closed"])
+
+        # 6) Close both dynamic task and a seed task, then verify startup hydrate_dynamic_tasks() preserves closure
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/tasks/{tid}/close",
+            headers=pub_hdrs,
+            body=json.dumps({"reason": close_reason}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+        seed_task = next(
+            t for t in cp.store.list_tasks(desk="goldbach", status="open", limit=50)["tasks"]
+            if t["origin"] == "seed"
+        )
+        seed_id = seed_task["id"]
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/tasks/{seed_id}/close",
+            headers=pub_hdrs,
+            body=json.dumps({"reason": "seed defective"}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        # Simulate cold startup in-memory state before hydration
+        app.DESK.gaps.pop(tid, None)
+        app.DESK.gaps[seed_id].pop("claims_closed", None)
+        app.DESK.gaps[seed_id].pop("claims_closed_reason", None)
+        cp.hydrate_dynamic_tasks()
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={tid}")
+        self.assertTrue(json.loads(raw)["claims_closed"])
+        self.assertEqual(json.loads(raw)["plain_statement"]["zh"], "蓝队 · 同步标题测试")
+        st, _, raw = self._req("GET", f"/api/task?lemma={seed_id}")
+        self.assertTrue(json.loads(raw)["claims_closed"])
+        self.assertEqual(json.loads(raw)["claims_closed_reason"], "seed defective")
+
 
 if __name__ == "__main__":
     unittest.main()

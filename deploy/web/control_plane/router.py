@@ -469,6 +469,8 @@ class ControlPlane:
                         reason=str(body.get("reason", "")),
                         actor_handle=actor["handle"],
                     )
+                    if self.app_view is not None:
+                        bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=[m.group(1)])
                     self._send_json(handler, 200, res)
                     return
 
@@ -621,11 +623,10 @@ class ControlPlane:
                 if m:
                     actor = require_auth("publish")
                     body = self._read_json(handler)
-                    self._send_json(
-                        handler,
-                        200,
-                        self.store.update_task_metadata(m.group(1), body, actor_handle=actor["handle"]),
-                    )
+                    res = self.store.update_task_metadata(m.group(1), body, actor_handle=actor["handle"])
+                    if self.app_view is not None:
+                        bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=[m.group(1)])
+                    self._send_json(handler, 200, res)
                     return
                 raise StoreError("not_found", f"unknown PATCH {path}", status=404)
 
