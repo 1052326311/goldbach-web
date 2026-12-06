@@ -278,6 +278,7 @@ class ZhihuLinkTests(unittest.TestCase):
         self.assertIn("UID 123",pending)
         self.assertNotIn("提交人",self.request("GET",desk,{},user)[2].decode())
         self.assertIn('class="tip-button" href="https://ifdian.net/a/lifesize/plan"',pending)
+        self.assertIn('class="tip-logo"',pending)
         self.assertIn("爱发电赞助（用于服务器运营成本）",pending)
         self.assertIn("可以请小站熬夜维护服务器的同学喝一杯瑞幸咖啡吗 谢谢喵！（赞助时请备注好单位名称，审核通过速度+10）",pending)
         self.assertNotIn("可选", pending)
