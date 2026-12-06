@@ -149,6 +149,34 @@ class BoardInternalErrorTests(unittest.TestCase):
         self.assertEqual(handler.public_json_calls, 0)
         self.assertEqual(len(handler.logged), 1)
 
+    def test_log_error_failure_still_returns_500_without_escaping(self):
+        handler = _handler_raising(RuntimeError("dirty task data: missing 'points'"))
+
+        def exploding_log_error(message, *args):
+            raise OSError("stderr is closed")
+
+        handler.log_error = exploding_log_error
+        with patch.object(handler_get, "emit_event") as emit:
+            _call_board(handler)
+        self.assertEqual(emit.call_count, 1)
+        status, body = handler.response
+        self.assertEqual(status, 500)
+        self.assertEqual(body, b'{"error":"board_internal_error"}')
+        self.assertEqual(json.loads(body.decode("utf-8")), {"error": "board_internal_error"})
+        self.assertEqual(handler.reply_calls, 1)
+        self.assertEqual(handler.public_json_calls, 0)
+
+    def test_emit_event_failure_still_returns_500_without_escaping(self):
+        handler = _handler_raising(RuntimeError("boom"))
+        with patch.object(handler_get, "emit_event", side_effect=RuntimeError("logging backend down")):
+            _call_board(handler)
+        status, body = handler.response
+        self.assertEqual(status, 500)
+        self.assertEqual(body, b'{"error":"board_internal_error"}')
+        self.assertEqual(json.loads(body.decode("utf-8")), {"error": "board_internal_error"})
+        self.assertEqual(handler.reply_calls, 1)
+        self.assertEqual(handler.public_json_calls, 0)
+
     def test_invalid_query_still_returns_400(self):
         handler = _handler_succeeding({"tasks": []})
         _call_board(handler, query="lang=en&bogus=1")

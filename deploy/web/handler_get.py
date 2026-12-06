@@ -430,15 +430,19 @@ class GetRoutesMixin:
             status = 503
             body = b'{"error":"board unavailable"}'
         except Exception as error:
-            emit_event(
-                "board_internal_error",
-                level="ERROR",
-                desk=getattr(desk, "slug", None),
-                path=path,
-                detail=repr(error),
-                traceback=traceback.format_exc(),
-            )
-            self.log_error("Board snapshot failed for %s: %r", path, error)
+            # Never let the logging path mask the original failure: the 500 must always be sent.
+            try:
+                emit_event(
+                    "board_internal_error",
+                    level="ERROR",
+                    desk=getattr(desk, "slug", None),
+                    path=path,
+                    detail=repr(error),
+                    traceback=traceback.format_exc(),
+                )
+                self.log_error("Board snapshot failed for %s: %r", path, error)
+            except Exception:
+                pass
             status = 500
             body = b'{"error":"board_internal_error"}'
         if status == 200:
