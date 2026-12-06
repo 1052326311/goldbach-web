@@ -135,90 +135,107 @@ test('rankings feed seeding and records pagination operate on centralized appSta
   assert.equal(typeof createResearchMap, 'function');
 });
 
-test('donations board switches panels and filters supporters by nickname', t => {
-  const listeners = {};
-  const strong = (text) => {
-    const node = { firstElementChild: null, children: [], _text: text };
-    Object.defineProperty(node, 'textContent', {
-      get() { return node.children.length ? node.children.map((child) => child.textContent).join('') : node._text; },
-      set(value) { node._text = value; node.children = []; node.firstElementChild = null; },
-    });
-    node.replaceChildren = (...nodes) => {
-      node.children = nodes;
-      node.firstElementChild = nodes.find((child) => child.tagName === 'MARK') || null;
-    };
-    return node;
+test('donations board pages its list and searches on demand', async t => {
+  const node = (props = {}) => {
+    const handlers = {};
+    return Object.assign({
+      hidden: false,
+      textContent: '',
+      dataset: {},
+      disabled: false,
+      addEventListener(type, handler) { handlers[type] = handler; },
+      fire(type) { return handlers[type]?.(); },
+      setAttribute(name, value) { this[name] = value; },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }, props);
   };
-  const row = (name, anon = false) => {
-    const node = { dataset: anon ? { name: name.toLowerCase(), anon: '1' } : { name: name.toLowerCase() }, hidden: false };
-    node.name = strong(name);
-    node.querySelector = (selector) => (selector === 'strong' ? node.name : null);
-    return node;
-  };
-  const rows = [row('Alice'), row('Bob Chen'), row('匿名支持者', true)];
-  const panels = ['today', 'month', 'all'].map((key) => ({ dataset: { donationsPanel: key }, hidden: false }));
-  const tabs = ['today', 'month', 'all'].map((key) => ({
-    dataset: { donationsTab: key },
-    pressed: null,
-    setAttribute(_name, value) { this.pressed = value; },
-    addEventListener(_type, handler) { listeners['tab:' + key] = handler; },
-  }));
-  const input = { value: '', addEventListener(_type, handler) { listeners.input = handler; } };
-  const count = { textContent: '', dataset: { totalLabel: '共 {n} 位支持者', foundLabel: '找到 {n} 位' } };
-  const more = {
-    hidden: false,
-    textContent: '',
-    dataset: { moreLabel: '显示更多（还有 {n} 位）' },
-    addEventListener(_type, handler) { listeners.more = handler; },
-  };
-  const noneTitle = { textContent: '' };
-  const none = { hidden: false, dataset: { noneLabel: '没有找到「{q}」' }, querySelector: () => noneTitle };
-  const list = { children: rows, dataset: { total: '12' } };
-  const root = {
-    querySelectorAll: (selector) => (selector === '[data-donations-tab]' ? tabs : panels),
-    querySelector: (selector) => ({
-      '#donations-q': input,
-      '#donations-supporters': list,
-      '#donations-count': count,
-      '#donations-more': more,
-      '#donations-none': none,
-    }[selector] || null),
-  };
-  const saved = globalThis.document;
-  globalThis.document = {
-    getElementById: (id) => (id === 'donations' ? root : null),
-    createElement: (tag) => ({ tagName: tag.toUpperCase(), textContent: '' }),
-    createTextNode: (text) => ({ tagName: '#text', textContent: text }),
-  };
+  const list = node();
+  list.inserted = [];
+  list.insertAdjacentHTML = (position, html) => list.inserted.push([position, html]);
+  const emptyTitle = node();
+  const emptyText = node({firstChild: {textContent: ''}});
+  const empty = node();
+  empty.querySelector = (selector) => ({
+    '[data-donations-empty-title]': emptyTitle,
+    '[data-donations-empty-text]': emptyText,
+  }[selector] || null);
+  const count = node();
+  const scroll = node({scrollTop: 5});
+  const more = node({dataset: {tab: 'today', page: '1'}});
+  const panel = node({dataset: {donationsPanel: 'today'}});
+  panel.querySelector = (selector) => ({
+    '[data-donations-list]': list,
+    '[data-donations-empty]': empty,
+    '[data-donations-count]': count,
+    '[data-donations-more]': more,
+    '[data-donations-scroll]': scroll,
+  }[selector] || null);
+
+  const allList = node();
+  const allCount = node();
+  const allEmpty = node();
+  allEmpty.querySelector = () => null;
+  const allMore = node({dataset: {tab: 'all', page: '1'}});
+  const allPanel = node({dataset: {donationsPanel: 'all'}});
+  allPanel.querySelector = (selector) => ({
+    '[data-donations-list]': allList,
+    '[data-donations-empty]': allEmpty,
+    '[data-donations-count]': allCount,
+    '[data-donations-more]': allMore,
+    '[data-donations-scroll]': scroll,
+  }[selector] || null);
+
+  const monthPanel = node({dataset: {donationsPanel: 'month'}});
+  const tab = (key) => node({dataset: {donationsTab: key}});
+  const tabs = [tab('today'), tab('month'), tab('all')];
+  const panels = [panel, monthPanel, allPanel];
+  const input = node({value: ''});
+  const root = node({dataset: {donationsApi: 'api/donations'}});
+  root.querySelectorAll = (selector) => ({
+    '[data-donations-tab]': tabs,
+    '[data-donations-panel]': panels,
+    '[data-donations-more]': [more, allMore],
+  }[selector] || []);
+  root.querySelector = (selector) => (selector === '#donations-q' ? input : null);
+
+  const savedDocument = globalThis.document;
+  const savedTimeout = globalThis.setTimeout;
+  globalThis.document = {getElementById: (id) => (id === 'donations' ? root : null), baseURI: 'https://example.test/'};
+  globalThis.setTimeout = (callback) => { callback(); return 0; };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const parsed = new URL(url);
+    requests.push(parsed.search);
+    const searching = parsed.searchParams.has('q');
+    const payload = searching
+      ? {html: '<li>Alice</li>', empty: false, count_label: '找到 1 位', more_label: '', page: 1, empty_title: '', empty_text: ''}
+      : {html: '<li>More</li>', empty: false, count_label: '共 3 位支持者', more_label: '', page: 2, empty_title: '', empty_text: ''};
+    return {ok: true, json: async () => payload};
+  });
   t.after(() => {
-    if (saved === undefined) delete globalThis.document;
-    else globalThis.document = saved;
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+    globalThis.setTimeout = savedTimeout;
   });
 
   initDonations();
-  assert.deepEqual(panels.map((panel) => panel.hidden), [false, true, true]);
-  assert.deepEqual(tabs.map((tab) => tab.pressed), ['true', 'false', 'false']);
-  listeners['tab:all']();
-  assert.deepEqual(panels.map((panel) => panel.hidden), [true, true, false]);
-  assert.deepEqual(rows.map((item) => item.hidden), [false, false, false]);
-  assert.equal(count.textContent, '共 12 位支持者');
+  assert.deepEqual(panels.map((item) => item.hidden), [false, true, true]);
+  assert.equal(tabs[0]['aria-pressed'], 'true');
+
+  more.fire('click');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests[0], '?tab=today&page=2');
+  assert.deepEqual(list.inserted, [['beforeend', '<li>More</li>']]);
+  assert.equal(more.dataset.page, '2');
   assert.equal(more.hidden, true);
+  assert.equal(count.textContent, '共 3 位支持者');
 
-  input.value = 'chen';
-  listeners.input();
-  assert.deepEqual(rows.map((item) => item.hidden), [true, false, true]);
-  assert.equal(count.textContent, '找到 1 位');
-  assert.equal(rows[1].name.firstElementChild.textContent, 'Chen');
-  assert.equal(none.hidden, true);
-
-  input.value = '';
-  listeners.input();
-  assert.deepEqual(rows.map((item) => item.hidden), [false, false, false]);
-  assert.equal(rows[1].name.firstElementChild, null);
-  assert.equal(rows[1].name.textContent, 'Bob Chen');
-
-  input.value = 'zzz';
-  listeners.input();
-  assert.equal(none.hidden, false);
-  assert.equal(noneTitle.textContent, '没有找到「zzz」');
+  input.value = 'ali';
+  input.fire('input');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests[1], '?tab=all&page=1&q=ali');
+  assert.equal(allList.innerHTML, '<li>Alice</li>');
+  assert.equal(allCount.textContent, '找到 1 位');
+  assert.equal(scroll.scrollTop, 0);
 });
