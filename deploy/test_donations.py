@@ -150,7 +150,7 @@ class DonationTests(unittest.TestCase):
 
     def test_board_totals_directives_and_escaping(self):
         orders = [
-            order(self.day + "0900001111111", "a" * 32, "5.00", remark="公开金额"),
+            order(self.day + "0900001111111", "a" * 32, "5.00"),
             order(self.day + "0930002222222", "b" * 32, "100.00", remark="匿名"),
             order(self.day + "1000003333333", "c" * 32, "20.00", remark="公开留言 <script>alert(1)</script>"),
             order("2026010112000044444444444", "d" * 32, "300.00"),
@@ -172,14 +172,35 @@ class DonationTests(unittest.TestCase):
         self.assertNotIn("王小明", html)
         self.assertIn('data-anon="1"', html)
         self.assertIn("匿名支持者", html)
-        self.assertIn("公开金额", html)
-        self.assertIn("金额未公开", html)
+        # Amounts are public by default: the named supporters' sums are visible.
+        self.assertIn('<div class="amount"><strong>¥5</strong></div>', html)
+        self.assertIn('<div class="amount"><strong>¥20</strong></div>', html)
+        self.assertIn('<div class="amount"><strong>¥300</strong></div>', html)
+        # Only the anonymous row hides its amount.
+        self.assertGreater(html.count("金额未公开"), 0)
+        self.assertIn("隐藏金额", html)
         self.assertIn("共 4 位支持者", html)
         self.assertIn("全部捐赠将用于网站服务器、CDN、判题 CI 服务器、域名与存储等服务器运营费用", html)
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
+        self.assertIn('class="msg"', html)
         self.assertIn(donations.AFDIAN_URL, html)
         self.assertIn("Community donations", donations.board(self.path, "en", now=self.now))
+
+    def test_hidden_amount_directive_is_honoured(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, [
+                order(self.day + "0900001111111", "a" * 32, "5.00", remark="隐藏金额"),
+                order(self.day + "0930002222222", "c" * 32, "7.00"),
+            ], source="api", confirmed=True, now=self.now)
+            donations.store_sponsors(db, [
+                {"user": {"user_id": "a" * 32, "name": "隐姓"}},
+                {"user": {"user_id": "c" * 32, "name": "埋名"}},
+            ])
+        html = donations.board(self.path, "zh", now=self.now)
+        self.assertIn("隐姓", html)
+        self.assertNotIn("¥5", html)
+        self.assertIn("¥7", html)
 
     def test_board_empty_state_and_switch(self):
         html = donations.board(self.path, "zh", now=self.now)
