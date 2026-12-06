@@ -689,6 +689,82 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         self.assertEqual(status_data["verdict"], "ACCEPTED")
         self.assertEqual(status_data["published_sha"], "b" * 40)
 
+    def test_v3_rejected_verdict_and_16digit_run_id_surface_in_records(self):
+        """v3 verdicts use 16-digit microsecond run_ids and sync REJECTED rows into /api/records."""
+        desk_obj = self.rt.current_app.DESKS["goldbach"]
+        legacy_run_id = 1_700_000_000_000_000  # 16-digit older legacy microsecond run_id
+        legacy_rec = json.dumps({
+            "lemma_id": "L-legacy-old",
+            "verdict": "ACCEPTED",
+            "kind": "prove",
+            "module": "Conjectures.LegacyOld",
+            "run_id": legacy_run_id,
+            "run_attempt": 1,
+        }).encode("utf-8")
+        with desk_obj.transaction(write=True) as dconn:
+            dconn.execute("INSERT OR IGNORE INTO verdicts VALUES (?, 1, ?)", (legacy_run_id, legacy_rec))
+        self.rt.current_app.invalidate_desk_cache(desk_obj, verdicts=True)
+
+        # Fetch an open task and submit directly via /api/v1/submissions (no desk_submission_id)
+        st, _, raw = self._req("GET", "/api/v1/tasks?desk=goldbach&status=open&limit=1")
+        self.assertEqual(st, 200)
+        task = json.loads(raw)["tasks"][0]
+        task_id = task["id"]
+
+        submitter = self.store.issue_token(handle="bob", scopes=["submit"], label="sub-rej")
+        worker_tok = self.store.issue_token(handle="w-rej", scopes=["worker"], label="w-rej")
+        proof_src = f"import Mathlib\ntheorem {task['module']} : {task['statement']} := by sorry\n"
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/submissions",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {submitter['token']}",
+            },
+            body=json.dumps({
+                "task_id": task_id,
+                "kind": "prove",
+                "model": "test-model",
+                "harness": "direct",
+                "entry_file": task["file"],
+                "source": proof_src,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+
+        w_hdrs = {"Content-Type": "application/json", "Authorization": f"Bearer {worker_tok['token']}"}
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/worker/lease",
+            headers=w_hdrs,
+            body=json.dumps({"worker_id": "w-rej", "capabilities": ["standard"], "lease_seconds": 120}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+        job = json.loads(raw)["job"]
+        self.assertIsNotNone(job)
+
+        st, _, raw = self._req(
+            "POST",
+            f"/api/v1/worker/jobs/{job['job_id']}/result",
+            headers=w_hdrs,
+            body=json.dumps({
+                "lease_token": job["lease_token"],
+                "verdict": "rejected",
+                "diagnostic": "REJECTED (source): lean compile failed",
+                "elapsed_ms": 420,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+
+        # /api/records must place the new v3 REJECTED verdict ABOVE the 16-digit legacy run_id
+        st, _, raw = self._req("GET", "/api/records?page=1&limit=5")
+        self.assertEqual(st, 200, raw.decode("utf-8", "replace"))
+        results = json.loads(raw)["results"]
+        self.assertGreaterEqual(len(results), 2)
+        self.assertEqual(results[0]["lemma_id"], task_id)
+        self.assertEqual(results[0]["verdict"], "REJECTED")
+        self.assertGreater(int(results[0]["run_id"]), legacy_run_id)
+
 
 if __name__ == "__main__":
     unittest.main()
