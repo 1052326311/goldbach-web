@@ -1,10 +1,11 @@
 import importlib.util
-import types
+import os
 import socket
 import socketserver
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,89 +13,228 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / "ops"
 sys.path.insert(0, str(OPS))
-runtime_stub = types.ModuleType("runtime")
-runtime_stub.request_handler = lambda: None
-sys.modules.setdefault("runtime", runtime_stub)
 MODULE = OPS / "compose" / "socket_server.py"
-SPEC = importlib.util.spec_from_file_location("socket_server", MODULE)
-socket_server = importlib.util.module_from_spec(SPEC)
-if not hasattr(socketserver, "UnixStreamServer"):
-    socketserver.UnixStreamServer = socketserver.TCPServer
-SPEC.loader.exec_module(socket_server)
 
 
-class GatewayTests(unittest.TestCase):
-    def make_server(self, max_workers=2):
-        entered = threading.Condition()
-        active = 0
-        peak = 0
-        releases = []
+def load_socket_server():
+    """Import the module under test and put every global it needed back."""
+    previous_runtime = sys.modules.get("runtime")
+    runtime_stub = types.ModuleType("runtime")
+    runtime_stub.request_handler = lambda: None
+    sys.modules["runtime"] = runtime_stub
+    patched_unix = not hasattr(socketserver, "UnixStreamServer")
+    if patched_unix:
+        socketserver.UnixStreamServer = socketserver.TCPServer
+    try:
+        spec = importlib.util.spec_from_file_location("socket_server", MODULE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        if previous_runtime is None:
+            del sys.modules["runtime"]
+        else:
+            sys.modules["runtime"] = previous_runtime
+        if patched_unix:
+            del socketserver.UnixStreamServer
+    return module
 
-        def handler():
-            def serve(request, address, server):
-                nonlocal active, peak
-                gate = threading.Event()
-                with entered:
-                    active += 1
-                    peak = max(peak, active)
-                    releases.append(gate)
-                    entered.notify_all()
-                try:
-                    gate.wait()
-                finally:
-                    with entered:
-                        active -= 1
-                        entered.notify_all()
-            return serve
 
-        with patch.object(socket_server, "request_handler", handler):
-            server = socket_server.Gateway(("127.0.0.1", 0), None, max_workers=max_workers)
-            server.finish_request = lambda request, address: handler()(request, address, server)
-        return server, entered, releases, lambda: (active, peak)
+socket_server = load_socket_server()
 
-    def test_worker_limit_resumes_accepting_after_release_and_closes_cleanly(self):
-        server, entered, releases, counts = self.make_server()
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        clients = []
-        thread.start()
+
+def close_server(server):
+    server.server_close()
+
+
+def stop_serving(server, thread):
+    server.shutdown()
+    thread.join(5)
+
+
+def wait_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return predicate()
+
+
+class Recorder:
+    """Request handler that records concurrency and can block until released."""
+
+    def __init__(self, duration=0.0, block=False):
+        self.duration = duration
+        self.block = block
+        self.condition = threading.Condition(threading.RLock())
+        self.active = 0
+        self.peak = 0
+        self.started = 0
+        self.finished = 0
+        self.gates = []
+
+    def serve(self, request, address, server):
+        with self.condition:
+            gate = threading.Event()
+            self.active += 1
+            self.started += 1
+            self.peak = max(self.peak, self.active)
+            self.gates.append(gate)
+            self.condition.notify_all()
         try:
-            for _ in range(5):
-                client = socket.create_connection(server.server_address)
-                clients.append(client)
-            deadline = time.monotonic() + 2
-            with entered:
-                while counts()[0] < 2 and time.monotonic() < deadline:
-                    entered.wait(deadline - time.monotonic())
-            self.assertEqual(counts(), (2, 2))
-            with entered:
-                releases[0].set()
-                deadline = time.monotonic() + 2
-                while len(releases) < 3 and time.monotonic() < deadline:
-                    entered.wait(deadline - time.monotonic())
-                self.assertGreaterEqual(len(releases), 3)
-                self.assertEqual(counts()[0], 2)
-                self.assertEqual(counts()[1], 2)
-                for gate in releases:
-                    gate.set()
-            with entered:
-                deadline = time.monotonic() + 1
-                while counts()[0] and time.monotonic() < deadline:
-                    entered.wait(0.02)
-            self.assertEqual(counts(), (0, 2))
-            self.assertGreaterEqual(len(releases), 3)
-            server.shutdown()
-            server.server_close()
-            thread.join(2)
-            self.assertFalse(thread.is_alive())
-            self.assertTrue(all(client.fileno() >= 0 for client in clients))
+            if self.block:
+                gate.wait(5)
+            elif self.duration:
+                time.sleep(self.duration)
         finally:
-            for gate in releases:
+            with self.condition:
+                self.active -= 1
+                self.finished += 1
+                self.condition.notify_all()
+
+    def state(self):
+        with self.condition:
+            return self.active, self.peak, self.started, self.finished
+
+    def wait_for(self, predicate, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        with self.condition:
+            while not predicate(self) and time.monotonic() < deadline:
+                self.condition.wait(max(0.0, deadline - time.monotonic()))
+            return self.state()
+
+    def release(self, index=None):
+        with self.condition:
+            gates = list(self.gates)
+        if index is None:
+            for gate in gates:
                 gate.set()
-            server.shutdown()
-            server.server_close()
-            thread.join(2)
-            for client in clients:
-                client.close()
+        else:
+            gates[index].set()
+
+
+class GatewayTestCase(unittest.TestCase):
+    def setUp(self):
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop("GOLDBACH_MAX_WORKERS", None)
+
+    def start_server(self, serve, **kwargs):
+        handler = patch.object(socket_server, "request_handler", lambda: serve)
+        handler.start()
+        self.addCleanup(handler.stop)
+        server = socket_server.Gateway(("127.0.0.1", 0), None, **kwargs)
+        self.addCleanup(close_server, server)
+        return server
+
+    def serve_in_thread(self, server):
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(stop_serving, server, thread)
+        return thread
+
+    def connect(self, server):
+        client = socket.create_connection(server.server_address, timeout=5)
+        self.addCleanup(client.close)
+        return client
+
+
+class WorkerCountTests(GatewayTestCase):
+    def test_default_worker_count_is_64(self):
+        server = self.start_server(Recorder().serve)
+        self.assertEqual(server._pool._max_workers, 64)
+
+    def test_env_var_overrides_default(self):
+        os.environ["GOLDBACH_MAX_WORKERS"] = "7"
+        server = self.start_server(Recorder().serve)
+        self.assertEqual(server._pool._max_workers, 7)
+
+    def test_explicit_max_workers_takes_precedence_over_env(self):
+        os.environ["GOLDBACH_MAX_WORKERS"] = "7"
+        server = self.start_server(Recorder().serve, max_workers=3)
+        self.assertEqual(server._pool._max_workers, 3)
+
+    def test_request_queue_size_stays_128(self):
+        self.assertEqual(socket_server.Gateway.request_queue_size, 128)
+
+
+class ConcurrencyTests(GatewayTestCase):
+    def test_bounded_workers_queue_extra_requests_and_close_cleanly(self):
+        recorder = Recorder(block=True)
+        server = self.start_server(recorder.serve, max_workers=2)
+        self.serve_in_thread(server)
+        self.addCleanup(recorder.release)
+        clients = [self.connect(server) for _ in range(5)]
+        self.assertEqual(recorder.wait_for(lambda r: r.started == 2), (2, 2, 2, 0))
+        time.sleep(0.2)
+        self.assertEqual(recorder.state(), (2, 2, 2, 0))
+        recorder.release(0)
+        self.assertEqual(recorder.wait_for(lambda r: r.started == 3), (2, 2, 3, 1))
+        recorder.release()
+        self.assertEqual(recorder.wait_for(lambda r: r.finished == 5), (0, 2, 5, 5))
+        self.assertTrue(all(client.fileno() >= 0 for client in clients))
+
+    def test_process_request_returns_without_waiting_for_a_worker(self):
+        duration = 0.25
+        recorder = Recorder(duration=duration)
+        server = self.start_server(recorder.serve, max_workers=2)
+        submit_seconds = []
+        original = server.process_request
+
+        def timed_process_request(request, client_address):
+            started = time.monotonic()
+            original(request, client_address)
+            submit_seconds.append(time.monotonic() - started)
+
+        server.process_request = timed_process_request
+        self.serve_in_thread(server)
+        total = 8
+        for _ in range(total):
+            self.connect(server)
+        self.assertEqual(recorder.wait_for(lambda r: r.finished == total), (0, 2, total, total))
+        self.assertTrue(wait_until(lambda: len(submit_seconds) == total))
+        self.assertLess(max(submit_seconds), duration / 2)
+        self.assertLess(sum(submit_seconds), total * duration / 2)
+
+    def test_server_close_shuts_the_pool_down(self):
+        server = self.start_server(Recorder().serve, max_workers=1)
+        started = threading.Event()
+        running_gate = threading.Event()
+
+        def block():
+            started.set()
+            running_gate.wait(5)
+
+        running = server._pool.submit(block)
+        self.assertTrue(started.wait(5))
+        queued = server._pool.submit(lambda: None)
+        server.server_close()
+        self.assertTrue(queued.cancelled())
+        with self.assertRaises(RuntimeError):
+            server._pool.submit(lambda: None)
+        running_gate.set()
+        self.assertIsNone(running.result(5))
+
+    def test_handler_error_releases_the_worker_and_keeps_serving(self):
+        recorder = Recorder()
+        errors = []
+        remaining_failures = [2]
+
+        def serve(request, address, server):
+            recorder.serve(request, address, server)
+            if remaining_failures[0]:
+                remaining_failures[0] -= 1
+                raise RuntimeError("handler failed")
+
+        server = self.start_server(serve, max_workers=1)
+        server.handle_error = lambda request, client_address: errors.append(client_address)
+        self.serve_in_thread(server)
+        clients = [self.connect(server) for _ in range(4)]
+        self.assertEqual(recorder.wait_for(lambda r: r.finished == 4), (0, 1, 4, 4))
+        self.assertTrue(wait_until(lambda: len(errors) == 2))
+        self.assertEqual(len(errors), 2)
+        for client in clients:
+            client.settimeout(5)
+            self.assertEqual(client.recv(1), b"")
 
 
 if __name__ == "__main__":
