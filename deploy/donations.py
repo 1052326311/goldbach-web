@@ -56,6 +56,12 @@ PAGE_SIZE = 10
 PER_PAGE = 100
 MAX_PAGES = 500
 SYNC_SECONDS = 300
+# Cloudflare in front of ifdian.net answers Python's default agent with error 1010 before the API runs.
+HEADERS = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "User-Agent": "GoldbachWeb/1.0 (+https://www.goldbach.tech)",
+}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 _USER_ID = re.compile(r"[0-9a-f]{16,64}")
 _ORDER_NO = re.compile(r"[0-9A-Za-z]{8,64}")
@@ -337,8 +343,8 @@ def store_sponsors(db, items):
                ON CONFLICT(user_id) DO UPDATE SET name=excluded.name,
                    first_pay_at=COALESCE(afdian_sponsors.first_pay_at, excluded.first_pay_at),
                    last_pay_at=COALESCE(excluded.last_pay_at, afdian_sponsors.last_pay_at)""",
-            (user_id, str(user.get("name") or "").strip()[:80], _stamp(item.get("create_time")),
-             _stamp(item.get("last_pay_time"))),
+            (user_id, str(user.get("name") or "").strip()[:80],
+             _stamp(item.get("first_pay_time") or item.get("create_time")), _stamp(item.get("last_pay_time"))),
         )
         written += 1
     return written
@@ -389,7 +395,7 @@ def api_call(endpoint, user_id, token, params, *, timeout=20):
     sign = sign_request(token, body, ts, user_id)
     request = Request(f"{API_ROOT}/{endpoint}",
                        data=json.dumps({"user_id": user_id, "params": body, "ts": ts, "sign": sign}).encode(),
-                       headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST")
+                       headers=HEADERS, method="POST")
     with urlopen(request, timeout=timeout) as response:
         result = json.loads(response.read())
     if not isinstance(result, dict) or result.get("ec") != 200:

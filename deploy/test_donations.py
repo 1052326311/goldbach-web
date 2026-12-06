@@ -75,6 +75,7 @@ class DonationTests(unittest.TestCase):
 
         def fake_urlopen(request, timeout=None):
             captured["body"] = json.loads(request.data)
+            captured["agent"] = request.get_header("User-agent")
             return Response(json.dumps({"ec": 200, "em": "", "data": {"list": [], "total_page": 1}}).encode())
 
         with patch.object(donations, "urlopen", fake_urlopen):
@@ -83,6 +84,8 @@ class DonationTests(unittest.TestCase):
         body = captured["body"]
         self.assertEqual(body["params"], '{"page":1,"per_page":100}')
         self.assertEqual(body["sign"], donations.sign_request("token", body["params"], body["ts"], "user"))
+        # Cloudflare in front of ifdian.net rejects Python's default agent with error 1010.
+        self.assertIn("GoldbachWeb", captured["agent"])
 
     def test_api_call_rejects_error_codes(self):
         class Response(io.BytesIO):
@@ -156,7 +159,7 @@ class DonationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             donations.store_orders(db, orders, source="api", confirmed=True, now=self.now)
             donations.store_sponsors(db, [
-                {"user": {"user_id": "a" * 32, "name": "陈牧之"}, "create_time": 1, "last_pay_time": 2},
+                {"user": {"user_id": "a" * 32, "name": "陈牧之"}, "first_pay_time": 1, "last_pay_time": 2},
                 {"user": {"user_id": "b" * 32, "name": "王小明"}},
                 {"user": {"user_id": "c" * 32, "name": "一只素数"}},
             ])
