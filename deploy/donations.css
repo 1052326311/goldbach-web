@@ -23,15 +23,6 @@
 .donations-cta .mark { width: 1.05em; height: 1.05em; fill: currentColor; }
 .donations-cta .arrow { opacity: .7; }
 
-.donations-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin-block-start: 1.5rem; }
-.donation-figure { padding: 1rem 1.1rem 1.05rem; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--sheet); box-shadow: var(--shadow-1); }
-.donation-figure.is-primary { border-color: var(--open-pill-border); background: linear-gradient(180deg, var(--rank1-hover) 0%, var(--rank1-bg) 100%); }
-.donation-figure .label { color: var(--muted); font: 600 .74rem/1 var(--mono); letter-spacing: .05em; }
-.donation-figure .value { margin-block: .5rem .35rem; color: var(--ink); font: 530 clamp(1.75rem, 3.2vw, 2.35rem)/1 var(--serif); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
-.donation-figure .value .yen { margin-inline-end: .12rem; color: var(--gold-text); font-size: .62em; }
-.donation-figure .meta { color: var(--muted); font-size: .8rem; }
-.donation-figure.is-today .value { color: var(--orange); }
-
 .donations-usage { margin-block-start: 1.15rem; }
 .donations-usage h3 { color: var(--muted); font: 600 .74rem/1 var(--mono); letter-spacing: .05em; }
 .donations-usage p { margin-block-start: .4rem; color: var(--body); font-size: .92rem; }
@@ -106,7 +97,6 @@
 .donations-note code { padding: .05rem .3rem; border-radius: var(--r-xs); background: var(--blue-pale); color: var(--ink); font: .76rem/1.4 var(--mono); }
 
 @media (max-width: 720px) {
-  .donations-figures { grid-template-columns: 1fr; }
   .donations-scroll { max-height: 20rem; }
   .donations-feed .entry { grid-template-columns: 4.3rem 2.05rem minmax(0, 1fr) auto; gap: .55rem; padding-inline: .7rem; }
   .donations-feed .entry.no-time { grid-template-columns: 2.05rem minmax(0, 1fr) auto; }
