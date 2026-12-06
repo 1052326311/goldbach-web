@@ -13,17 +13,21 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import struct
 import tarfile
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import bridge, policy
 from .store import PlatformStore, StoreError
+
+LOG = logging.getLogger("goldbach.control_plane")
 
 MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB
 MAX_DECOMPRESSED_BYTES = policy.MAX_BUNDLE_BYTES + 1024 * 1024  # 9 MiB anti-zip-bomb cap
@@ -465,6 +469,8 @@ class ControlPlane:
                         reason=str(body.get("reason", "")),
                         actor_handle=actor["handle"],
                     )
+                    if self.app_view is not None:
+                        bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=[m.group(1)])
                     self._send_json(handler, 200, res)
                     return
 
@@ -617,11 +623,10 @@ class ControlPlane:
                 if m:
                     actor = require_auth("publish")
                     body = self._read_json(handler)
-                    self._send_json(
-                        handler,
-                        200,
-                        self.store.update_task_metadata(m.group(1), body, actor_handle=actor["handle"]),
-                    )
+                    res = self.store.update_task_metadata(m.group(1), body, actor_handle=actor["handle"])
+                    if self.app_view is not None:
+                        bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=[m.group(1)])
+                    self._send_json(handler, 200, res)
                     return
                 raise StoreError("not_found", f"unknown PATCH {path}", status=404)
 
@@ -633,6 +638,8 @@ class ControlPlane:
                 err["details"] = exc.details
             self._send_json(handler, exc.status, err)
         except Exception as exc:
+            LOG.exception("control-plane %s %s failed: %s", method, path, exc)
+            traceback.print_exc()
             self._send_json(handler, 500, {"error": "internal_error", "message": str(exc)})
 
     def _handle_desk_upload(self, handler: Any) -> None:
