@@ -121,6 +121,7 @@ h2 { font-size: 1.1rem; margin-bottom: 1rem; }
 .upload-feedback { margin-top: .8rem; padding: .65rem; border-radius: .4rem; background: var(--danger-bg); color: var(--danger-ink); }
 .tip { display: flex; gap: .75rem; align-items: flex-start; margin-top: 1rem; padding: .75rem .85rem; border: 1px solid var(--tip-border); border-radius: .5rem; background: var(--tip-bg); }
 .tip strong { display: block; margin-bottom: .15rem; }
+.tip .tip-logo { width: 1.15em; height: 1.15em; margin-right: .38rem; vertical-align: -.18em; fill: #946ce6; }
 .tip p + p { margin-top: .3rem; }
 .tip a { font-weight: 650; overflow-wrap: anywhere; }
 .tip .tip-button { display: inline-block; padding: .45rem .85rem; border: 1px solid var(--btn-primary-bg); border-radius: .4rem; background: var(--btn-primary-bg); color: var(--btn-primary-ink); text-decoration: none; }
