@@ -16,6 +16,7 @@ import {
 } from './chrome.mjs';
 import { OVERVIEW_MIN_INTERVAL, lang, locale, repository, strings, topic } from './config.mjs';
 import { anchor, messageRow } from './dom.mjs';
+import { initDonations } from './donations.mjs';
 import { scheduleSponsorMarquee } from './marquee.mjs';
 import { setLive } from './motion.mjs';
 import { initRankings } from './rankings.mjs';
@@ -102,6 +103,7 @@ export function bootstrap() {
   initTasks();
   initRankings();
   initRecords();
+  initDonations();
   initStageDialogs();
   appState.researchMap = createResearchMap();
   initPromptControls();

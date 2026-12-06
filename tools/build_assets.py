@@ -38,6 +38,7 @@ JS_MODULES = (
     "research-map.mjs",
     "marquee.mjs",
     "chrome.mjs",
+    "donations.mjs",
     "main.mjs",
 )
 

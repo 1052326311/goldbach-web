@@ -1,0 +1,272 @@
+"""Community donation disclosure: signatures, idempotent storage, reconciliation, and rendering."""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import donations
+from web.handler_post import PostRoutesMixin
+
+# Two published primes give a 512-bit test key; the real Afdian key is checked separately.
+_P, _Q = 2**255 - 19, 2**256 - 2**32 - 977
+TEST_KEY = (_P * _Q, 65537, pow(65537, -1, (_P - 1) * (_Q - 1)))
+# A fixed clock keeps the board tests independent of any global time patch left by earlier test modules.
+FIXED_NOW = int(datetime(2026, 12, 6, 12, 0, tzinfo=donations.CN_TZ).timestamp())
+
+
+def order(no, user, amount, *, remark="", status=2):
+    return {"out_trade_no": no, "user_id": user, "plan_id": "plan", "month": 1, "total_amount": amount,
+            "show_amount": amount, "status": status, "remark": remark}
+
+
+def signed(order_obj):
+    modulus, exponent, private = TEST_KEY
+    message = "".join(str(order_obj[key]) for key in ("out_trade_no", "user_id", "plan_id", "total_amount")).encode()
+    size = (modulus.bit_length() + 7) // 8
+    suffix = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(message).digest()
+    block = b"\x00\x01" + b"\xff" * (size - len(suffix) - 3) + b"\x00" + suffix
+    signature = pow(int.from_bytes(block, "big"), private, modulus).to_bytes(size, "big")
+    return {"ec": 200, "em": "ok",
+            "data": {"type": "order", "order": order_obj, "sign": base64.b64encode(signature).decode()}}
+
+
+class DonationTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = str(Path(directory) / "contributor-links.sqlite3")
+        self.now = FIXED_NOW
+        self.day = "20261206"
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.setup(db)
+
+    def test_published_public_key_parses(self):
+        modulus, exponent = donations.public_key()
+        self.assertEqual(modulus.bit_length(), 2048)
+        self.assertEqual(exponent, 65537)
+
+    def test_stylesheet_is_loaded_for_inline_delivery(self):
+        self.assertIn(".donations-figures", donations.STYLE)
+        self.assertNotIn("</style", donations.STYLE.lower())
+
+    def test_request_signature_matches_documented_vector(self):
+        self.assertEqual(donations.sign_request("123", '{"a":333}', 1624339905, "abc"), "a4acc28b81598b7e5d84ebdc3e91710c")
+
+    def test_api_call_signs_the_exact_body(self):
+        captured = {}
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(request, timeout=None):
+            captured["body"] = json.loads(request.data)
+            return Response(json.dumps({"ec": 200, "em": "", "data": {"list": [], "total_page": 1}}).encode())
+
+        with patch.object(donations, "urlopen", fake_urlopen):
+            self.assertEqual(donations.api_call("query-order", "user", "token", {"page": 1, "per_page": 100}),
+                             {"list": [], "total_page": 1})
+        body = captured["body"]
+        self.assertEqual(body["params"], '{"page":1,"per_page":100}')
+        self.assertEqual(body["sign"], donations.sign_request("token", body["params"], body["ts"], "user"))
+
+    def test_api_call_rejects_error_codes(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with patch.object(donations, "urlopen", lambda request, timeout=None: Response(b'{"ec":400005,"em":"sign validation failed"}')):
+            with self.assertRaises(RuntimeError):
+                donations.api_call("query-order", "user", "token", {"page": 1})
+
+    def test_webhook_signature_round_trip(self):
+        payload = signed(order("2026010112000012345678901", "a" * 32, "5.00"))
+        with patch.object(donations, "public_key", return_value=TEST_KEY[:2]):
+            self.assertEqual(donations.verify_webhook(payload)["out_trade_no"], "2026010112000012345678901")
+            tampered = json.loads(json.dumps(payload))
+            tampered["data"]["order"]["total_amount"] = "6.00"
+            with self.assertRaises(ValueError):
+                donations.verify_webhook(tampered)
+            unsigned = json.loads(json.dumps(payload))
+            del unsigned["data"]["sign"]
+            with self.assertRaises(ValueError):
+                donations.verify_webhook(unsigned)
+            with self.assertRaises(ValueError):
+                donations.verify_webhook({"data": {"type": "sponsor"}})
+        with patch.object(donations, "public_key", return_value=TEST_KEY[:2]):
+            with self.assertRaises(ValueError) as caught:
+                donations.verify_webhook(unsigned)
+            self.assertEqual(str(caught.exception), "unsigned")
+
+    def test_rsa_verify_rejects_wrong_message_or_signature(self):
+        modulus, exponent, private = TEST_KEY
+        message = b"order-signature-test"
+        size = (modulus.bit_length() + 7) // 8
+        suffix = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(message).digest()
+        block = b"\x00\x01" + b"\xff" * (size - len(suffix) - 3) + b"\x00" + suffix
+        signature = pow(int.from_bytes(block, "big"), private, modulus).to_bytes(size, "big")
+        self.assertTrue(donations.rsa_verify(modulus, exponent, message, signature))
+        self.assertFalse(donations.rsa_verify(modulus, exponent, message + b"x", signature))
+        self.assertFalse(donations.rsa_verify(modulus, exponent, message, signature[:-1] + bytes([signature[-1] ^ 1])))
+        self.assertFalse(donations.rsa_verify(modulus, exponent, message, signature[:-1]))
+
+    def test_amounts_and_order_times(self):
+        self.assertEqual(donations.cents("5.00"), 500)
+        self.assertEqual(donations.cents("12.5"), 1250)
+        self.assertEqual(donations.cents("bad"), 0)
+        self.assertEqual(donations.cents("-1"), 0)
+        self.assertEqual(donations.order_time("202106232138371083454010626", self.now), 1624455517)
+        self.assertEqual(donations.order_time("not-a-time", self.now), self.now)
+        self.assertEqual(donations.order_time("209901010000001", self.now), self.now)
+
+    def test_store_orders_is_idempotent_and_keeps_webhook_rows_unconfirmed(self):
+        first = order(self.day + "0900001111111", "a" * 32, "5.00")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(donations.store_orders(db, [first, first, {"bad": 1}], source="api", confirmed=True, now=self.now), (1, 0))
+            self.assertEqual(donations.store_orders(db, [first], source="webhook", confirmed=0, now=self.now), (0, 0))
+            self.assertEqual(donations.store_orders(db, [dict(first, total_amount="7.00")], source="api", confirmed=True, now=self.now), (0, 1))
+        state = donations.sync_state(self.path)
+        self.assertEqual((state["orders"], state["total_cents"], state["pending"]), (1, 700, 0))
+
+    def test_board_totals_directives_and_escaping(self):
+        orders = [
+            order(self.day + "0900001111111", "a" * 32, "5.00", remark="公开金额"),
+            order(self.day + "0930002222222", "b" * 32, "100.00", remark="匿名"),
+            order(self.day + "1000003333333", "c" * 32, "20.00", remark="公开留言 <script>alert(1)</script>"),
+            order("2026010112000044444444444", "d" * 32, "300.00"),
+            order(self.day + "1100005555555", "e" * 32, "9.00", status=1),
+        ]
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, orders, source="api", confirmed=True, now=self.now)
+            donations.store_sponsors(db, [
+                {"user": {"user_id": "a" * 32, "name": "陈牧之"}, "create_time": 1, "last_pay_time": 2},
+                {"user": {"user_id": "b" * 32, "name": "王小明"}},
+                {"user": {"user_id": "c" * 32, "name": "一只素数"}},
+            ])
+        html = donations.board(self.path, "zh", now=self.now)
+        self.assertIn("社区捐赠公开", html)
+        self.assertIn("</span>425</p>", html)
+        self.assertEqual(html.count("</span>125</p>"), 2)
+        self.assertIn("陈牧之", html)
+        self.assertIn("一只素数", html)
+        self.assertNotIn("王小明", html)
+        self.assertIn('data-anon="1"', html)
+        self.assertIn("匿名支持者", html)
+        self.assertIn("公开金额", html)
+        self.assertIn("金额未公开", html)
+        self.assertIn("共 4 位支持者", html)
+        self.assertIn("全部捐赠将用于网站服务器、CDN、判题 CI 服务器、域名与存储等服务器运营费用", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn(donations.AFDIAN_URL, html)
+        self.assertIn("Community donations", donations.board(self.path, "en", now=self.now))
+
+    def test_board_empty_state_and_switch(self):
+        html = donations.board(self.path, "zh", now=self.now)
+        self.assertIn("暂无记录", html)
+        self.assertIn("今天还没有捐赠", html)
+        self.assertIn("共 0 位支持者", html)
+        with patch.dict(os.environ, {"GOLDBACH_DONATIONS": "0"}):
+            self.assertEqual(donations.board(self.path, "zh", now=self.now), "")
+
+    def test_sync_confirms_pending_and_purges_test_orders(self):
+        pending = order(self.day + "1200006666666", "f" * 32, "50.00")
+        test_order = order(self.day + "1200007777777", "9" * 32, "0.00")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            donations.store_orders(db, [pending, test_order], source="webhook", confirmed=0, now=self.now - 90000)
+        calls = []
+
+        def call(endpoint, user_id, token, params):
+            calls.append((endpoint, params))
+            if endpoint == "query-sponsor":
+                return {"list": [{"user": {"user_id": "a" * 32, "name": "陈牧之"}, "create_time": 1, "last_pay_time": 2}],
+                        "total_page": 1}
+            if "out_trade_no" in params:
+                return {"list": [pending], "total_page": 1}
+            return {"list": [order("2026010112000088888888888", "a" * 32, "5.00")], "total_page": 1}
+
+        summary = donations.sync(self.path, "u", "t", call=call, now=self.now)
+        state = donations.sync_state(self.path)
+        self.assertEqual((state["orders"], state["pending"], state["total_cents"], state["sponsors"]), (2, 0, 5500, 1))
+        self.assertEqual(state["last_sync_at"], self.now)
+        self.assertEqual(summary["purged"], 1)
+        self.assertIn(("query-order", {"out_trade_no": pending["out_trade_no"] + "," + test_order["out_trade_no"]}), calls)
+
+    def test_sync_stops_after_an_unchanged_page(self):
+        page = [order("2026010112000088888888888", "a" * 32, "5.00")]
+        calls = []
+
+        def call(endpoint, user_id, token, params):
+            if endpoint == "query-order":
+                calls.append(params["page"])
+            return {"list": page if endpoint == "query-order" else [], "total_page": 5 if endpoint == "query-order" else 1}
+
+        donations.sync(self.path, "u", "t", call=call, now=self.now)
+        self.assertEqual(calls, [1, 2])
+        calls.clear()
+        donations.sync(self.path, "u", "t", call=call, now=self.now)
+        self.assertEqual(calls, [1])
+
+    def test_webhook_route_stores_unconfirmed_order(self):
+        app = SimpleNamespace(ZHIHU=SimpleNamespace(db=self.path),
+                              METRICS=SimpleNamespace(record_sqlite_error=lambda: None))
+
+        class Handler(PostRoutesMixin):
+            APP = app
+            connection = SimpleNamespace(settimeout=lambda _t: None)
+
+            def __init__(self, raw):
+                self.rfile = io.BytesIO(raw)
+                self.headers = {"Content-Length": str(len(raw))}
+                self.response = None
+
+            def reply(self, status, body):
+                self.response = (status, json.loads(body))
+                return self.response
+
+        payload = signed(order(self.day + "0900001111111", "a" * 32, "5.00"))
+        with patch.object(donations, "public_key", return_value=TEST_KEY[:2]):
+            handler = Handler(json.dumps(payload).encode())
+            handler.afdian_webhook()
+            self.assertEqual(handler.response, (200, {"ec": 200, "em": ""}))
+            self.assertEqual(donations.sync_state(self.path), {"orders": 1, "total_cents": 0, "pending": 1,
+                                                              "sponsors": 0, "last_sync_at": None})
+            # A dashboard test or a replay without a valid signature never reaches the database.
+            payload["data"]["sign"] = base64.b64encode(b"\x00" * 64).decode()
+            handler = Handler(json.dumps(payload).encode())
+            handler.afdian_webhook()
+            self.assertEqual(handler.response, (200, {"ec": 400005, "em": "sign validation failed"}))
+            handler = Handler(b"{}")
+            handler.afdian_webhook()
+            self.assertEqual(handler.response, (200, {"ec": 400001, "em": "params incomplete"}))
+            unsigned = json.loads(json.dumps(payload))
+            del unsigned["data"]["sign"]
+            handler = Handler(json.dumps(unsigned).encode())
+            handler.afdian_webhook()
+            self.assertEqual(handler.response, (200, {"ec": 200, "em": "unsigned"}))
+        oversized = Handler(b"x")
+        oversized.headers["Content-Length"] = "9000"
+        oversized.afdian_webhook()
+        self.assertEqual(oversized.response[0], 400)
+        self.assertEqual(donations.sync_state(self.path)["orders"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

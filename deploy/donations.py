@@ -1,0 +1,641 @@
+"""社区捐赠公开：爱发电订单、支持者与公开榜单。
+
+【设计意图】
+把「社区捐赠金额公开」做成服务端渲染的只读区块。数据来自爱发电订单：API 对账是唯一可信来源，
+Webhook 只做实时提示（`confirmed=0`），后台「发送测试」的假订单永远不会被确认，因此不会上榜。
+合计金额公开；个人金额和留言默认不公开，只有订单备注显式声明时才展示，避免把捐赠做成排行。
+
+【核心实现】
+- `setup()`：在 `contributor-links.sqlite3` 中建立 `afdian_orders` / `afdian_sponsors` / `afdian_sync` 三张表。
+- `verify_webhook()` + `rsa_verify()`：用爱发电公钥做 RSA PKCS#1 v1.5 / SHA-256 验签，零第三方依赖。
+- `store_orders()` / `store_sponsors()`：按订单号与用户 ID 幂等写入。
+- `sync()`：分页调用 `query-order` / `query-sponsor`，确认新订单并补昵称；`start()` 在配置凭据后启动后台对账线程。
+- `board()`：渲染榜单区块（合计、今日、本月、全部支持者），昵称与留言一律转义。
+"""
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from html import escape
+from pathlib import Path
+from threading import Thread
+from urllib.request import Request, urlopen
+
+# The board ships its own stylesheet inline: site.css is pinned by the CDN publication receipt
+# (deploy/web/published-images.json), so changing it would require a new upload before release.
+try:
+    STYLE = (Path(__file__).resolve().parent / "donations.css").read_text(encoding="utf-8")
+except OSError:
+    STYLE = ""
+
+AFDIAN_URL = "https://ifdian.net/a/lifesize"
+API_ROOT = "https://ifdian.net/api/open"
+# Afdian's webhook signing key (public; published in the developer documentation).
+PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwwdaCg1Bt+UKZKs0R54y
+lYnuANma49IpgoOwNmk3a0rhg/PQuhUJ0EOZSowIC44l0K3+fqGns3Ygi4AfmEfS
+4EKbdk1ahSxu7Zkp2rHMt+R9GarQFQkwSS/5x1dYiHNVMiR8oIXDgjmvxuNes2Cr
+8fw9dEF0xNBKdkKgG2qAawcN1nZrdyaKWtPVT9m2Hl0ddOO9thZmVLFOb9NVzgYf
+jEgI+KWX6aY19Ka/ghv/L4t1IXmz9pctablN5S0CRWpJW3Cn0k6zSXgjVdKm4uN7
+jRlgSRaf/Ind46vMCm3N2sgwxu/g3bnooW+db0iLo13zzuvyn727Q3UDQ0MmZcEW
+MQIDAQAB
+-----END PUBLIC KEY-----
+"""
+CN_TZ = timezone(timedelta(hours=8))
+FEED_LIMIT = 50
+PAGE_SIZE = 10
+PER_PAGE = 100
+MAX_PAGES = 500
+SYNC_SECONDS = 300
+_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+_USER_ID = re.compile(r"[0-9a-f]{16,64}")
+_ORDER_NO = re.compile(r"[0-9A-Za-z]{8,64}")
+
+TEXT = {
+    "zh": {
+        "title": "社区捐赠公开",
+        "sub": "用于网站服务器和判题 CI 服务运维",
+        "source": "爱发电",
+        "cta": "捐赠支持",
+        "total": "累计捐赠",
+        "month": "本月捐赠",
+        "today": "今日捐赠",
+        "total_meta": "{start} 至今 · {n} 位支持者",
+        "month_meta": "{month} 月 · {k} 笔",
+        "today_meta": "{date} · {k} 笔",
+        "no_records": "暂无记录",
+        "usage_title": "资金用途",
+        "usage": "全部捐赠将用于网站服务器、CDN、判题 CI 服务器、域名与存储等服务器运营费用",
+        "tabs_label": "捐赠记录切换",
+        "tabs": {"today": "今日捐赠", "month": "本月", "all": "全部支持者"},
+        "sync": "每 5 分钟从爱发电同步",
+        "anon": "匿名支持者",
+        "anon_initial": "匿",
+        "anon_group": "匿名支持者",
+        "anon_group_sub": "共 {n} 位",
+        "unknown_name": "爱发电用户",
+        "supporter_sub": "支持 {n} 次 · 最近 {last}",
+        "public_amount": "公开金额",
+        "hidden_amount": "金额未公开",
+        "search_placeholder": "搜索昵称",
+        "search_label": "搜索支持者昵称",
+        "total_count": "共 {n} 位支持者",
+        "found": "找到 {n} 位",
+        "show_more": "显示更多（还有 {n} 位）",
+        "no_result_title": "没有找到「{q}」",
+        "no_result_text": "昵称来自爱发电，支持模糊匹配；匿名支持者无法检索。",
+        "empty_today": ("今天还没有捐赠", "第一笔会显示在这里。"),
+        "empty_month": ("本月还没有捐赠", "第一笔会显示在这里。"),
+        "note": "<b>金额为爱发电订单实付金额（CNY）。</b>个人金额默认不公开；订单备注写 <code>公开金额</code> 可公开本人金额，"
+                "写 <code>公开留言</code> 可公开留言，写 <code>匿名</code> 不显示昵称。数据可在爱发电主页核对。",
+    },
+    "en": {
+        "title": "Community donations",
+        "sub": "Keeps the website servers and the judging CI running",
+        "source": "Afdian",
+        "cta": "Donate",
+        "total": "All time",
+        "month": "This month",
+        "today": "Today",
+        "total_meta": "Since {start} · {n} supporters",
+        "month_meta": "{month} · {k} payments",
+        "today_meta": "{date} · {k} payments",
+        "no_records": "No records yet",
+        "usage_title": "Where donations go",
+        "usage": "All donations go to server operating costs: website servers, CDN, judging CI servers, domain and storage.",
+        "tabs_label": "Donation records",
+        "tabs": {"today": "Today", "month": "This month", "all": "All supporters"},
+        "sync": "Synced from Afdian every 5 minutes",
+        "anon": "Anonymous supporter",
+        "anon_initial": "A",
+        "anon_group": "Anonymous supporters",
+        "anon_group_sub": "{n} in total",
+        "unknown_name": "Afdian user",
+        "supporter_sub": "{n} payments · last {last}",
+        "public_amount": "amount shared",
+        "hidden_amount": "amount private",
+        "search_placeholder": "Search nickname",
+        "search_label": "Search supporter nickname",
+        "total_count": "{n} supporters",
+        "found": "{n} found",
+        "show_more": "Show more ({n} remaining)",
+        "no_result_title": "No match for “{q}”",
+        "no_result_text": "Nicknames come from Afdian and match partially. Anonymous supporters cannot be searched.",
+        "empty_today": ("No donations today yet", "The first one will show up here."),
+        "empty_month": ("No donations this month yet", "The first one will show up here."),
+        "note": "<b>Amounts are paid amounts in CNY from Afdian orders.</b> Individual amounts are private by default. Add "
+                "<code>公开金额</code> to the order note to share your amount, <code>公开留言</code> to share your message, and "
+                "<code>匿名</code> to hide your nickname. Figures can be checked on the Afdian page.",
+    },
+}
+
+
+def enabled():
+    return os.getenv("GOLDBACH_DONATIONS", "1") != "0"
+
+
+def setup(db):
+    """Create the donation tables. Safe to call on every start."""
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS afdian_orders (
+            out_trade_no TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            plan_id TEXT NOT NULL DEFAULT '',
+            month INTEGER NOT NULL DEFAULT 0,
+            total_cents INTEGER NOT NULL,
+            show_cents INTEGER NOT NULL DEFAULT 0,
+            status INTEGER NOT NULL,
+            remark TEXT NOT NULL DEFAULT '',
+            custom_order_id TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            confirmed INTEGER NOT NULL DEFAULT 0,
+            first_seen_at INTEGER NOT NULL,
+            source TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS afdian_orders_user ON afdian_orders(user_id, status);
+        CREATE INDEX IF NOT EXISTS afdian_orders_created ON afdian_orders(created_at);
+        CREATE TABLE IF NOT EXISTS afdian_sponsors (
+            user_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            first_pay_at INTEGER,
+            last_pay_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS afdian_sync (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """)
+
+
+# --- signature ---------------------------------------------------------------
+
+def _der_read(data, offset):
+    tag = data[offset]
+    length = data[offset + 1]
+    offset += 2
+    if length & 0x80:
+        count = length & 0x7F
+        length = int.from_bytes(data[offset:offset + count], "big")
+        offset += count
+    return tag, data[offset:offset + length], offset + length
+
+
+def public_key(pem=PUBLIC_KEY_PEM):
+    """Return (n, e) of a PEM-encoded RSA SubjectPublicKeyInfo."""
+    der = base64.b64decode("".join(line.strip() for line in pem.splitlines() if "-----" not in line))
+    tag, outer, _ = _der_read(der, 0)
+    if tag != 0x30:
+        raise ValueError("invalid public key")
+    _, _, offset = _der_read(outer, 0)
+    tag, bits, _ = _der_read(outer, offset)
+    if tag != 0x03 or not bits or bits[0] != 0:
+        raise ValueError("invalid public key")
+    tag, inner, _ = _der_read(bits[1:], 0)
+    if tag != 0x30:
+        raise ValueError("invalid public key")
+    tag, modulus, offset = _der_read(inner, 0)
+    tag2, exponent, _ = _der_read(inner, offset)
+    if tag != 0x02 or tag2 != 0x02:
+        raise ValueError("invalid public key")
+    return int.from_bytes(modulus, "big"), int.from_bytes(exponent, "big")
+
+
+def rsa_verify(modulus, exponent, message, signature):
+    """Strict RSASSA-PKCS1-v1_5 verification with SHA-256 (the only hash Afdian signs with)."""
+    size = (modulus.bit_length() + 7) // 8
+    if size < 64 or len(signature) != size:
+        return False
+    value = int.from_bytes(signature, "big")
+    if value >= modulus:
+        return False
+    suffix = _SHA256_DIGEST_INFO + hashlib.sha256(message).digest()
+    if size < len(suffix) + 11:
+        return False
+    expected = b"\x00\x01" + b"\xff" * (size - len(suffix) - 3) + b"\x00" + suffix
+    return hmac.compare_digest(pow(value, exponent, modulus).to_bytes(size, "big"), expected)
+
+
+def verify_webhook(payload):
+    """Return the order object of a signed Afdian webhook payload, or raise ValueError.
+
+    A payload without a signature is an unsigned dashboard test ping: it is acknowledged but never stored.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_payload")
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("type") != "order":
+        raise ValueError("unsupported_type")
+    order, sign = data.get("order"), data.get("sign")
+    if not isinstance(order, dict):
+        raise ValueError("invalid_payload")
+    if not isinstance(sign, str):
+        raise ValueError("unsigned")
+    message = "".join(str(order.get(key, "")) for key in ("out_trade_no", "user_id", "plan_id", "total_amount")).encode()
+    try:
+        signature = base64.b64decode(sign, validate=True)
+    except (ValueError, binascii.Error):
+        raise ValueError("bad_signature") from None
+    if not rsa_verify(*public_key(), message, signature):
+        raise ValueError("bad_signature")
+    return order
+
+
+# --- storage -----------------------------------------------------------------
+
+def cents(amount):
+    """Convert an Afdian amount string such as "5.00" into integer cents."""
+    try:
+        value = Decimal(str(amount))
+    except (InvalidOperation, ValueError):
+        return 0
+    if not value.is_finite() or value < 0 or value > 100_000_000:
+        return 0
+    return int((value * 100).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def order_time(out_trade_no, fallback):
+    """Afdian order numbers start with the creation time (YYYYMMDDHHMMSS, UTC+8)."""
+    try:
+        moment = datetime.strptime(out_trade_no[:14], "%Y%m%d%H%M%S").replace(tzinfo=CN_TZ)
+    except ValueError:
+        return fallback
+    stamp = int(moment.timestamp())
+    return stamp if 1577836800 <= stamp <= fallback + 86400 else fallback
+
+
+def normalize_order(item, *, now=None):
+    """Validate one Afdian order object and return a row dict, or None."""
+    if not isinstance(item, dict):
+        return None
+    out_trade_no, user_id, status = item.get("out_trade_no"), item.get("user_id"), item.get("status")
+    if not isinstance(out_trade_no, str) or not _ORDER_NO.fullmatch(out_trade_no):
+        return None
+    if not isinstance(user_id, str) or not _USER_ID.fullmatch(user_id):
+        return None
+    if type(status) is not int:
+        return None
+    now = int(time.time()) if now is None else int(now)
+    month = item.get("month")
+    return {
+        "out_trade_no": out_trade_no,
+        "user_id": user_id,
+        "plan_id": str(item.get("plan_id") or "")[:64],
+        "month": month if type(month) is int and 0 <= month <= 1200 else 0,
+        "total_cents": cents(item.get("total_amount")),
+        "show_cents": cents(item.get("show_amount")),
+        "status": status,
+        "remark": str(item.get("remark") or "")[:2000],
+        "custom_order_id": str(item.get("custom_order_id") or "")[:200],
+        "created_at": order_time(out_trade_no, now),
+    }
+
+
+def store_orders(db, items, *, source, confirmed, now=None):
+    """Idempotently write Afdian order objects. Returns (inserted, updated)."""
+    now = int(time.time()) if now is None else int(now)
+    inserted = updated = 0
+    for item in items if isinstance(items, list) else []:
+        order = normalize_order(item, now=now)
+        if order is None:
+            continue
+        row = (order["user_id"], order["plan_id"], order["month"], order["total_cents"], order["show_cents"],
+               order["status"], order["remark"], order["custom_order_id"], order["created_at"])
+        inserted += db.execute(
+            """INSERT OR IGNORE INTO afdian_orders
+               (out_trade_no,user_id,plan_id,month,total_cents,show_cents,status,remark,custom_order_id,created_at,
+                confirmed,first_seen_at,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (order["out_trade_no"], *row, 1 if confirmed else 0, now, source),
+        ).rowcount
+        if confirmed:
+            updated += db.execute(
+                """UPDATE afdian_orders SET user_id=?,plan_id=?,month=?,total_cents=?,show_cents=?,status=?,remark=?,
+                   custom_order_id=?,confirmed=1
+                   WHERE out_trade_no=? AND (confirmed=0 OR total_cents!=? OR status!=? OR remark!=?)""",
+                (*row[:8], order["out_trade_no"], order["total_cents"], order["status"], order["remark"]),
+            ).rowcount
+    return inserted, updated
+
+
+def store_sponsors(db, items):
+    """Upsert sponsor nicknames from `query-sponsor` entries. Returns the number written."""
+    written = 0
+    for item in items if isinstance(items, list) else []:
+        user = item.get("user") if isinstance(item, dict) else None
+        if not isinstance(user, dict):
+            continue
+        user_id = user.get("user_id")
+        if not isinstance(user_id, str) or not _USER_ID.fullmatch(user_id):
+            continue
+        db.execute(
+            """INSERT INTO afdian_sponsors(user_id,name,first_pay_at,last_pay_at) VALUES(?,?,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET name=excluded.name,
+                   first_pay_at=COALESCE(afdian_sponsors.first_pay_at, excluded.first_pay_at),
+                   last_pay_at=COALESCE(excluded.last_pay_at, afdian_sponsors.last_pay_at)""",
+            (user_id, str(user.get("name") or "").strip()[:80], _stamp(item.get("create_time")),
+             _stamp(item.get("last_pay_time"))),
+        )
+        written += 1
+    return written
+
+
+def _stamp(value):
+    return value if type(value) is int and 0 < value < 4_102_444_800 else None
+
+
+def pending_orders(db, limit=100):
+    return [row[0] for row in db.execute(
+        "SELECT out_trade_no FROM afdian_orders WHERE confirmed=0 ORDER BY first_seen_at LIMIT ?", (limit,))]
+
+
+def purge_unconfirmed(db, before):
+    """Drop webhook rows the API never confirmed (for example dashboard test orders)."""
+    return db.execute("DELETE FROM afdian_orders WHERE confirmed=0 AND first_seen_at<?", (int(before),)).rowcount
+
+
+def set_sync(db, key, value):
+    db.execute("INSERT INTO afdian_sync(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (key, str(value)))
+
+
+def sync_state(path):
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        orders = db.execute("SELECT COUNT(*) AS orders, "
+                            "COALESCE(SUM(CASE WHEN confirmed=1 AND status=2 THEN total_cents ELSE 0 END),0) AS cents, "
+                            "SUM(confirmed=0) AS pending FROM afdian_orders").fetchone()
+        sponsors = db.execute("SELECT COUNT(*) FROM afdian_sponsors").fetchone()[0]
+        last = db.execute("SELECT value FROM afdian_sync WHERE key='last_sync_at'").fetchone()
+    return {"orders": orders["orders"], "total_cents": orders["cents"], "pending": orders["pending"] or 0,
+            "sponsors": sponsors, "last_sync_at": int(last[0]) if last and last[0].isdigit() else None}
+
+
+# --- reconciliation ----------------------------------------------------------
+
+def sign_request(token, params_body, ts, user_id):
+    """Afdian signs md5(token + key/value pairs sorted by key): params, ts and user_id here."""
+    return hashlib.md5(f"{token}params{params_body}ts{ts}user_id{user_id}".encode()).hexdigest()
+
+
+def api_call(endpoint, user_id, token, params, *, timeout=20):
+    """Call one Afdian open API endpoint with the documented MD5 signature."""
+    body = json.dumps(params, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    ts = int(time.time())
+    sign = sign_request(token, body, ts, user_id)
+    request = Request(f"{API_ROOT}/{endpoint}",
+                       data=json.dumps({"user_id": user_id, "params": body, "ts": ts, "sign": sign}).encode(),
+                       headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST")
+    with urlopen(request, timeout=timeout) as response:
+        result = json.loads(response.read())
+    if not isinstance(result, dict) or result.get("ec") != 200:
+        code = result.get("ec") if isinstance(result, dict) else "invalid"
+        raise RuntimeError(f"afdian {endpoint} failed: {code}")
+    data = result.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _pages(data):
+    total = data.get("total_page")
+    return int(total) if isinstance(total, int) and 1 <= total <= MAX_PAGES else 1
+
+
+def sync(path, user_id, token, *, call=api_call, now=None):
+    """Reconcile orders and supporters from the Afdian API. Returns a summary dict."""
+    now = int(time.time()) if now is None else int(now)
+    summary = {"orders": 0, "inserted": 0, "updated": 0, "sponsors": 0, "purged": 0}
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        setup(db)
+        page = 1
+        while page <= MAX_PAGES:
+            data = call("query-order", user_id, token, {"page": page, "per_page": PER_PAGE})
+            items = data.get("list")
+            if not isinstance(items, list) or not items:
+                break
+            new, changed = store_orders(db, items, source="api", confirmed=True, now=now)
+            summary["orders"] += len(items)
+            summary["inserted"] += new
+            summary["updated"] += changed
+            # Newest orders come first, so a page without changes ends the incremental walk.
+            if page >= _pages(data) or (new == 0 and changed == 0):
+                break
+            page += 1
+        page = 1
+        while page <= MAX_PAGES:
+            data = call("query-sponsor", user_id, token, {"page": page, "per_page": PER_PAGE})
+            items = data.get("list")
+            if not isinstance(items, list) or not items:
+                break
+            summary["sponsors"] += store_sponsors(db, items)
+            if page >= _pages(data):
+                break
+            page += 1
+        pending = pending_orders(db)
+        if pending:
+            data = call("query-order", user_id, token, {"out_trade_no": ",".join(pending)})
+            items = data.get("list")
+            if isinstance(items, list):
+                new, changed = store_orders(db, items, source="api", confirmed=True, now=now)
+                summary["inserted"] += new
+                summary["updated"] += changed
+        summary["purged"] = purge_unconfirmed(db, now - 86400)
+        set_sync(db, "last_sync_at", now)
+    return summary
+
+
+def start(path, stop):
+    """Start the background reconciliation thread when Afdian credentials are configured."""
+    user_id = os.getenv("AFDIAN_USER_ID", "").strip()
+    token = os.getenv("AFDIAN_TOKEN", "").strip()
+    if not enabled() or not user_id or not token:
+        return None
+    try:
+        interval = max(60, int(os.getenv("GOLDBACH_AFDIAN_SYNC_SECONDS", str(SYNC_SECONDS))))
+    except ValueError:
+        interval = SYNC_SECONDS
+    try:
+        from web.logging_util import emit_event
+    except ImportError:
+        from .web.logging_util import emit_event
+
+    def run():
+        while not stop.is_set():
+            try:
+                sync(path, user_id, token)
+            except Exception as exc:  # credentials and payloads must never reach the log
+                emit_event("afdian_sync_failed", level="WARN", detail=type(exc).__name__)
+            stop.wait(interval)
+
+    worker = Thread(target=run, name="afdian-sync", daemon=True)
+    worker.start()
+    return worker
+
+
+# --- rendering ---------------------------------------------------------------
+
+def _yuan(value):
+    whole, fraction = divmod(int(value), 100)
+    return f"{whole:,}" if fraction == 0 else f"{whole:,}.{fraction:02d}"
+
+
+def _clock(stamp, fmt):
+    return datetime.fromtimestamp(int(stamp), CN_TZ).strftime(fmt)
+
+
+def _directives(remark):
+    """Order notes carry the donor's display choices; everything else stays private."""
+    text = remark or ""
+    message = ""
+    if "公开留言" in text:
+        message = re.sub(r"\s+", " ", re.sub(r"公开金额|公开留言|匿名", " ", text)).strip()[:200]
+    return "匿名" in text, "公开金额" in text, message
+
+
+def _amount(cents_value, open_amount, T):
+    if open_amount:
+        return f'<div class="amount"><strong>¥{_yuan(cents_value)}</strong><span>{T["public_amount"]}</span></div>'
+    return f'<div class="amount hidden"><strong>{T["hidden_amount"]}</strong></div>'
+
+
+def _entry(row, T, *, with_date):
+    anonymous, open_amount, message = _directives(row["remark"])
+    name = T["anon"] if anonymous or not row["name"] else row["name"]
+    initial = T["anon_initial"] if anonymous or not row["name"] else name[:1].upper()
+    who = f'<strong>{escape(name)}</strong>'
+    if message:
+        who += f'<span class="msg">{escape(message)}</span>'
+    stamp = _clock(row["created_at"], "%m-%d %H:%M" if with_date else "%H:%M")
+    return (f'<li class="entry"><time>{stamp}</time>'
+            f'<span class="avatar{" anon" if anonymous or not row["name"] else ""}" aria-hidden="true">{escape(initial)}</span>'
+            f'<div class="who">{who}</div>{_amount(row["total_cents"], open_amount, T)}</li>')
+
+
+def _supporter(row, T):
+    name = row["name"] or T["unknown_name"]
+    sub = T["supporter_sub"].format(n=row["payments"], last=_clock(row["last_at"], "%m-%d"))
+    return (f'<li class="entry no-time" data-name="{escape(name.lower())}">'
+            f'<span class="avatar" aria-hidden="true">{escape(name[:1].upper())}</span>'
+            f'<div class="who"><strong>{escape(name)}</strong><span class="sub">{escape(sub)}</span></div>'
+            f'{_amount(row["cents"], row["open_amount"], T)}</li>')
+
+
+def _anon_group(count, T):
+    label = T["anon_group"]
+    sub = T["anon_group_sub"].format(n=count)
+    return (f'<li class="entry no-time" data-name="{escape(label.lower())}" data-anon="1">'
+            f'<span class="avatar anon" aria-hidden="true">{T["anon_initial"]}</span>'
+            f'<div class="who"><strong>{escape(label)}</strong><span class="sub">{escape(sub)}</span></div>'
+            f'{_amount(0, False, T)}</li>')
+
+
+def _feed_html(rows, T, *, with_date, empty):
+    if not rows:
+        title, text = empty
+        return (f'<div class="donations-empty"><strong>{escape(title)}</strong><p>{escape(text)} '
+                f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{escape(T["cta"])}</a></p></div>')
+    return '<ul class="donations-feed">' + "".join(_entry(row, T, with_date=with_date) for row in rows) + "</ul>"
+
+
+def _feed(db, since, limit):
+    return db.execute(
+        """SELECT o.total_cents, o.remark, o.created_at, s.name
+           FROM afdian_orders o LEFT JOIN afdian_sponsors s ON s.user_id=o.user_id
+           WHERE o.confirmed=1 AND o.status=2 AND o.created_at>=?
+           ORDER BY o.created_at DESC, o.out_trade_no DESC LIMIT ?""", (since, limit)).fetchall()
+
+
+def _logo():
+    try:
+        import sponsors
+    except ImportError:
+        from . import sponsors
+    return sponsors.AFDIAN_LOGO.replace('class="tip-logo"', 'class="mark"')
+
+
+def board(path, lang, *, now=None):
+    """Render the public donation disclosure section for the home page."""
+    if not enabled():
+        return ""
+    zh = lang == "zh"
+    T = TEXT["zh" if zh else "en"]
+    now = int(time.time()) if now is None else int(now)
+    today = datetime.fromtimestamp(now, CN_TZ)
+    start_today = int(today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    start_month = int(today.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        total_cents, total_orders, total_users, first_at = db.execute(
+            "SELECT COALESCE(SUM(total_cents),0), COUNT(*), COUNT(DISTINCT user_id), MIN(created_at) "
+            "FROM afdian_orders WHERE confirmed=1 AND status=2").fetchone()
+        month_cents, month_orders = db.execute(
+            "SELECT COALESCE(SUM(total_cents),0), COUNT(*) FROM afdian_orders "
+            "WHERE confirmed=1 AND status=2 AND created_at>=?", (start_month,)).fetchone()
+        day_cents, day_orders = db.execute(
+            "SELECT COALESCE(SUM(total_cents),0), COUNT(*) FROM afdian_orders "
+            "WHERE confirmed=1 AND status=2 AND created_at>=?", (start_today,)).fetchone()
+        today_rows = _feed(db, start_today, FEED_LIMIT)
+        month_rows = _feed(db, start_month, FEED_LIMIT)
+        supporters = db.execute(
+            """SELECT o.user_id, SUM(o.total_cents) AS cents, COUNT(*) AS payments, MAX(o.created_at) AS last_at,
+                      MAX(CASE WHEN o.remark LIKE '%匿名%' THEN 1 ELSE 0 END) AS anonymous,
+                      MAX(CASE WHEN o.remark LIKE '%公开金额%' THEN 1 ELSE 0 END) AS open_amount, s.name
+               FROM afdian_orders o LEFT JOIN afdian_sponsors s ON s.user_id=o.user_id
+               WHERE o.confirmed=1 AND o.status=2
+               GROUP BY o.user_id ORDER BY last_at DESC, o.user_id""").fetchall()
+
+    named = [row for row in supporters if not row["anonymous"]]
+    anon_users = len(supporters) - len(named)
+    rows_html = "".join(_supporter(row, T) for row in named)
+    if anon_users:
+        rows_html += _anon_group(anon_users, T)
+    people = len(named) + anon_users
+    remaining = people - PAGE_SIZE
+
+    def figure(kind, label, value, meta):
+        return (f'<div class="donation-figure {kind}"><p class="label">{escape(label)}</p>'
+                f'<p class="value"><span class="yen">¥</span>{_yuan(value)}</p><p class="meta">{escape(meta)}</p></div>')
+
+    figures = (
+        figure("is-primary", T["total"], total_cents,
+               T["total_meta"].format(start=_clock(first_at, "%Y-%m"), n=total_users) if total_orders else T["no_records"])
+        + figure("is-month", T["month"], month_cents,
+                 T["month_meta"].format(month=today.month if zh else today.strftime("%B"), k=month_orders))
+        + figure("is-today", T["today"], day_cents,
+                 T["today_meta"].format(date=today.strftime("%m-%d"), k=day_orders))
+    )
+    tabs = "".join(
+        f'<button type="button" data-donations-tab="{key}" aria-pressed="{"true" if key == "today" else "false"}">'
+        f'{escape(T["tabs"][key])}</button>' for key in ("today", "month", "all"))
+    search = (f'<div class="donations-search"><input type="search" id="donations-q" placeholder="{escape(T["search_placeholder"])}" '
+              f'aria-label="{escape(T["search_label"])}" autocomplete="off">'
+              f'<span class="count" id="donations-count" data-total-label="{escape(T["total_count"])}" '
+              f'data-found-label="{escape(T["found"])}">{escape(T["total_count"].format(n=people))}</span></div>')
+    more = (f'<button type="button" class="donations-more" id="donations-more" data-more-label="{escape(T["show_more"])}"'
+            f'{"" if remaining > 0 else " hidden"}>{escape(T["show_more"].format(n=max(remaining, 0)))}</button>')
+    none = (f'<div class="donations-empty" id="donations-none" data-none-label="{escape(T["no_result_title"])}" hidden>'
+            f'<strong>{escape(T["no_result_title"].format(q=""))}</strong><p>{escape(T["no_result_text"])}</p></div>')
+    panels = (
+        f'<div class="donations-panel" data-donations-panel="today">'
+        f'{_feed_html(today_rows, T, with_date=False, empty=T["empty_today"])}</div>'
+        f'<div class="donations-panel" data-donations-panel="month">'
+        f'{_feed_html(month_rows, T, with_date=True, empty=T["empty_month"])}</div>'
+        f'<div class="donations-panel" data-donations-panel="all">{search}'
+        f'<ul class="donations-feed" id="donations-supporters" data-total="{people}">{rows_html}</ul>{more}{none}</div>'
+    )
+    return (
+        f'<section class="donations" id="donations" aria-labelledby="donations-title">'
+        f'<div class="donations-head"><div><h2 id="donations-title">{T["title"]}</h2>'
+        f'<p class="donations-sub">{T["sub"]}<span class="sep">/</span>'
+        f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{T["source"]}</a></p></div>'
+        f'<a class="donations-cta" href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{_logo()}'
+        f'<span>{T["cta"]}</span><span class="arrow" aria-hidden="true">↗</span></a></div>'
+        f'<div class="donations-figures">{figures}</div>'
+        f'<div class="donations-usage"><h3>{T["usage_title"]}</h3><p>{T["usage"]}</p></div>'
+        f'<div class="donations-toolbar"><div class="donations-tabs" role="group" aria-label="{escape(T["tabs_label"])}">{tabs}</div>'
+        f'<p class="donations-sync">{T["sync"]}</p></div>{panels}'
+        f'<p class="donations-note">{T["note"]}</p></section>'
+    )

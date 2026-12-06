@@ -8,6 +8,14 @@ The independent data timer fetches branch refs into a bare Git store. It publish
 
 `/versions` compares two branches or full commit IDs. Its API exposes paginated file and line statistics, per-file Lean patches and versioned catalogue or source content. Claims, verdicts, points and presence belong to the database and are excluded from snapshots.
 
+## Community donations
+
+The home page discloses community donations collected through [Afdian](https://ifdian.net/a/lifesize): all-time, monthly and daily totals, today's and this month's records, and the full supporter list with nickname search. Totals are public; individual amounts and order notes stay private unless the donor writes `公开金额` or `公开留言` in the order note, and `匿名` hides the nickname.
+
+Orders live in `contributor-links.sqlite3` (`afdian_orders`, `afdian_sponsors`, `afdian_sync`). The Afdian API is the only trusted source: `deploy/donations.py` reconciles `query-order` and `query-sponsor` every five minutes when `AFDIAN_USER_ID` and `AFDIAN_TOKEN` are set, and confirms webhook rows. Set `GOLDBACH_DONATIONS=0` to hide the section. `POST /api/sponsors/afdian` verifies Afdian's RSA signature, stores the order as unconfirmed and answers `{"ec":200,"em":""}`; unsigned dashboard test pings are acknowledged without storage.
+
+Keep the token in the server environment only: the web service reconciles in a background thread when both variables are present, and the example `goldbach-afdian-sync` units run `python ops/afdian.py sync` from `/etc/goldbach-web/afdian.env` instead. `python ops/afdian.py status` prints the stored totals.
+
 ## Development and release
 
 Install Python 3.13, Git, Node and the packages in `requirements.txt`. Run `ops/check.sh` for the independent checks. The large-catalogue integration suite uses `GOLDBACH_TEST_DATA` pointing to a data snapshot. Cross-project proof tests additionally require `GOLDBACH_TEST_CI_TREE` pointing to a separate upstream checkout.
