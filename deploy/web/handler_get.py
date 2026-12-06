@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import time
+import traceback
 from urllib.parse import parse_qs, urlsplit
 
 try:
@@ -424,6 +425,17 @@ class GetRoutesMixin:
             return self.public_json(payload)
         except sqlite3.Error:
             return self.reply(503, b'{"error":"board unavailable"}')
+        except Exception as error:
+            emit_event(
+                "board_internal_error",
+                level="ERROR",
+                desk=getattr(desk, "slug", None),
+                path=path,
+                detail=repr(error),
+                traceback=traceback.format_exc(),
+            )
+            self.log_error("Board snapshot failed for %s: %r", path, error)
+            return self.reply(500, b'{"error":"board_internal_error"}')
 
     def _get_asset(self, slug, path, url):
         app = self.APP
