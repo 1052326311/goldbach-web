@@ -119,12 +119,14 @@ class BoardCache:
                     self._soft_expire_locked(desk)
                 else:
                     self.snapshots.pop(desk, None)
+            # verdict_gen must move with gen while refresh_lock is still held, so a
+            # concurrent snapshot store can never see gen bumped but verdict_gen stale.
+            if verdicts:
+                with self.verdict_lock:
+                    self.verdict_gen[desk] = self.verdict_gen.get(desk, 0) + 1
+                    self.verdict_cache.pop(desk, None)
         self.rankings_snapshots.pop(desk, None)
         self.claim_counts.pop(desk, None)
-        if verdicts:
-            with self.verdict_lock:
-                self.verdict_gen[desk] = self.verdict_gen.get(desk, 0) + 1
-                self.verdict_cache.pop(desk, None)
 
     def invalidate_claim_counts(self, desk):
         self.claim_counts.pop(desk, None)

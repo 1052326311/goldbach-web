@@ -123,6 +123,70 @@ class SoftInvalidateTests(unittest.TestCase):
             self.assertEqual(cache.gen[scope], 1)
 
 
+class VerdictGenAtomicityTests(unittest.TestCase):
+    def test_verdict_gen_is_bumped_before_refresh_lock_is_released(self):
+        cache = BoardCache()
+        desk = object()
+        inner = cache.refresh_lock
+        observed = []
+
+        class _ReleaseProbe:
+            """Sample both generations while invalidate() still holds refresh_lock."""
+
+            def __enter__(self):
+                inner.acquire()
+                return self
+
+            def __exit__(self, *exc_info):
+                try:
+                    observed.append((cache.gen.get(desk, 0), cache.verdict_gen.get(desk, 0)))
+                finally:
+                    inner.release()
+                return False
+
+        cache.refresh_lock = _ReleaseProbe()
+        cache.invalidate(desk, verdicts=True)
+
+        self.assertEqual(observed, [(1, 1)])
+
+    def test_pre_verdict_build_cannot_store_an_expired_snapshot(self):
+        cache = BoardCache()
+        desk = object()
+        inner = cache.refresh_lock
+        pre_data, pre_meta = _payload()
+
+        # A reader captures both generations and starts a long research_status() build.
+        with cache.refresh_lock:
+            gen = cache.gen.get(desk, 0)
+            verdict_gen = cache.verdict_gen.get(desk, 0)
+
+        stored = []
+
+        class _StoreOnRelease:
+            """Run the snapshot-store guard at the instant invalidate() drops refresh_lock."""
+
+            def __enter__(self):
+                inner.acquire()
+                return self
+
+            def __exit__(self, *exc_info):
+                inner.release()
+                with inner:
+                    if cache.gen.get(desk, 0) == gen:
+                        cache.snapshots[desk] = (time.monotonic() + 10, pre_data, pre_meta)
+                        stored.append("fresh")
+                    elif desk not in cache.snapshots and cache.verdict_gen.get(desk, 0) == verdict_gen:
+                        cache.snapshots[desk] = (time.monotonic() - 0.001, pre_data, pre_meta)
+                        stored.append("stale")
+                return False
+
+        cache.refresh_lock = _StoreOnRelease()
+        cache.invalidate(desk, verdicts=True)
+
+        self.assertEqual(stored, [])
+        self.assertNotIn(desk, cache.snapshots)
+
+
 class HandlerSoftInvalidateTests(unittest.TestCase):
     def _handler(self, app, payload):
         class DummyHandler(PostRoutesMixin):
