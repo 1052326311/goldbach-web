@@ -199,6 +199,60 @@ class WebModulesTests(unittest.TestCase):
         server_lines = (ROOT / "deploy/server.py").read_text(encoding="utf-8").splitlines()
         self.assertLess(len(server_lines), 500, f"deploy/server.py grew to {len(server_lines)} lines")
 
+    def test_board_snapshot_rebuild_retries_when_generation_changes(self):
+        from types import SimpleNamespace
+        from web import board as board_mod
+
+        desk = object()
+        cache = BoardCache()
+        calls = []
+
+        def research_status(_desk, **_kwargs):
+            calls.append(len(calls))
+            if len(calls) == 1:
+                cache.invalidate(desk)
+            marker = "stale" if len(calls) == 1 else "fresh"
+            return {
+                "gaps": [],
+                "counts": {"accepted": 0, "published": 0},
+                "marker": marker,
+            }
+
+        app = SimpleNamespace(BOARD_CACHE=cache, research_status=research_status)
+        data, _ = board_mod.board_snapshot_bundle(app, desk)
+
+        self.assertEqual(data["marker"], "fresh")
+        self.assertEqual(len(calls), 2)
+
+    def test_board_snapshot_fast_path_does_not_return_snapshot_invalidated_after_read(self):
+        from types import SimpleNamespace
+        from web import board as board_mod
+
+        desk = object()
+        cache = BoardCache()
+        cache.snapshots[desk] = (999999.0, {"marker": "stale"}, {})
+
+        class InvalidatingSnapshots(dict):
+            def get(self, key, default=None):
+                value = super().get(key, default)
+                if value is not None:
+                    cache.invalidate(desk)
+                return value
+
+        cache.snapshots = InvalidatingSnapshots(cache.snapshots)
+        app = SimpleNamespace(
+            BOARD_CACHE=cache,
+            research_status=lambda _desk, **_kwargs: {
+                "gaps": [],
+                "counts": {"accepted": 0, "published": 0},
+                "marker": "fresh",
+            },
+        )
+
+        data, _ = board_mod.board_snapshot_bundle(app, desk)
+
+        self.assertEqual(data["marker"], "fresh")
+
     def test_post_routes_supersede_routes_by_gap_and_invalidates_cache_on_release(self):
         import io
         from types import SimpleNamespace
