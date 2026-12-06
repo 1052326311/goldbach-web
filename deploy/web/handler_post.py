@@ -10,10 +10,11 @@ import time
 from urllib.parse import urlsplit
 
 try:
+    import donations
     import reductions
     from zhihu_oauth import BASE as ZHIHU_PATH
 except ImportError:
-    from .. import reductions
+    from .. import donations, reductions
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
 from .desk.protocol import submission_files_digest, verify_upload_ticket
@@ -324,6 +325,33 @@ class PostRoutesMixin:
             app.invalidate_desk_cache(desk, verdicts=True)
         self.reply(200, b'{"status":"stored"}')
 
+    def afdian_webhook(self):
+        """Afdian order notifications stay unconfirmed until the next API reconciliation confirms them."""
+        app = self.APP
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if not 1 <= size <= 8192:
+            return self.reply(400, b'{"ec":400001,"em":"params incomplete"}')
+        try:
+            self.connection.settimeout(8)
+            payload = json.loads(self.rfile.read(size))
+            order = donations.verify_webhook(payload)
+            with closing(sqlite3.connect(app.ZHIHU.db, timeout=30)) as db, db:
+                donations.store_orders(db, [order], source="webhook", confirmed=0)
+        except (ValueError, OSError) as exc:
+            reason = str(exc)
+            if reason == "unsigned":
+                return self.reply(200, b'{"ec":200,"em":"unsigned"}')
+            body = {"ec": 400005, "em": "sign validation failed"} if reason == "bad_signature" else {"ec": 400001, "em": "params incomplete"}
+            return self.reply(200, json.dumps(body).encode())
+        except sqlite3.Error as error:
+            app.METRICS.record_sqlite_error()
+            emit_event("sqlite_error", level="ERROR", detail=f"afdian_webhook: {error}")
+            return self.reply(503, b'{"ec":500,"em":"storage unavailable"}')
+        return self.reply(200, b'{"ec":200,"em":""}')
+
     def do_POST(self):
         url = urlsplit(self.path)
         if url.path.startswith("/api/v1/"):
@@ -335,6 +363,8 @@ class PostRoutesMixin:
             return self.reply_presence(visitor)
         if url.path == "/api/track":
             return self.track_post()
+        if url.path == "/api/sponsors/afdian":
+            return self.afdian_webhook()
         if self.path.startswith(ZHIHU_PATH + "/"):
             return self.zhihu_request(url.path)
         desk, path, slug = self.scope(self.path)

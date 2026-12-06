@@ -18,6 +18,7 @@ import time
 from urllib.parse import parse_qs
 
 from desk import Desk, QUEUE_BATCH, WORKBENCH_WINDOW, canonical_handle, model_catalog_payload
+import donations
 from github_identity import GithubDeviceAuth, GithubProofError
 from landau import BASELINE, exponent_record
 from presence import SitePresence
@@ -207,12 +208,15 @@ def refresh_presence_counts():
 _PRESENCE_THREAD = Thread(target=refresh_presence_counts, name="presence-counts", daemon=True)
 _PRESENCE_THREAD.start()
 _LOGO_THREAD = sponsors.logo_publication.start(ZHIHU.db, sponsors.render_public_logo, _PRESENCE_STOP)
+_DONATIONS_THREAD = donations.start(ZHIHU.db, _PRESENCE_STOP)
 
 
 def stop_background_threads(timeout=2.0):
     _PRESENCE_STOP.set()
     if _LOGO_THREAD is not None:
         _LOGO_THREAD.join(timeout=timeout)
+    if _DONATIONS_THREAD is not None:
+        _DONATIONS_THREAD.join(timeout=timeout)
     if _PRESENCE_THREAD.is_alive():
         _PRESENCE_THREAD.join(timeout=timeout)
     try:

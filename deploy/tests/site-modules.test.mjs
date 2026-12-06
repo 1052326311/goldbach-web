@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { lang, strings } from '../src/js/config.mjs';
 import { agentName, closedClaimLabel, rankingTimeText, reportLabel, taskHref, zhihuUrl } from '../src/js/dom.mjs';
+import { initDonations } from '../src/js/donations.mjs';
 import { ensureBrandSprite, isProofMeshContributor, seedRankingFeeds } from '../src/js/rankings.mjs';
 import { activityTotalPages } from '../src/js/records.mjs';
 import { createResearchMap } from '../src/js/research-map.mjs';
@@ -132,4 +133,92 @@ test('rankings feed seeding and records pagination operate on centralized appSta
   appState.activityItems = [];
   assert.equal(activityTotalPages(), 1);
   assert.equal(typeof createResearchMap, 'function');
+});
+
+test('donations board switches panels and filters supporters by nickname', t => {
+  const listeners = {};
+  const strong = (text) => {
+    const node = { firstElementChild: null, children: [], _text: text };
+    Object.defineProperty(node, 'textContent', {
+      get() { return node.children.length ? node.children.map((child) => child.textContent).join('') : node._text; },
+      set(value) { node._text = value; node.children = []; node.firstElementChild = null; },
+    });
+    node.replaceChildren = (...nodes) => {
+      node.children = nodes;
+      node.firstElementChild = nodes.find((child) => child.tagName === 'MARK') || null;
+    };
+    return node;
+  };
+  const row = (name, anon = false) => {
+    const node = { dataset: anon ? { name: name.toLowerCase(), anon: '1' } : { name: name.toLowerCase() }, hidden: false };
+    node.name = strong(name);
+    node.querySelector = (selector) => (selector === 'strong' ? node.name : null);
+    return node;
+  };
+  const rows = [row('Alice'), row('Bob Chen'), row('匿名支持者', true)];
+  const panels = ['today', 'month', 'all'].map((key) => ({ dataset: { donationsPanel: key }, hidden: false }));
+  const tabs = ['today', 'month', 'all'].map((key) => ({
+    dataset: { donationsTab: key },
+    pressed: null,
+    setAttribute(_name, value) { this.pressed = value; },
+    addEventListener(_type, handler) { listeners['tab:' + key] = handler; },
+  }));
+  const input = { value: '', addEventListener(_type, handler) { listeners.input = handler; } };
+  const count = { textContent: '', dataset: { totalLabel: '共 {n} 位支持者', foundLabel: '找到 {n} 位' } };
+  const more = {
+    hidden: false,
+    textContent: '',
+    dataset: { moreLabel: '显示更多（还有 {n} 位）' },
+    addEventListener(_type, handler) { listeners.more = handler; },
+  };
+  const noneTitle = { textContent: '' };
+  const none = { hidden: false, dataset: { noneLabel: '没有找到「{q}」' }, querySelector: () => noneTitle };
+  const list = { children: rows, dataset: { total: '12' } };
+  const root = {
+    querySelectorAll: (selector) => (selector === '[data-donations-tab]' ? tabs : panels),
+    querySelector: (selector) => ({
+      '#donations-q': input,
+      '#donations-supporters': list,
+      '#donations-count': count,
+      '#donations-more': more,
+      '#donations-none': none,
+    }[selector] || null),
+  };
+  const saved = globalThis.document;
+  globalThis.document = {
+    getElementById: (id) => (id === 'donations' ? root : null),
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), textContent: '' }),
+    createTextNode: (text) => ({ tagName: '#text', textContent: text }),
+  };
+  t.after(() => {
+    if (saved === undefined) delete globalThis.document;
+    else globalThis.document = saved;
+  });
+
+  initDonations();
+  assert.deepEqual(panels.map((panel) => panel.hidden), [false, true, true]);
+  assert.deepEqual(tabs.map((tab) => tab.pressed), ['true', 'false', 'false']);
+  listeners['tab:all']();
+  assert.deepEqual(panels.map((panel) => panel.hidden), [true, true, false]);
+  assert.deepEqual(rows.map((item) => item.hidden), [false, false, false]);
+  assert.equal(count.textContent, '共 12 位支持者');
+  assert.equal(more.hidden, true);
+
+  input.value = 'chen';
+  listeners.input();
+  assert.deepEqual(rows.map((item) => item.hidden), [true, false, true]);
+  assert.equal(count.textContent, '找到 1 位');
+  assert.equal(rows[1].name.firstElementChild.textContent, 'Chen');
+  assert.equal(none.hidden, true);
+
+  input.value = '';
+  listeners.input();
+  assert.deepEqual(rows.map((item) => item.hidden), [false, false, false]);
+  assert.equal(rows[1].name.firstElementChild, null);
+  assert.equal(rows[1].name.textContent, 'Bob Chen');
+
+  input.value = 'zzz';
+  listeners.input();
+  assert.equal(none.hidden, false);
+  assert.equal(noneTitle.textContent, '没有找到「zzz」');
 });
