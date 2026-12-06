@@ -605,12 +605,17 @@ def rebuild_snapshot(app, desk):
         with cache.refresh_lock:
             if cache.gen.get(desk, 0) == gen:
                 cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
-            elif desk not in cache.snapshots and cache.verdict_gen.get(desk, 0) == verdict_gen:
-                # gen changed during the build, but the cache is empty: still store an
-                # already-expired snapshot so queued readers can reuse it, and refresh async.
-                # A verdict invalidation must never be masked by a pre-verdict snapshot.
-                cache.snapshots[desk] = (time.monotonic() - 0.001, data, meta)
-                stale_refreshed = True
+            elif cache.verdict_gen.get(desk, 0) == verdict_gen:
+                existing = cache.snapshots.get(desk)
+                if existing is None or existing[0] <= time.monotonic():
+                    # gen changed during the build, so whatever is cached is already unusable
+                    # (invalidate pops it or soft-expires it). Store the freshly built data as an
+                    # already-expired snapshot so queued readers reuse it, and refresh async.
+                    # Discarding it would freeze the board whenever invalidations arrive at least
+                    # as often as a build takes. A verdict invalidation must never be masked by
+                    # a pre-verdict snapshot.
+                    cache.snapshots[desk] = (time.monotonic() - 0.001, data, meta)
+                    stale_refreshed = True
         if stale_refreshed:
             trigger_background_refresh(app, desk)
         return data, meta
@@ -673,12 +678,17 @@ def board_snapshot_bundle(app, desk):
         with cache.refresh_lock:
             if cache.gen.get(desk, 0) == gen:
                 cache.snapshots[desk] = (time.monotonic() + SNAPSHOT_TTL, data, meta)
-            elif desk not in cache.snapshots and cache.verdict_gen.get(desk, 0) == verdict_gen:
-                # gen changed during the build, but the cache is empty: still store an
-                # already-expired snapshot so queued readers can reuse it, and refresh async.
-                # A verdict invalidation must never be masked by a pre-verdict snapshot.
-                cache.snapshots[desk] = (time.monotonic() - 0.001, data, meta)
-                stale_refreshed = True
+            elif cache.verdict_gen.get(desk, 0) == verdict_gen:
+                existing = cache.snapshots.get(desk)
+                if existing is None or existing[0] <= time.monotonic():
+                    # gen changed during the build, so whatever is cached is already unusable
+                    # (invalidate pops it or soft-expires it). Store the freshly built data as an
+                    # already-expired snapshot so queued readers reuse it, and refresh async.
+                    # Discarding it would freeze the board whenever invalidations arrive at least
+                    # as often as a build takes. A verdict invalidation must never be masked by
+                    # a pre-verdict snapshot.
+                    cache.snapshots[desk] = (time.monotonic() - 0.001, data, meta)
+                    stale_refreshed = True
         if stale_refreshed:
             trigger_background_refresh(app, desk)
         return data, meta
