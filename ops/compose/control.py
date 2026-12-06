@@ -29,19 +29,29 @@ def atomic(path, data):
 
 
 def health(slot, sha):
-    conn=HTTPConnection("localhost",timeout=4)
-    conn.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-    conn.sock.settimeout(4)
-    try:
-        conn.sock.connect(str(ROOT/slot/"site.sock"))
-        cred=(Path(os.environ["CREDENTIALS_DIRECTORY"])/"staging-basic").read_bytes().strip()
-        conn.request("GET","/health",headers={"Authorization":"Basic "+base64.b64encode(cred).decode()})
-        response=conn.getresponse()
-        result=json.loads(response.read(65536))
-        if response.status!=200 or result.get("site_revision")!=sha or result.get("status")!="ok":
-            raise ValueError("Health identity mismatch")
-    finally:
-        conn.close()
+    cred=(Path(os.environ["CREDENTIALS_DIRECTORY"])/"staging-basic").read_bytes().strip()
+    headers={"Authorization":"Basic "+base64.b64encode(cred).decode()}
+    for path in ("/health","/"):
+        conn=HTTPConnection("localhost",timeout=4)
+        conn.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        conn.sock.settimeout(4)
+        try:
+            conn.sock.connect(str(ROOT/slot/"site.sock"))
+            conn.request("GET",path,headers=headers)
+            response=conn.getresponse()
+            if path=="/health":
+                result=json.loads(response.read(65536))
+                if response.status!=200 or result.get("site_revision")!=sha or result.get("status")!="ok":
+                    raise ValueError("Health identity mismatch")
+                continue
+            # Same rule as ops/frontend_probe.py, which ships in the runtime image, not on this host.
+            css=result.get("static_stylesheet_url")
+            marker=re.escape(css.encode()) if isinstance(css,str) and css else rb'[^"]*site\.css(?:\?v=[^"]*)?'
+            if (response.status!=200 or not response.getheader("Content-Type","").startswith("text/html")
+                    or not re.search(rb'href="'+marker+rb'"',response.read(1<<20))):
+                raise ValueError("Homepage does not serve the site frontend")
+        finally:
+            conn.close()
 
 
 def select(slot,sha,old,hold=None):
