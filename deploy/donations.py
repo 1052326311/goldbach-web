@@ -72,13 +72,6 @@ TEXT = {
         "sub": "用于网站服务器和判题 CI 服务运维",
         "source": "爱发电",
         "cta": "捐赠支持",
-        "total": "累计捐赠",
-        "month": "本月捐赠",
-        "today": "今日捐赠",
-        "total_meta": "{start} 至今 · {n} 位支持者",
-        "month_meta": "{month} 月 · {k} 笔",
-        "today_meta": "{date} · {k} 笔",
-        "no_records": "暂无记录",
         "usage_title": "资金用途",
         "usage": "全部捐赠将用于网站服务器、CDN、判题 CI 服务器、域名与存储等服务器运营费用",
         "tabs_label": "捐赠记录切换",
@@ -110,13 +103,6 @@ TEXT = {
         "sub": "Keeps the website servers and the judging CI running",
         "source": "Afdian",
         "cta": "Donate",
-        "total": "All time",
-        "month": "This month",
-        "today": "Today",
-        "total_meta": "Since {start} · {n} supporters",
-        "month_meta": "{month} · {k} payments",
-        "today_meta": "{date} · {k} payments",
-        "no_records": "No records yet",
         "usage_title": "Where donations go",
         "usage": "All donations go to server operating costs: website servers, CDN, judging CI servers, domain and storage.",
         "tabs_label": "Donation records",
@@ -668,42 +654,16 @@ def board(path, lang, *, now=None, size=PAGE_SIZE, prefix=""):
     """Render the public donation disclosure section for any home page (main site or a conjecture sub-site)."""
     if not enabled():
         return ""
-    zh = lang == "zh"
-    T = TEXT["zh" if zh else "en"]
+    T = TEXT["zh" if lang == "zh" else "en"]
     now = int(time.time()) if now is None else int(now)
-    today = datetime.fromtimestamp(now, CN_TZ)
-    start_today = int(today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-    start_month = int(today.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     search = (f'<div class="donations-search"><input type="search" id="donations-q" '
               f'placeholder="{escape(T["search_placeholder"])}" aria-label="{escape(T["search_label"])}" '
               f'autocomplete="off" maxlength="40"></div>')
     with closing(sqlite3.connect(path, timeout=30)) as db:
         db.row_factory = sqlite3.Row
-        total_cents, total_orders, total_users, first_at = db.execute(
-            "SELECT COALESCE(SUM(total_cents),0), COUNT(*), COUNT(DISTINCT user_id), MIN(created_at) "
-            "FROM afdian_orders WHERE confirmed=1 AND status=2").fetchone()
-        month_cents, month_orders = db.execute(
-            "SELECT COALESCE(SUM(total_cents),0), COUNT(*) FROM afdian_orders "
-            "WHERE confirmed=1 AND status=2 AND created_at>=?", (start_month,)).fetchone()
-        day_cents, day_orders = db.execute(
-            "SELECT COALESCE(SUM(total_cents),0), COUNT(*) FROM afdian_orders "
-            "WHERE confirmed=1 AND status=2 AND created_at>=?", (start_today,)).fetchone()
         panels = "".join(
             _panel_html(_panel(db, T, tab, 1, "", now, size), T, tab=tab, search=search if tab == "all" else "")
             for tab in ("today", "month", "all"))
-
-    def figure(kind, label, value, meta):
-        return (f'<div class="donation-figure {kind}"><p class="label">{escape(label)}</p>'
-                f'<p class="value"><span class="yen">¥</span>{_yuan(value)}</p><p class="meta">{escape(meta)}</p></div>')
-
-    figures = (
-        figure("is-primary", T["total"], total_cents,
-               T["total_meta"].format(start=_clock(first_at, "%Y-%m"), n=total_users) if total_orders else T["no_records"])
-        + figure("is-month", T["month"], month_cents,
-                 T["month_meta"].format(month=today.month if zh else today.strftime("%B"), k=month_orders))
-        + figure("is-today", T["today"], day_cents,
-                 T["today_meta"].format(date=today.strftime("%m-%d"), k=day_orders))
-    )
     tabs = "".join(
         f'<button type="button" data-donations-tab="{key}" aria-pressed="{"true" if key == "today" else "false"}">'
         f'{escape(T["tabs"][key])}</button>' for key in ("today", "month", "all"))
@@ -715,7 +675,6 @@ def board(path, lang, *, now=None, size=PAGE_SIZE, prefix=""):
         f'<a href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{T["source"]}</a></p></div>'
         f'<a class="donations-cta" href="{AFDIAN_URL}" target="_blank" rel="noopener noreferrer">{_logo()}'
         f'<span>{T["cta"]}</span><span class="arrow" aria-hidden="true">↗</span></a></div>'
-        f'<div class="donations-figures">{figures}</div>'
         f'<div class="donations-usage"><h3>{T["usage_title"]}</h3><p>{T["usage"]}</p></div>'
         f'<div class="donations-toolbar"><div class="donations-tabs" role="group" aria-label="{escape(T["tabs_label"])}">{tabs}</div>'
         f'<p class="donations-sync">{T["sync"]}</p></div>{panels}'

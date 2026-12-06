@@ -148,7 +148,7 @@ class DonationTests(unittest.TestCase):
         state = donations.sync_state(self.path)
         self.assertEqual((state["orders"], state["total_cents"], state["pending"]), (1, 700, 0))
 
-    def test_board_totals_directives_and_escaping(self):
+    def test_board_rows_directives_and_escaping(self):
         orders = [
             order(self.day + "0900001111111", "a" * 32, "5.00"),
             order(self.day + "0930002222222", "b" * 32, "100.00", remark="匿名"),
@@ -165,8 +165,8 @@ class DonationTests(unittest.TestCase):
             ])
         html = donations.board(self.path, "zh", now=self.now)
         self.assertIn("社区捐赠公开", html)
-        self.assertIn("</span>425</p>", html)
-        self.assertEqual(html.count("</span>125</p>"), 2)
+        self.assertNotIn("donations-figures", html)
+        self.assertNotIn("累计捐赠", html)
         self.assertIn("陈牧之", html)
         self.assertIn("一只素数", html)
         self.assertNotIn("王小明", html)
@@ -204,9 +204,9 @@ class DonationTests(unittest.TestCase):
 
     def test_board_empty_state_and_switch(self):
         html = donations.board(self.path, "zh", now=self.now)
-        self.assertIn("暂无记录", html)
         self.assertIn("今天还没有捐赠", html)
         self.assertIn("共 0 位支持者", html)
+        self.assertNotIn("donations-figures", html)
         with patch.dict(os.environ, {"GOLDBACH_DONATIONS": "0"}):
             self.assertEqual(donations.board(self.path, "zh", now=self.now), "")
 
