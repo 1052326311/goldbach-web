@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from github_identity import GITHUB_DEVICE_URL, GithubProofError, PROOF_FILENAME, new_challenge, proof_text, verify_gist
+import donations
 import sponsors
 
 
@@ -138,6 +139,7 @@ class ZhihuOAuth:
                     for column in missing:
                         db.execute(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
             sponsors.setup(db)
+            donations.setup(db)
 
     def public_profiles(self, handles=None):
         if handles is not None and not handles:

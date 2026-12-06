@@ -422,7 +422,7 @@ class WebModulesTests(unittest.TestCase):
             self.assertIn(required_token, no_comments)
         # Ensure all JS source files are genuine ES Modules with explicit exports.
         js_sources = sorted((ROOT / "deploy/src/js").glob("*.mjs"))
-        self.assertEqual(len(js_sources), 13)
+        self.assertEqual(len(js_sources), 14)
         for js_file in js_sources:
             self.assertIn("export ", js_file.read_text(encoding="utf-8"), f"{js_file.name} missing ES Module export")
 

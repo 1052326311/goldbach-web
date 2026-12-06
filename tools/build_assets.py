@@ -38,6 +38,7 @@ JS_MODULES = (
     "research-map.mjs",
     "marquee.mjs",
     "chrome.mjs",
+    "donations.mjs",
     "main.mjs",
 )
 
@@ -54,6 +55,7 @@ CSS_MODULES = (
     "10-responsive.css",
     "11-motion-dialogs.css",
     "12-dark-theme.css",
+    "13-community-donations.css",
 )
 
 CLI_MODULES = (
