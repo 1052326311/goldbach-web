@@ -568,6 +568,8 @@ class ControlPlane:
                                 ]
                                 if child_ids:
                                     bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=child_ids)
+                    elif res.get("verdict") in ("rejected", "error") and self.app_view is not None:
+                        bridge.sync_rejected_to_desk(self.app_view, self.store, m.group(1), res)
                     self._send_json(handler, 200, res)
                     return
 
@@ -575,11 +577,10 @@ class ControlPlane:
                     actor = require_auth("worker")
                     body = self._read_json(handler)
                     entries = body.get("archived") if isinstance(body, dict) else None
-                    self._send_json(
-                        handler,
-                        200,
-                        self.store.mark_proofs_archived(entries or [], actor_handle=actor["handle"]),
-                    )
+                    out = self.store.mark_proofs_archived(entries or [], actor_handle=actor["handle"])
+                    if self.app_view is not None and entries:
+                        bridge.sync_archived_to_desk(self.app_view, self.store, entries)
+                    self._send_json(handler, 200, out)
                     return
 
                 if path == "/api/v1/admin/tokens":
@@ -605,6 +606,12 @@ class ControlPlane:
 
                 raise StoreError("not_found", f"unknown POST {path}", status=404)
 
+            if method == "PUT":
+                if path == "/api/v1/desk-upload":
+                    self._handle_desk_upload(handler)
+                    return
+                raise StoreError("not_found", f"unknown PUT {path}", status=404)
+
             if method == "PATCH":
                 m = re.fullmatch(r"/api/v1/tasks/([^/]+)", path)
                 if m:
@@ -627,3 +634,123 @@ class ControlPlane:
             self._send_json(handler, exc.status, err)
         except Exception as exc:
             self._send_json(handler, 500, {"error": "internal_error", "message": str(exc)})
+
+    def _handle_desk_upload(self, handler: Any) -> None:
+        """Accept a signed legacy goldbach.py GBDL v1/v2 bundle upload for a dynamic control-plane task."""
+        if self.app_view is None:
+            raise StoreError("desk_unavailable", "desk bridge unavailable", status=503)
+        try:
+            from ..desk.protocol import submission_files_digest, verify_upload_ticket
+        except ImportError:
+            from web.desk.protocol import submission_files_digest, verify_upload_ticket  # type: ignore[no-redef]
+
+        raw_body = self._read_body(handler)
+        ticket_tok = (handler.headers.get("X-Goldbach-Upload-Ticket") or "").strip()
+        now = int(time.time())
+        ticket = verify_upload_ticket(self.app_view.SECRET, ticket_tok, now)
+        if not ticket:
+            raise StoreError("invalid_upload_ticket", "missing, invalid, or expired upload ticket", status=401)
+
+        unpacked = _bounded_gzip_decompress(raw_body)
+        files: dict[str, bytes] = {}
+        entry_file = str(ticket.get("file") or "").strip()
+        if unpacked.startswith(b"GBDL\x01"):
+            if len(unpacked) < 9:
+                raise StoreError("invalid_bundle", "truncated GBDL v1 header")
+            lean_len = struct.unpack("<I", unpacked[5:9])[0]
+            if lean_len > policy.MAX_FILE_BYTES or 9 + lean_len > len(unpacked):
+                raise StoreError("invalid_bundle", "invalid or oversized GBDL v1 payload", status=413)
+            lean_bytes = unpacked[9 : 9 + lean_len]
+            if hashlib.sha256(lean_bytes).hexdigest() != ticket.get("source_sha256"):
+                raise StoreError("source_sha256_mismatch", "uploaded Lean source does not match signed ticket", status=400)
+            files[entry_file or "Proof.lean"] = lean_bytes
+        elif unpacked.startswith(b"GBDL\x02"):
+            if len(unpacked) < 9:
+                raise StoreError("invalid_bundle", "truncated GBDL v2 header")
+            count = struct.unpack("<I", unpacked[5:9])[0]
+            if count < 1 or count > policy.MAX_BUNDLE_FILES:
+                raise StoreError("too_many_files", f"GBDL v2 file count must be 1..{policy.MAX_BUNDLE_FILES}", status=413)
+            off = 9
+            total = 0
+            manifest_rows: list[dict[str, Any]] = []
+            for _ in range(count):
+                if off + 4 > len(unpacked):
+                    raise StoreError("invalid_bundle", "truncated GBDL v2 path length")
+                plen = struct.unpack("<I", unpacked[off : off + 4])[0]
+                off += 4
+                if plen == 0 or plen > 512 or off + plen + 36 > len(unpacked):
+                    raise StoreError("invalid_bundle", "invalid GBDL v2 entry header")
+                rel = unpacked[off : off + plen].decode("utf-8", "strict")
+                off += plen
+                sha_bytes = unpacked[off : off + 32]
+                off += 32
+                flen = struct.unpack("<I", unpacked[off : off + 4])[0]
+                off += 4
+                if flen > policy.MAX_FILE_BYTES or off + flen > len(unpacked):
+                    raise StoreError("file_too_large", f"{rel} exceeds size limit", status=413)
+                content = unpacked[off : off + flen]
+                off += flen
+                if hashlib.sha256(content).digest() != sha_bytes:
+                    raise StoreError("sha256_mismatch", f"SHA-256 mismatch for {rel}")
+                total += flen
+                if total > policy.MAX_BUNDLE_BYTES:
+                    raise StoreError("bundle_too_large", "bundle exceeds size limit", status=413)
+                files[rel] = content
+                manifest_rows.append({"path": rel, "sha256": sha_bytes.hex(), "bytes": flen})
+            if submission_files_digest(manifest_rows) != ticket.get("source_sha256"):
+                raise StoreError("source_sha256_mismatch", "uploaded bundle files digest does not match signed ticket", status=400)
+        else:
+            raise StoreError("invalid_bundle", "expected GBDL v1 or v2 gzipped bundle")
+
+        desk_slug = str(ticket.get("problem") or "goldbach")
+        desk_sub_id = str(ticket.get("submission_id") or "").strip()
+        desks = getattr(self.app_view, "DESKS", None) or {}
+        desk_obj = desks.get(desk_slug)
+        model, harness, harness_version = "", "goldbach.py", ""
+        if desk_obj is not None and desk_sub_id:
+            with desk_obj.transaction(write=True) as dconn:
+                lrow = dconn.execute(
+                    "SELECT model, harness, harness_version, received_at FROM goldbach_leases WHERE pr = 0 AND head = ?",
+                    (desk_sub_id,),
+                ).fetchone()
+                if lrow is not None:
+                    if lrow["received_at"] is not None:
+                        self._send_json(
+                            handler,
+                            200,
+                            {"received": True, "already_received": True, "submission_id": desk_sub_id, "fast_track": False},
+                        )
+                        return
+                    model = str(lrow["model"] or "")
+                    harness = str(lrow["harness"] or "goldbach.py")
+                    harness_version = str(lrow["harness_version"] or "")
+                    dconn.execute(
+                        "UPDATE goldbach_leases SET received_at = ?, checking_at = ? WHERE pr = 0 AND head = ?",
+                        (now, now, desk_sub_id),
+                    )
+
+        actor_row = self.store.ensure_actor(str(ticket.get("handle") or "contributor"))
+        actor = {"actor_id": actor_row["id"], "handle": actor_row["handle"], "scopes": ["submit"]}
+        sub = self.store.create_submission(
+            task_id=str(ticket["gap"]),
+            kind=str(ticket.get("kind") or "prove"),
+            files=files,
+            actor=actor,
+            model=model,
+            harness=harness,
+            harness_version=harness_version,
+            target_module=str(ticket.get("module") or "") or None,
+            target_file=entry_file or None,
+            desk_submission_id=desk_sub_id,
+        )
+        self._send_json(
+            handler,
+            200,
+            {
+                "received": True,
+                "submission_id": desk_sub_id or sub["submission_id"],
+                "control_plane_submission_id": sub["submission_id"],
+                "job_id": sub["job_id"],
+                "fast_track": False,
+            },
+        )

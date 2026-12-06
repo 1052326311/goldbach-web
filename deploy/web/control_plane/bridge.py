@@ -233,11 +233,103 @@ def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_resul
             )
             if inserted.rowcount == 1:
                 desk_obj.record_verdict(record, conn)
+            desk_sub_id = str(payload.get("desk_submission_id") or "").strip()
+            if desk_sub_id:
+                now = int(time.time())
+                conn.execute(
+                    """
+                    UPDATE goldbach_leases
+                    SET run_id = COALESCE(run_id, ?),
+                        verdict = 'ACCEPTED',
+                        finished_at = COALESCE(finished_at, ?),
+                        private_diagnostic = ?
+                    WHERE pr = 0 AND head = ?
+                    """,
+                    (
+                        run_id,
+                        now,
+                        "ACCEPTED: authoritative Leck/Lean verification succeeded; queued for proof merge train.",
+                        desk_sub_id,
+                    ),
+                )
         if inserted.rowcount == 1 and hasattr(app, "invalidate_desk_cache"):
             app.invalidate_desk_cache(desk_obj, verdicts=True)
         return inserted.rowcount == 1
     except (sqlite3.Error, ValueError):
         return False
+
+
+def sync_rejected_to_desk(app: Any, store: PlatformStore, job_id: str, job_result: dict[str, Any]) -> bool:
+    """Propagate a rejected/error control-plane verdict back to legacy goldbach_leases for `goldbach.py status`."""
+    if not app or job_result.get("verdict") not in ("rejected", "error"):
+        return False
+    job = store.get_job(job_id, viewer={"actor_id": 0, "scopes": ["admin"]})
+    if not job or job.get("kind") != "verify":
+        return False
+    payload = job.get("payload") or {}
+    desk_sub_id = str(payload.get("desk_submission_id") or "").strip()
+    if not desk_sub_id:
+        return False
+    task_id = str(payload.get("task_id") or "")
+    task = store.get_task(task_id) if task_id else None
+    desks = getattr(app, "DESKS", None) or {}
+    desk_obj = desks.get(task["desk"]) if task else None
+    if desk_obj is None:
+        return False
+    diag = str(job_result.get("diagnostic") or "REJECTED: verification failed")[:4000]
+    verdict = "REJECTED" if job_result.get("verdict") == "rejected" else None
+    now = int(time.time())
+    try:
+        with desk_obj.transaction(write=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE goldbach_leases
+                SET verdict = COALESCE(?, verdict),
+                    finished_at = CASE WHEN ? IS NOT NULL THEN COALESCE(finished_at, ?) ELSE finished_at END,
+                    private_diagnostic = ?
+                WHERE pr = 0 AND head = ?
+                """,
+                (verdict, verdict, now, diag, desk_sub_id),
+            )
+            return cur.rowcount > 0
+    except sqlite3.Error:
+        return False
+
+
+def sync_archived_to_desk(app: Any, store: PlatformStore, entries: list[dict[str, Any]]) -> int:
+    """Propagate merge-train commit SHA into legacy goldbach_leases.published_sha."""
+    if not app or not entries:
+        return 0
+    desks = getattr(app, "DESKS", None) or {}
+    updated = 0
+    for item in entries:
+        mod = str(item.get("module") or "").strip()
+        sha = str(item.get("commit_sha") or "").strip().lower()
+        if not mod or len(sha) != 40:
+            continue
+        with store._lock:
+            row = store._conn.execute(
+                "SELECT desk, task_id FROM verified_proofs WHERE module = ?", (mod,)
+            ).fetchone()
+        if not row:
+            continue
+        desk_obj = desks.get(row["desk"])
+        if desk_obj is None:
+            continue
+        try:
+            with desk_obj.transaction(write=True) as conn:
+                cur = conn.execute(
+                    """
+                    UPDATE goldbach_leases
+                    SET published_sha = COALESCE(published_sha, ?)
+                    WHERE pr = 0 AND gap = ? AND verdict = 'ACCEPTED'
+                    """,
+                    (sha, row["task_id"]),
+                )
+                updated += cur.rowcount
+        except sqlite3.Error:
+            pass
+    return updated
 
 
 def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[str] | None = None) -> int:
@@ -299,6 +391,7 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             "depends_on": json.loads(row["depends_on_json"] or "[]"),
             "imports": json.loads(row["imports_json"] or "[]"),
             "role": "lemma",
+            "dynamic": True,
         }
         already = tid in desk_obj.gaps
         desk_obj.gaps[tid] = gap

@@ -982,6 +982,9 @@ class PlatformStore:
         model: str = "",
         harness: str = "",
         harness_version: str = "",
+        target_module: str | None = None,
+        target_file: str | None = None,
+        desk_submission_id: str = "",
     ) -> dict[str, Any]:
         if kind not in ("prove", "refute", "cut"):
             raise StoreError("invalid_kind", "kind must be prove, refute, or cut")
@@ -1006,7 +1009,10 @@ class PlatformStore:
                     module = row["module"]
                     entry_file = row["file"]
                 elif kind == "refute":
-                    module, entry_file = policy.refute_module_for(desk, task_id)
+                    if target_module and target_file and policy.MODULE_RE.fullmatch(target_module):
+                        module, entry_file = target_module, target_file
+                    else:
+                        module, entry_file = policy.refute_module_for(desk, task_id)
                 else:
                     if row["depth"] >= policy.MAX_CUT_DEPTH:
                         raise StoreError("cut_depth_limit", "cut depth limit reached", status=409)
@@ -1015,8 +1021,11 @@ class PlatformStore:
                     ).fetchone()[0]
                     if live_cnt >= policy.MAX_LIVE_CUTS_PER_PARENT:
                         raise StoreError("cut_limit_reached", "max live cuts reached for this task", status=409)
-                    # Always server-minted Cut module bound exclusively to this submission_id (never client-chosen)
-                    module, entry_file = policy.cut_module_for(desk, task_id, sub_id)
+                    if target_module and target_file and re.fullmatch(r"Conjectures\.Cuts\.Cut[0-9a-f]{24}", target_module):
+                        module, entry_file = target_module, target_file
+                    else:
+                        # Always server-minted Cut module bound exclusively to this submission_id
+                        module, entry_file = policy.cut_module_for(desk, task_id, sub_id)
 
                 norm_files: dict[str, bytes] = {}
                 if len(files) == 1 and entry_file not in files:
@@ -1101,6 +1110,7 @@ class PlatformStore:
                     "imports": task_imports,
                     "files": file_records,
                     "uses_grh": guard["uses_grh"],
+                    **({"desk_submission_id": desk_submission_id} if desk_submission_id else {}),
                 }
                 self._conn.execute(
                     """

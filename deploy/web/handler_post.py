@@ -16,7 +16,7 @@ except ImportError:
     from .. import reductions
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
-from .desk.protocol import submission_files_digest
+from .desk.protocol import submission_files_digest, verify_upload_ticket
 from .desk.schema import ensure_verdicts_table
 from .logging_util import emit_event
 
@@ -167,6 +167,18 @@ class PostRoutesMixin:
                 if path == "/api/desk/claim" and status == 201:
                     task = result["gap"]
                     result["route_id"] = app.TASK_ROUTE.get(task.get("route_parent", task["id"]), "unclassified")
+                if (
+                    status == 200
+                    and path in {"/api/desk/submit", "/api/desk/submit-direct"}
+                    and isinstance(result, dict)
+                    and result.get("upload_ticket")
+                ):
+                    ticket_info = verify_upload_ticket(app.SECRET, result["upload_ticket"], int(time.time()))
+                    gap_id = ticket_info.get("gap") if isinstance(ticket_info, dict) else None
+                    if isinstance(gap_id, str) and (desk.gaps.get(gap_id) or {}).get("dynamic"):
+                        parsed_up = urlsplit(str(result.get("upload_url") or ""))
+                        if parsed_up.scheme and parsed_up.netloc:
+                            result["upload_url"] = f"{parsed_up.scheme}://{parsed_up.netloc}/api/v1/desk-upload"
         except (ValueError, TypeError, KeyError, OSError):
             return self.reply(400, b'{"error":"invalid request body"}')
         except sqlite3.Error as error:
@@ -331,6 +343,12 @@ class PostRoutesMixin:
         if slug != "goldbach" or path != "/api/verdict":
             return self.reply(404, b"{}")
         return self._post_verdict(desk)
+
+    def do_PUT(self):
+        url = urlsplit(self.path)
+        if url.path.startswith("/api/v1/"):
+            return self.APP.CONTROL_PLANE.handle_request(self, "PUT")
+        return self.reply(405, b'{"error":"method_not_allowed"}')
 
     def do_PATCH(self):
         url = urlsplit(self.path)

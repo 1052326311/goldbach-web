@@ -1057,6 +1057,17 @@ def matching_task(gap, expected, kind, problem):
         if any(gap.get(key) != expected.get(key) for key in ("statement", "imports")):
             return False
         ordinary_module = expected["module"]
+    elif gap.get("dynamic") is True:
+        if not all(re.fullmatch(
+                r"(?:ResearchSupport|Conjectures)(?:\.[A-Za-z][A-Za-z0-9_]*)+", name)
+                for name in gap.get("imports", [])):
+            return False
+        if kind == "prove":
+            if not re.fullmatch(r"Conjectures\.[A-Z][A-Za-z0-9]*(?:\.[A-Za-z0-9_]+)+", module):
+                return False
+            ordinary_module = module
+        else:
+            ordinary_module = ""
     else:
         key = hashlib.sha256((problem + "\n" + statement).encode()).hexdigest()[:24]
         if ident != f"L-{problem}-cut-{key}" or not all(re.fullmatch(
@@ -1130,7 +1141,7 @@ def prepared_task(ident, kind, problem, base, cut_id=None):
     registry = (
         json.loads(command("git", "show", f"{base}:research/gaps.json"))
         if problem == "goldbach"
-        else json.loads(command("git", "show", f"{base}:research/problems.json"))[problem]
+        else json.loads(command("git", "show", f"{base}:research/problems.json")).get(problem, {"gaps": []})
     )
     expected = next((entry for entry in registry["gaps"] if entry["id"] == ident), None)
     if gap.get("id") != ident or response.get("kind") != kind or not matching_task(gap, expected, kind, problem):
@@ -1413,7 +1424,11 @@ def claim(path, requested, problem, kind="prove", candidates=None):
         if problem is None:
             generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested or "")
             problem = generated[1] if generated else next((slug for slug, config in problems.items()
-                            if any(task["id"] == requested for task in config["gaps"])), "goldbach")
+                            if any(task["id"] == requested for task in config["gaps"])), None)
+            if problem is None and requested:
+                problem = next((slug for slug in sorted(problems.keys(), key=len, reverse=True)
+                                if requested.startswith(f"L-{slug}-")), "goldbach")
+            problem = problem or "goldbach"
         if problem != "goldbach" and problem not in problems:
             raise SystemExit("Unknown research problem.")
     problem = problem or "goldbach"
