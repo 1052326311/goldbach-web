@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import policy
 
@@ -264,6 +264,7 @@ class PlatformStore:
     """Thread-safe & multi-process-safe SQLite WAL store + immutable proof vault."""
 
     def __init__(self, state_dir: Path | str, *, baseline_verified_imports: dict[str, str] | None = None):
+        self.desk_task_status: Callable[[sqlite3.Row], str] | None = None
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._baseline_verified_imports: dict[str, str] = {
@@ -1509,10 +1510,14 @@ class PlatformStore:
 
                 if final_verdict == "accepted":
                     # Enforce business rules BEFORE any proof publication
-                    if task["status"] != "open":
+                    status = task["status"]
+                    if status == "open" and sub["kind"] == "prove" and task["origin"] == "seed" and self.desk_task_status:
+                        # The original Desk may have solved this task since import; the hook also closes the row.
+                        status = self.desk_task_status(task)
+                    if status != "open":
                         # Late concurrent proof: DO NOT overwrite canonical proof or verified-imports!
                         sub_state = "superseded"
-                        final_diag = f"task already {task['status']} before verification finished"
+                        final_diag = f"task already {status} before verification finished"
                     elif sub["kind"] == "cut":
                         children = body.get("children") or manifest.get("children") or []
                         child_descs = body.get("child_descriptions") or manifest.get("child_descriptions") or []
