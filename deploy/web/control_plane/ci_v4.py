@@ -14,6 +14,7 @@ Architecture:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import io
@@ -126,14 +127,15 @@ def verify_ci_v4_webhook(
 def build_tar_gz(files: dict[str, bytes]) -> tuple[bytes, str]:
     """Pack relative .lean paths into a deterministic .tar.gz and return (bytes, sha256_hex)."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", mtime=0) as tf:
-        for relpath in sorted(files.keys()):
-            data = files[relpath]
-            info = tarfile.TarInfo(name=relpath)
-            info.size = len(data)
-            info.mtime = 0
-            info.mode = 0o644
-            tf.addfile(info, io.BytesIO(data))
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w:") as tf:
+            for relpath in sorted(files.keys()):
+                data = files[relpath]
+                info = tarfile.TarInfo(name=relpath)
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o644
+                tf.addfile(info, io.BytesIO(data))
     raw = buf.getvalue()
     return raw, hashlib.sha256(raw).hexdigest()
 
