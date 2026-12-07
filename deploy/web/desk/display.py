@@ -46,6 +46,20 @@ class DisplayMixin:
                 WHERE {where} GROUP BY gap,statement_sha256
             """, params)}
 
+    def _display_gap_status(self, gap_id, now):
+        with self.transaction() as conn:
+            gap = next(self.research_gaps(conn, gap_id), None)
+            if not gap:
+                return None, error(404, "unknown_gap")
+            pool = self.reward_pool(conn, gap)
+            cutoff = pool["closes_at"] if pool else None
+            if gap.get("claims_closed") or (
+                now >= cutoff if cutoff is not None
+                else gap.get("refutation") or self.gap_is_resolved(conn, gap_id)
+            ):
+                return None, error(409, "task_closed")
+            return gap, None
+
     def display_lease(self, action, body, auth, now):
         identity = verify_contributor_pass(self.secret, auth, now)
         if not identity:
@@ -56,24 +70,27 @@ class DisplayMixin:
         lease_id = body.get("lease_id")
         if action != "register" and not positive_id(lease_id):
             return error(400, "invalid_lease_id")
-        if action in {"register", "switch"}:
+        if action == "renew":
+            with closing(sqlite3.connect(self.display_db, timeout=15)) as db:
+                configure_connection(db, timeout_ms=15000, write=False)
+                lease = db.execute(
+                    """SELECT gap FROM task_display_leases
+                       WHERE lease_id=? AND github_uid=? AND desk=? AND expires_at>?""",
+                    (lease_id, uid, self.slug, int(time.time())),
+                ).fetchone()
+            if not lease:
+                return error(410, "display_lease_inactive")
+            _, failure = self._display_gap_status(lease[0], now)
+            if failure:
+                return failure
+        else:
             gap_id = body.get("gap")
             if not isinstance(gap_id, str):
                 return error(400, "invalid_gap")
-            with self.transaction() as conn:
-                gap = next(self.research_gaps(conn, gap_id), None)
-                if not gap:
-                    return error(404, "unknown_gap")
-                if gap.get("claims_closed"):
-                    return error(409, "task_closed")
-                pool = self.reward_pool(conn, gap)
-                cutoff = pool["closes_at"] if pool else None
-                if cutoff is not None:
-                    if now >= cutoff:
-                        return error(409, "task_closed")
-                elif gap.get("refutation") or self.gap_is_resolved(conn, gap_id):
-                    return error(409, "task_closed")
-                sha = reductions.digest(gap["statement"])
+            gap, failure = self._display_gap_status(gap_id, now)
+            if failure:
+                return failure
+            sha = reductions.digest(gap["statement"])
         with db_write_lock(self.display_db), closing(sqlite3.connect(self.display_db, timeout=30)) as db, db:
             configure_connection(db, timeout_ms=30000, write=True)
             db.execute("BEGIN IMMEDIATE")

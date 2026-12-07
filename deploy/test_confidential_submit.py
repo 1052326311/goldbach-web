@@ -135,6 +135,46 @@ class ConfidentialDeskAndModerationTests(unittest.TestCase):
         self.assertGreater(report(self.desk, "register", {"gap": a}, now=renewed["expires_at"])[1]["lease_id"],
                            moved["lease_id"])
 
+    def test_renew_rejects_resolved_task_and_keeps_lease_available_to_switch(self):
+        gap, next_gap = (item["id"] for item in SAMPLE_GAPS)
+        auth = self.issue_pass("alice", 101)
+        with patch.object(desk_mod.time, "time", return_value=2100):
+            status, lease = self.desk.display_lease("register", {"gap": gap}, auth, 2100)
+        self.assertEqual(status, 200)
+        body = {"lease_id": lease["lease_id"]}
+        with patch.object(desk_mod.time, "time", return_value=2160):
+            self.assertEqual(self.desk.display_lease("renew", body, auth, 2160)[0], 200)
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("INSERT INTO assembled_proofs VALUES (?,?,?)", (gap, 1, "{}"))
+        with patch.object(desk_mod.time, "time", return_value=2220):
+            self.assertEqual(
+                self.desk.display_lease("renew", body, auth, 2220),
+                (409, {"error": "task_closed"}),
+            )
+            status, switched = self.desk.display_lease(
+                "switch", dict(body, gap=next_gap), auth, 2220,
+            )
+        self.assertEqual(status, 200)
+        self.assertNotEqual(switched["lease_id"], lease["lease_id"])
+
+    def test_renew_honors_shared_reward_cutoff(self):
+        gap = SAMPLE_GAPS[0]
+        auth = self.issue_pass("alice", 101)
+        with patch.object(desk_mod.time, "time", return_value=4100):
+            status, lease = self.desk.display_lease("register", {"gap": gap["id"]}, auth, 4100)
+        self.assertEqual(status, 200)
+        with self.desk.transaction(write=True) as conn:
+            conn.execute("INSERT INTO assembled_proofs VALUES (?,?,?)", (gap["id"], 1, "{}"))
+            conn.execute(
+                "INSERT INTO reward_pools(target,version,opened_at,closes_at,points) VALUES (?,?,?,?,?)",
+                (gap["id"], desk_mod.reductions.digest(gap["statement"]), 600, 4200, 100),
+            )
+        body = {"lease_id": lease["lease_id"]}
+        with patch.object(desk_mod.time, "time", return_value=4199):
+            self.assertEqual(self.desk.display_lease("renew", body, auth, 4199)[0], 200)
+        with patch.object(desk_mod.time, "time", return_value=4200):
+            self.assertEqual(self.desk.display_lease("renew", body, auth, 4200)[0], 409)
+
     def test_continuous_heartbeat_awards_one_bonus_point_per_hour_and_labels_rankings(self):
         a, b = (gap["id"] for gap in SAMPLE_GAPS)
         other = desk_mod.Desk(self.state_dir / "other.sqlite3", SAMPLE_GAPS, SECRET, slug="other")
