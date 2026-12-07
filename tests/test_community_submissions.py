@@ -104,6 +104,8 @@ class CommunitySubmissionTests(unittest.TestCase):
         self.assertIn(b'&lt;Title &quot;&amp;&quot;&gt;', author_page)
         self.assertIn(b'&lt;/textarea&gt;&lt;b&gt;description&lt;/b&gt;', author_page)
         self.assertNotIn(b"</textarea><b>description</b>", author_page)
+        self.assertIn(b'href="/community/?lang=en"', author_page)
+        self.assertIn(b"input:not([type=checkbox]),textarea,button{", author_page)
         self.assertNotIn(b"description&lt;/b&gt;", self.request("GET", session=self.other)[2])
         self.assertIn(b"description&lt;/b&gt;", self.request("GET", session=self.reviewer)[2])
         self.assertEqual(self.mutate("approve", self.reviewer, 1, actor_uid="303"), 303)
@@ -166,6 +168,10 @@ class CommunitySubmissionTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(self.post("create", self.author, {**self.fields, "url": url})[0], 400)
         self.assertEqual(self.post("create", self.author, {**self.fields, "url": "http://example.org/work"})[0], 303)
+        self.assertEqual(self.post("create", self.author, {**self.fields, "url": "  https://example.org/trimmed  "})[0], 303)
+        with closing(sqlite3.connect(self.db)) as db:
+            stored = [row[0] for row in db.execute("SELECT url FROM community_works ORDER BY id")]
+        self.assertEqual(stored, ["http://example.org/work", "https://example.org/trimmed"])
 
     def test_http_form_parser_and_private_response_headers(self):
         handler = AuthAndSponsorMixin()

@@ -2,6 +2,7 @@ import sqlite3
 from html import escape
 from urllib.parse import urlsplit
 
+from .community import theme_toggle_button
 from .storage import COMMUNITY_TEMPLATES
 
 
@@ -140,6 +141,7 @@ def render(app, lang, host):
     page = app.version_assets(page, "../", host.partition(":")[0])
     style = (app.ROOT / "community-showcase.css").read_text(encoding="utf-8")
     page = page.replace("<!-- showcase style -->", f'<style id="community-showcase-style">\n{style}</style>', 1)
+    page = page.replace("<!-- theme toggle -->", theme_toggle_button(lang), 1)
     page = page.replace("<!-- submit url -->", escape(f"{base}auth/zhihu/community?lang={lang}"), 1)
     page = page.replace("<!-- prime pairs -->", _prime_pairs(lang), 1)
     page = page.replace("<!-- featured works -->", "".join(featured), 1)

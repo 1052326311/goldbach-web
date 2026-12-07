@@ -105,7 +105,7 @@ def submitted_fields(params):
         value = raw.strip()
         if not 0 < len(value) <= limit or any(ord(c) < 32 and c not in "\r\n\t" for c in value):
             return None
-        if key == "url" and not valid_url(raw):
+        if key == "url" and not valid_url(value):
             return None
         values.append(value)
     return values
@@ -157,6 +157,11 @@ def workbench(db, session, lang, page):
                 if source == work["status"]:
                     body.append(form(action, tr(zh, english), work=work))
             body.append("</section>")
+    other_lang, other_label = ("zh", "中文") if en else ("en", "English")
+    body.append(
+        f'<p><a href="/community/?lang={lang}">{tr("返回社区展廊", "Back to Community Showcase")}</a>'
+        f' · <a href="{DESK}?lang={other_lang}">{other_label}</a></p>'
+    )
     return page(200, tr("社区作品工作台", "Community works desk"), "".join(body), lang)
 
 

@@ -36,9 +36,14 @@
   background: var(--blue-pale);
   color: var(--blue-strong);
 }
+@media (1000px < width <= 1260px) {
+  .masthead-inner:has(> .masthead-actions .mcp-link),
+  .masthead-inner:has(> .masthead-actions .mcp-link) > .navigation { column-gap: .75rem; }
+  .masthead-inner:has(> .masthead-actions .mcp-link) > .navigation a { font-size: .82rem; }
+}
 @media (1000px < width <= 1150px) {
   .masthead-inner:has(> .masthead-actions .mcp-link),
-  .masthead-inner:has(> .masthead-actions .mcp-link) > .navigation { column-gap: .65rem; }
+  .masthead-inner:has(> .masthead-actions .mcp-link) > .navigation { column-gap: .6rem; }
   .masthead-inner:has(> .masthead-actions .mcp-link) > .navigation a { font-size: .8rem; }
 }
 @media (max-width: 520px) {
