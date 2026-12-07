@@ -485,7 +485,7 @@ print(counts)
             bare = data_root / "objects.git"
             subprocess.run(["git", "clone", "--bare", "--quiet", str(work), str(bare)], check=True)
 
-            # Snapshot has stale dependency-overlay.json pinned to rev_old.
+            # Snapshot has legacy v1 dependency-overlay.json pinned to rev_old.
             snap = data_root / "snapshots" / rev_old
             snap.mkdir(parents=True)
             (data_root / "current").symlink_to(snap)
@@ -497,7 +497,8 @@ print(counts)
             sys.path.insert(0, str(ROOT / "deploy"))
             from web.dep_overlay import empty_overlay
             from web.graph import build_fact_graph_db
-            (snap / "dependency-overlay.json").write_text(json.dumps(empty_overlay(rev_old)), encoding="utf-8")
+            legacy_ov = {**empty_overlay(rev_new), "version": 1}
+            (snap / "dependency-overlay.json").write_text(json.dumps(legacy_ov), encoding="utf-8")
             build_fact_graph_db(snap / "fact-graph.sqlite", gaps_doc, {}, {})
 
             state, release, creds = base / "state", base / "release", base / "creds"

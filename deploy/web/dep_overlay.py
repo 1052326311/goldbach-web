@@ -15,7 +15,8 @@ import re
 import subprocess
 from threading import Thread
 
-OVERLAY_VERSION = 1
+OVERLAY_VERSION = 2
+SUPPORTED_OVERLAY_VERSIONS = frozenset({1, OVERLAY_VERSION})
 MAX_BLOB_BYTES = 32 * 1024 * 1024
 
 COMMUNITY_PROOF = re.compile(r"Conjectures(?:\.[A-Z][A-Za-z0-9_]*){2,6}")
@@ -487,7 +488,7 @@ def build_dependency_overlay(git_dir, ref, gaps_doc, problems_doc):
     )
 
 
-def load_dependency_overlay(snapshot_dir):
+def load_dependency_overlay(snapshot_dir, *, allow_legacy=True):
     """Load dependency-overlay.json from a snapshot directory, returning None if absent or invalid."""
     path = Path(snapshot_dir) / "dependency-overlay.json"
     if not path.is_file():
@@ -496,7 +497,8 @@ def load_dependency_overlay(snapshot_dir):
         data = json.loads(path.read_bytes())
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get("version") != OVERLAY_VERSION:
+    valid_versions = SUPPORTED_OVERLAY_VERSIONS if allow_legacy else frozenset({OVERLAY_VERSION})
+    if not isinstance(data, dict) or data.get("version") not in valid_versions:
         return None
     return data
 
@@ -548,7 +550,7 @@ def _overlay_gap(gap, extra_deps_map, static_reds_map, cut_imports_map):
 
 def apply_dependency_overlay(goldbach_doc, problems_doc, overlay):
     """Return read-only enriched copies of (goldbach_doc, problems_doc) without altering statements or imports."""
-    if not isinstance(overlay, dict) or overlay.get("version") != OVERLAY_VERSION:
+    if not isinstance(overlay, dict) or overlay.get("version") not in SUPPORTED_OVERLAY_VERSIONS:
         return goldbach_doc, problems_doc
     extra_deps_map = overlay.get("extra_depends_on") or {}
     static_reds_map = overlay.get("static_reductions") or {}

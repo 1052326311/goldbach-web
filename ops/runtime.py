@@ -97,7 +97,8 @@ def _resolve_runtime_overlay(snapshot, catalogue_rev):
     target_sha = head_sha or (catalogue_rev if re.fullmatch(r"[a-f0-9]{40}", catalogue_rev or "") else None)
 
     if existing is not None:
-        if not state_dir or not git_mirror.exists() or not target_sha or existing.get("source_sha") == target_sha:
+        is_fresh = existing.get("version") == OVERLAY_VERSION and existing.get("source_sha") == target_sha
+        if is_fresh or not state_dir or not git_mirror.exists() or not target_sha:
             return existing, False
     elif not state_dir or not git_mirror.exists() or not target_sha:
         return None, False
