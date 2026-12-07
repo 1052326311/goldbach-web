@@ -4,6 +4,7 @@
   align-items: center;
   justify-content: space-between;
   gap: .5rem 1rem;
+  max-width: 72rem;
   padding-block: .7rem;
 }
 
@@ -73,7 +74,7 @@
   justify-content: center;
   border-color: var(--desk-border);
   background: var(--desk-dark);
-  color: var(--btn-inverse-bg);
+  color: #f8f4e8;
 }
 
 .showcase-card h3 { margin: 0 0 .65rem; }
@@ -99,11 +100,14 @@
 
 .showcase-callout p { margin: 0; }
 .showcase-submit {
+  display: inline-flex;
+  align-items: center;
   padding: .65rem 1rem;
   border-radius: var(--r-sm);
   color: var(--acct-ink);
   background: var(--acct-bg);
   font-weight: 650;
+  text-decoration: none;
 }
 
 .showcase-submit:hover { color: var(--acct-ink); background: var(--acct-hover); }

@@ -88,8 +88,9 @@ def page(status, title, content, lang="zh"):
             ':root[data-theme="dark"]{color-scheme:dark;--bg:#121b16;--ink:#f4efdf;--pre:#1e2a22;--link:#e3c580;--line:#3c4d41}'
             '@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#121b16;--ink:#f4efdf;--pre:#1e2a22;--link:#e3c580;--line:#3c4d41}}'
             'body{max-width:38rem;margin:10vh auto;padding:0 1rem;font:18px/1.65 system-ui;color:var(--ink);'
-            'background:var(--bg)}h1{line-height:1.2}input:not([type=checkbox]),button{font:inherit;padding:.4rem;'
+            'background:var(--bg)}h1{line-height:1.2}input:not([type=checkbox]),textarea,button{font:inherit;padding:.4rem;'
             'margin:.4rem 0;max-width:95%;color:var(--ink);background:var(--pre);border:1px solid var(--line);border-radius:6px}'
+            'textarea{display:block;width:100%;box-sizing:border-box}'
             'button{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;'
             'padding:.8em;background:var(--pre);border:1px solid var(--line);border-radius:6px}a{color:var(--link)}label{display:block}</style></head>'
             f'<body><main><h1>{title}</h1>{content}</main></body></html>')

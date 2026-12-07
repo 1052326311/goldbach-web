@@ -151,6 +151,8 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
                     self.assertIn("/auth/zhihu/community", html)
                     self.assertIn('<style id="community-showcase-style">', html)
                     self.assertIn('.showcase-grid {', html)
+                    self.assertIn('color: #f8f4e8;', html)
+                    self.assertIn('data-theme-toggle', html)
                     self.assertNotIn('community-showcase-style', homepage.decode("utf-8"))
                     self.assertIn('class="showcase-pairs"', html)
                     self.assertIn("3 + 97 = 100", html)
