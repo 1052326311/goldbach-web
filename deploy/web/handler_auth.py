@@ -3,7 +3,7 @@
 import sqlite3
 import time
 from urllib.parse import parse_qs, urlsplit
-from . import image_cdn
+from . import community_submissions, image_cdn
 
 try:
     from desk import canonical_handle
@@ -29,19 +29,25 @@ class AuthAndSponsorMixin:
             )
         if self.command == "POST" and path == sponsors.DESK + "/upload":
             return self.sponsor_upload(path)
+        community_post = self.command == "POST" and community_submissions.is_route(path)
         try:
             if self.command == "POST":
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 8192 or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                limit = community_submissions.FORM_LIMIT if community_post else 8192
+                if not 0 < size <= limit or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                     return self.reply(400, b"{}")
                 self.connection.settimeout(8)
-                query = self.rfile.read(size).decode("utf-8")
-            if len(query) > 12000:
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    return self.reply(400, b"{}")
+                query = raw.decode("utf-8")
+            if not community_post and len(query) > 12000:
                 return self.reply(400, b"{}")
-            fields = parse_qs(query, keep_blank_values=True, max_num_fields=12)
+            fields = parse_qs(query, keep_blank_values=True, max_num_fields=12,
+                              errors="strict" if community_post else "replace")
             if any(len(vals) != 1 for vals in fields.values()):
                 return self.reply(400, b"{}")
-            network = app.DESK.network_key(str(self.client_ip())) if self.command == "POST" else None
+            network = app.DESK.network_key(str(self.client_ip())) if self.command == "POST" and not community_post else None
             status, headers, body = app.ZHIHU.handle(
                 self.command,
                 path,
