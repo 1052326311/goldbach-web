@@ -670,11 +670,15 @@ def remove_task_from_desk(app: Any, slug: str, tid: str, *, reason: str = "remov
     existed = tid in desk_obj.gaps
     desk_obj.gaps.pop(tid, None)
     desk_obj.statement_hashes.pop(tid, None)
+    still_on_other_desk = any(
+        other_slug != slug and tid in other_desk.gaps
+        for other_slug, other_desk in desks.items()
+    )
     gap_desks = getattr(app, "GAP_DESKS", None)
     if isinstance(gap_desks, dict) and gap_desks.get(tid) == slug:
         gap_desks.pop(tid, None)
     task_route = getattr(app, "TASK_ROUTE", None)
-    if isinstance(task_route, dict) and existed:
+    if isinstance(task_route, dict) and existed and not still_on_other_desk:
         task_route.pop(tid, None)
     if slug == "goldbach":
         _remove_gap_list(getattr(app, "GAPS", None), tid)
@@ -955,6 +959,10 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                     gap["track"] = route_id
                     if isinstance(task_route, dict):
                         task_route[tid] = route_id
+                elif meta.get("route_overridden"):
+                    gap["track"] = "default"
+                    if isinstance(task_route, dict):
+                        task_route.pop(tid, None)
             if status == "closed":
                 gap["claims_closed"] = True
                 if closed_reason and closed_reason != "seed_claims_closed":
@@ -1010,6 +1018,11 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             gap_desks[tid] = slug
         if isinstance(task_route, dict):
             task_route[tid] = route_id
+        for other_slug, other_desk in desks.items():
+            if other_slug != slug and tid in other_desk.gaps:
+                migrate_task_records_between_desks(app, other_slug, slug, tid)
+                remove_task_from_desk(app, other_slug, tid, reason="moved", invalidate=False)
+                touched_desks.add(other_slug)
         if slug == "goldbach":
             _upsert_gap_list(goldbach_gaps, tid, gap)
         elif isinstance(problems, dict) and slug in problems:

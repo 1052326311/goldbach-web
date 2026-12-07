@@ -184,6 +184,38 @@ class ControlPlaneGovernanceTests(unittest.TestCase):
         self.assertEqual(data["program"], "correlation")
         self.assertNotIn("L-goldbach-move-me", self.goldbach_desk.gaps)
         self.assertIn("L-goldbach-move-me", self.erdos_desk.gaps)
+        self.assertEqual(self.app.GAP_DESKS.get("L-goldbach-move-me"), "erdos")
+        self.assertEqual(self.app.TASK_ROUTE.get("L-goldbach-move-me"), "sieve-exp")
+
+        # Cross-desk PATCH must also preserve the new TASK_ROUTE & GAP_DESKS mapping
+        st, pdata = self._call(
+            "PATCH",
+            "/api/v1/tasks/L-goldbach-move-me",
+            {"desk": "goldbach", "route_id": "analytic-back"},
+            token=self.admin_tok,
+        )
+        self.assertEqual(st, 200, pdata)
+        self.assertNotIn("L-goldbach-move-me", self.erdos_desk.gaps)
+        self.assertIn("L-goldbach-move-me", self.goldbach_desk.gaps)
+        self.assertEqual(self.app.GAP_DESKS.get("L-goldbach-move-me"), "goldbach")
+        self.assertEqual(self.app.TASK_ROUTE.get("L-goldbach-move-me"), "analytic-back")
+
+        # Deleting a route clears reassigned tasks' stale TASK_ROUTE back to default
+        st, _ = self._call(
+            "POST",
+            "/api/v1/routes",
+            {"desk": "goldbach", "id": "analytic-back", "title_zh": "临时路线", "title_en": "Temp"},
+            token=self.admin_tok,
+        )
+        self.assertEqual(st, 201)
+        st, del_rt = self._call(
+            "POST",
+            "/api/v1/routes/goldbach/analytic-back/delete",
+            {"reason": "cleanup"},
+            token=self.admin_tok,
+        )
+        self.assertEqual(st, 200, del_rt)
+        self.assertEqual(self.app.TASK_ROUTE.get("L-goldbach-move-me"), "default")
 
     def test_member_can_create_route_directly_and_admin_can_modify_or_delete(self):
         # Member creates a new route directly -> 201 approved immediately on frontend
