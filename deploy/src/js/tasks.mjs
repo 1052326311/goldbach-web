@@ -165,6 +165,10 @@ export function drawGapDetail(gap) {
     dom.detailContent.append(element('p', lang === 'zh'
       ? '提示：此题已有活跃的拆题或静态归约前提正在推进，建议优先攻克未证子题。'
       : 'Note: Active cut or static-reduction premises are already open for this target; consider proving the unresolved premises first.', 'detail-context'));
+  } else if (gap.readiness === 'blocked_refuted') {
+    dom.detailContent.append(element('p', lang === 'zh'
+      ? '提示：此题的上游依赖中有命题已被证伪；若要继续，建议寻找独立证明路径或检查命题本身是否可反证。'
+      : 'Note: An upstream prerequisite of this task has been refuted; consider an independent proof path or checking whether this task itself can be refuted.', 'detail-context'));
   }
   const join = element('div', undefined, 'detail-join');
   const copy = element('button', strings.copyLemma, 'button button-primary');

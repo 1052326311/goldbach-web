@@ -32,7 +32,8 @@ export async function loadStatus() {
   const timeout = window.setTimeout(() => request.abort(), 30000);
   try {
     const params = new URLSearchParams({lang});
-    if (appState.cachedRevision) params.set('known_tracks', appState.cachedRevision);
+    const knownTracks = appState.cachedTracksRevision || appState.cachedRevision;
+    if (knownTracks) params.set('known_tracks', knownTracks);
     const response = await fetch('api/overview?' + params, {signal: request.signal});
     if (!response.ok) throw new Error('Status request failed');
     const data = await response.json();
@@ -58,6 +59,7 @@ export async function loadStatus() {
       : strings.noRecords;
     updateRouteActivity(data.panel_counts);
     if (data.tracks) appState.overviewTracks = data.tracks;
+    if (data.tracks_revision) appState.cachedTracksRevision = data.tracks_revision;
     appState.researchMap.update(appState.overviewTracks, data.route_counts, counts.published);
     renderProgramCounts(data.program_counts);
     if (appState.lastGaps === null) {

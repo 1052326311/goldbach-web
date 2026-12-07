@@ -15,12 +15,20 @@ sys.path.insert(0, str(ROOT / "ops"))
 from content import activate
 from web.dep_overlay import (
     apply_dependency_overlay,
+    apply_runtime_proof_imports,
     build_dependency_overlay,
     build_dependency_overlay_from_sources,
     load_dependency_overlay,
     parse_lean_imports,
 )
-from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
+from web.graph import (
+    build_fact_graph_db,
+    build_live_graph_index,
+    query_graph_summary,
+    query_live_graph_summary,
+    query_live_subgraph,
+    query_subgraph,
+)
 
 
 class DependencyOverlayTests(unittest.TestCase):
@@ -364,6 +372,131 @@ theorem foo : True := by
             overlay["static_reductions"]["L-goldbach-consumer"][0]["inputs"],
             ["L-goldbach-in1"],
         )
+
+    def test_bundled_verified_bridge_sufficient_reduction_and_from_to_links(self):
+        gaps_doc = {
+            "tracks": [],
+            "gaps": [
+                {"id": "L-goldbach-parent", "module": "Conjectures.Goldbach.Parent", "depends_on": []},
+                {"id": "L-goldbach-near", "module": "Conjectures.Goldbach.Near", "depends_on": []},
+                {"id": "L-goldbach-far", "module": "Conjectures.Goldbach.Far", "depends_on": []},
+            ],
+        }
+        problems_doc = {
+            "sieve-parity": {
+                "gaps": [
+                    {"id": "L-sp-general", "module": "Conjectures.SieveParity.General", "depends_on": []},
+                    {"id": "L-sp-crt", "module": "Conjectures.SieveParity.Crt", "depends_on": []},
+                ]
+            }
+        }
+        change_sets = {
+            "research/change-sets/b11.json": json.dumps({
+                "version": 1,
+                "request_id": "circle-fixed-target-b11",
+                "tasks": [
+                    {"id": "L-goldbach-near"},
+                    {"id": "L-goldbach-far"},
+                    {
+                        "id": "L-goldbach-b11-recovery",
+                        "plain_statement": {"zh": "B11 接回证书", "en": "B11 recovery bridge"},
+                    },
+                ],
+                "links": [
+                    {
+                        "kind": "sufficient_reduction",
+                        "output": "L-goldbach-parent",
+                        "inputs": ["L-goldbach-near", "L-goldbach-far"],
+                        "bridge": "L-goldbach-b11-recovery",
+                    }
+                ],
+            }),
+            "research/change-sets/sp.json": json.dumps({
+                "version": 1,
+                "request_id": "sp-opening",
+                "links": [
+                    {"from": "L-sp-general", "to": "L-sp-crt", "kind": "input"},
+                ],
+            }),
+        }
+        ov = build_dependency_overlay_from_sources(gaps_doc, problems_doc, {}, change_sets)
+        self.assertEqual(ov["stats"]["static_reduction_count"], 1)
+        sr = ov["static_reductions"]["L-goldbach-parent"][0]
+        self.assertTrue(sr["bridge_verified"])
+        self.assertEqual(sr["bridge"], "L-goldbach-b11-recovery")
+        self.assertEqual(sr["bridge_plain_statement"]["en"], "B11 recovery bridge")
+        self.assertEqual(ov["extra_depends_on"]["L-goldbach-parent"], ["L-goldbach-near", "L-goldbach-far"])
+        self.assertEqual(ov["extra_depends_on"]["L-sp-general"], ["L-sp-crt"])
+
+    def test_apply_runtime_proof_imports_and_live_fact_graph(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as folder:
+            proofs_dir = Path(folder)
+            entry = proofs_dir / "lean/Conjectures/Goldbach/DynConsumer.lean"
+            helper = proofs_dir / "lean/Conjectures/Goldbach/DynConsumer/Helper.lean"
+            entry.parent.mkdir(parents=True)
+            helper.parent.mkdir(parents=True)
+            entry.write_text(
+                "import Conjectures.Goldbach.DynConsumer.Helper\n"
+                "import Conjectures.Goldbach.StaticBase\n"
+                "theorem t : True := trivial\n",
+                encoding="utf-8",
+            )
+            helper.write_text(
+                "import Conjectures.TwinPrimes.TpHelper\n"
+                "import Conjectures.Cuts.Task0123456789abcdef01234567\n"
+                "theorem h : True := trivial\n",
+                encoding="utf-8",
+            )
+            desks = {
+                "goldbach": SimpleNamespace(gaps={
+                    "L-goldbach-static-base": {
+                        "id": "L-goldbach-static-base",
+                        "module": "Conjectures.Goldbach.StaticBase",
+                        "depends_on": [],
+                        "plain_statement": {"zh": "静态基", "en": "Static base"},
+                    },
+                    "L-goldbach-dyn-consumer": {
+                        "id": "L-goldbach-dyn-consumer",
+                        "module": "Conjectures.Goldbach.DynConsumer",
+                        "depends_on": [],
+                        "dynamic": True,
+                        "plain_statement": {"zh": "动态消费", "en": "Dyn consumer"},
+                    },
+                }),
+                "twin-primes": SimpleNamespace(gaps={
+                    "L-twin-primes-helper": {
+                        "id": "L-twin-primes-helper",
+                        "module": "Conjectures.TwinPrimes.TpHelper",
+                        "depends_on": [],
+                        "plain_statement": {"zh": "孪生辅助", "en": "TP helper"},
+                    }
+                }),
+            }
+            touched = apply_runtime_proof_imports(desks, proofs_dir)
+            self.assertEqual(touched, {"goldbach": {"L-goldbach-dyn-consumer"}})
+            dyn_gap = desks["goldbach"].gaps["L-goldbach-dyn-consumer"]
+            self.assertEqual(
+                set(dyn_gap["depends_on"]),
+                {"L-goldbach-static-base", "L-twin-primes-helper"},
+            )
+            self.assertEqual(
+                dyn_gap["cut_imports"],
+                ["Conjectures.Cuts.Task0123456789abcdef01234567"],
+            )
+
+            idx = build_live_graph_index(desks, verified_imports_count=7)
+            summary = query_live_graph_summary(idx)
+            self.assertEqual(summary["stats"]["node_count"], 3)
+            self.assertEqual(summary["stats"]["edge_count"], 2)
+            self.assertEqual(summary["stats"]["verified_imports_count"], 7)
+            sub = query_live_subgraph(idx, "L-goldbach-dyn-consumer", depth=1)
+            self.assertIsNotNone(sub)
+            self.assertEqual(
+                {n["id"] for n in sub["nodes"]},
+                {"L-goldbach-dyn-consumer", "L-goldbach-static-base", "L-twin-primes-helper"},
+            )
 
 
 if __name__ == "__main__":

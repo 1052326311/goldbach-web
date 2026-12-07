@@ -1311,12 +1311,23 @@ def live_cut_children(conn):
     return grouped
 
 
-def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, global_dependents=None):
+def _is_verified_refuted(gid, gap, refuted_ids):
+    if gid in refuted_ids:
+        return True
+    ref = gap.get("refutation") if isinstance(gap, dict) else None
+    return isinstance(ref, dict) and ref.get("status") == "verified"
+
+
+def superseded_static_tasks(
+    static_gaps, resolved_ids, *, global_gaps=None, global_dependents=None, refuted_ids=frozenset(),
+):
     """Identify unresolved auxiliary static lemmas ('role' == 'lemma') whose every
-    non-conditional transitive downstream consumer is already resolved.
+    non-conditional transitive downstream consumer is already positively resolved.
 
     Guardrails:
+    - Never retires dynamic control-plane tasks ('dynamic' is truthy).
     - Never retires standalone 'target' or 'endpoint' conjectures (or untyped tasks).
+    - Never treats a refuted downstream consumer as positively settled.
     - Never treats a 'conditional' implication or a static reduction's 'bridge'
       as a terminal settled consumer; traversal continues to the unconditional target.
     """
@@ -1329,12 +1340,19 @@ def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, glob
             for dep in gap.get("depends_on", ()):
                 dependents.setdefault(dep, []).append(gid)
 
+    all_refuted = set(refuted_ids)
+    for mapping in (all_gaps, static_gaps):
+        for gid, gap in mapping.items():
+            if _is_verified_refuted(gid, gap, ()):
+                all_refuted.add(gid)
+    positive_resolved = set(resolved_ids) - all_refuted
+
     sr_parents_of = {}
     bridge_targets_of = {}
     for pid, pgap in all_gaps.items():
         for sr in pgap.get("static_reductions", ()):
             bridge = sr.get("bridge")
-            if bridge:
+            if bridge and not sr.get("bridge_verified"):
                 sr_parents_of.setdefault(bridge, set()).add(pid)
                 bridge_targets_of.setdefault(bridge, set()).add(pid)
             for inp in sr.get("inputs", ()):
@@ -1345,7 +1363,14 @@ def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, glob
     while changed:
         changed = False
         for cid, cgap in all_gaps.items():
-            if cid in superseded or cid in resolved_ids or cgap.get("claims_closed") or cgap.get("role") != "lemma":
+            if (
+                cid in superseded
+                or cid in resolved_ids
+                or cid in all_refuted
+                or cgap.get("dynamic")
+                or cgap.get("claims_closed")
+                or cgap.get("role") != "lemma"
+            ):
                 continue
             direct = set(dependents.get(cid, ())) | sr_parents_of.get(cid, set())
             if not direct:
@@ -1360,7 +1385,7 @@ def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, glob
                     continue
                 visited.add(u)
                 ugap = all_gaps.get(u)
-                if ugap is None:
+                if ugap is None or u in all_refuted:
                     still_needed = True
                     break
                 is_implication = ugap.get("role") == "conditional" or u in bridge_targets_of
@@ -1371,7 +1396,7 @@ def superseded_static_tasks(static_gaps, resolved_ids, *, global_gaps=None, glob
                         break
                     queue.extend(outs - visited)
                 else:
-                    if u not in resolved_ids and u not in superseded:
+                    if u not in positive_resolved and u not in superseded:
                         still_needed = True
                         break
                     terminal_settled += 1
@@ -1395,9 +1420,17 @@ def task_dispatch_metrics(
             for dep in gap.get("depends_on", ()):
                 dependents.setdefault(dep, []).append(gid)
 
+    all_refuted = set(refuted_ids)
+    for mapping in (gaps_by_id, all_gaps):
+        for gid, gap in mapping.items():
+            if _is_verified_refuted(gid, gap, ()):
+                all_refuted.add(gid)
+    positive_resolved = set(resolved_ids) - all_refuted
+
     if superseded_ids is None:
         superseded_ids = superseded_static_tasks(
-            all_gaps, resolved_ids, global_gaps=all_gaps, global_dependents=dependents,
+            all_gaps, positive_resolved,
+            global_gaps=all_gaps, global_dependents=dependents, refuted_ids=all_refuted,
         )
 
     def _lookup_gap(gid):
@@ -1406,12 +1439,12 @@ def task_dispatch_metrics(
     def _premise_blocked(cid):
         cgap = _lookup_gap(cid)
         if not cgap:
-            return cid not in resolved_ids
-        if cid in refuted_ids or cgap.get("refutation"):
+            return cid not in positive_resolved
+        if cid in all_refuted or cgap.get("refutation"):
             return True
         # Stalled or manually closed unresolved children (e.g. PR #23 closed cut families)
         # must not keep pinning their parent in awaiting_premises.
-        return cid not in resolved_ids and bool(cgap.get("claims_closed"))
+        return cid not in positive_resolved and bool(cgap.get("claims_closed"))
 
     parents_awaiting = set()
     premise_best = {}
@@ -1421,19 +1454,19 @@ def task_dispatch_metrics(
         total = len(c_list)
         if not total:
             return
-        done = sum(1 for c in c_list if c in resolved_ids)
+        done = sum(1 for c in c_list if c in positive_resolved)
         score = (1000 if done == total - 1 else 100) + (100 * done) // total
         prog = f"{done}/{total}"
         for c in c_list:
             extra_dependents.setdefault(c, set()).add(pid)
-            if c not in resolved_ids and not _lookup_gap(c).get("claims_closed"):
+            if c not in positive_resolved and not _lookup_gap(c).get("claims_closed"):
                 prev = premise_best.get(c)
                 if prev is None or score > prev[0]:
                     premise_best[c] = (score, prog)
 
     for pid, cut_lists in (live_cuts or {}).items():
         pgap = _lookup_gap(pid)
-        if not pgap or pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
+        if not pgap or pid in resolved_ids or pid in all_refuted or pgap.get("refutation"):
             continue
         valid = [
             c_list for c_list in cut_lists
@@ -1446,19 +1479,20 @@ def task_dispatch_metrics(
 
     sr_ready_parents = {}
     for pid, pgap in all_gaps.items():
-        if pid in resolved_ids or pid in refuted_ids or pgap.get("refutation"):
+        if pid in resolved_ids or pid in all_refuted or pgap.get("refutation"):
             continue
         valid_srs = []
         ready_prog = None
         for sr in pgap.get("static_reductions", ()):
             inputs = sr.get("inputs", ())
             bridge = sr.get("bridge")
-            if not inputs or not bridge:
+            bridge_verified = bool(sr.get("bridge_verified"))
+            if not inputs or (not bridge and not bridge_verified):
                 continue
-            c_list = list(dict.fromkeys([*inputs, bridge]))
+            c_list = list(dict.fromkeys(inputs if bridge_verified else [*inputs, bridge]))
             if any(_premise_blocked(c) for c in c_list):
                 continue
-            if all(c in resolved_ids for c in c_list):
+            if all(c in positive_resolved for c in c_list):
                 ready_prog = f"{len(c_list)}/{len(c_list)}"
                 break
             valid_srs.append(c_list)
@@ -1473,18 +1507,28 @@ def task_dispatch_metrics(
 
     metrics = {}
     for gid, gap in gaps_by_id.items():
+        known_deps = [
+            d for d in gap.get("depends_on", ())
+            if d in gaps_by_id or d in all_gaps
+        ]
+        refuted_deps = (
+            []
+            if gid in sr_ready_parents
+            else [d for d in known_deps if d in all_refuted]
+        )
         unproved_deps = (
             []
             if gid in sr_ready_parents
-            else [
-                d for d in gap.get("depends_on", ())
-                if (d in gaps_by_id or d in all_gaps) and d not in resolved_ids
-            ]
+            else [d for d in known_deps if d not in positive_resolved]
         )
         awaiting = gid in parents_awaiting
         if awaiting:
             readiness, tier = "awaiting_premises", 2
-        elif gid in sr_ready_parents or not unproved_deps:
+        elif gid in sr_ready_parents:
+            readiness, tier = "ready", 0
+        elif refuted_deps:
+            readiness, tier = "blocked_refuted", 3
+        elif not unproved_deps:
             readiness, tier = "ready", 0
         else:
             readiness, tier = "deps_incomplete", 1
@@ -1496,7 +1540,7 @@ def task_dispatch_metrics(
         blocking_count = sum(
             1 for v in raw_deps
             if (v in gaps_by_id or v in all_gaps)
-            and v not in resolved_ids and v not in refuted_ids and v not in superseded_ids
+            and v not in resolved_ids and v not in all_refuted and v not in superseded_ids
             and v not in sr_ready_parents
             and not _lookup_gap(v).get("refutation")
         )

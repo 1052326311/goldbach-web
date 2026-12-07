@@ -167,6 +167,7 @@ class Desk(
                     self.refutation_targets[gap_id] = targets[0]
         self.secret = secret
         self.external_resolved_fn = None
+        self.external_refuted_fn = None
         self.global_graph_fn = None
         self.display_db = Path(db_path).with_name("task-display.sqlite3")
         _schema.init_display_db(self.display_db)
@@ -174,24 +175,44 @@ class Desk(
         _schema.init_moderation_db(self.moderation_db)
         _schema.init_desk_db(self, openings)
 
+    def prefetch_external_state(self):
+        """Read cross-desk snapshots outside write transactions to avoid holding BEGIN IMMEDIATE."""
+        ext_resolved = self.external_resolved_fn() if self.external_resolved_fn is not None else set()
+        ext_refuted = self.external_refuted_fn() if self.external_refuted_fn is not None else set()
+        return ext_resolved, ext_refuted, self.global_graph()
+
     def all_resolved_gaps(self, conn):
         local = self.resolved_gaps(conn)
         return local | self.external_resolved_fn() if self.external_resolved_fn is not None else local
 
+    def all_refuted_gaps(self, conn, local_refs=None):
+        local = set(local_refs) if local_refs is not None else set(reductions.refutations(conn).keys())
+        return local | self.external_refuted_fn() if self.external_refuted_fn is not None else local
+
     def global_graph(self):
         return self.global_graph_fn() if self.global_graph_fn is not None else (self.gaps, None)
 
-    def superseded_static_gaps(self, all_resolved):
-        gg, gd = self.global_graph()
-        return reductions.superseded_static_tasks(self.gaps, all_resolved, global_gaps=gg, global_dependents=gd)
+    def superseded_static_gaps(self, all_resolved, all_refuted=frozenset(), *, global_graph=None):
+        gg, gd = global_graph if global_graph is not None else self.global_graph()
+        return reductions.superseded_static_tasks(
+            self.gaps, all_resolved, global_gaps=gg, global_dependents=gd, refuted_ids=all_refuted,
+        )
 
-    def dispatch_context(self, conn, gaps, refs):
+    def dispatch_context(self, conn, gaps, refs, *, external_state=None):
         proved = self.resolved_gaps(conn)
-        all_resolved = proved | (self.external_resolved_fn() if self.external_resolved_fn is not None else set())
-        gg, gd = self.global_graph()
-        superseded = reductions.superseded_static_tasks(self.gaps, all_resolved, global_gaps=gg, global_dependents=gd)
+        if external_state is not None:
+            ext_resolved, ext_refuted, (gg, gd) = external_state
+        else:
+            ext_resolved = self.external_resolved_fn() if self.external_resolved_fn is not None else set()
+            ext_refuted = self.external_refuted_fn() if self.external_refuted_fn is not None else set()
+            gg, gd = self.global_graph()
+        all_resolved = proved | ext_resolved
+        all_refuted = set(refs) | ext_refuted
+        superseded = reductions.superseded_static_tasks(
+            self.gaps, all_resolved, global_gaps=gg, global_dependents=gd, refuted_ids=all_refuted,
+        )
         metrics = reductions.task_dispatch_metrics(
-            gaps, all_resolved, set(refs), reductions.live_cut_children(conn),
+            gaps, all_resolved, all_refuted, reductions.live_cut_children(conn),
             global_gaps=gg, global_dependents=gd, superseded_ids=superseded,
         )
         return proved, superseded, metrics
