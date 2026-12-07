@@ -218,4 +218,30 @@ test('renders cross-desk dependencyEvidence and static_reductions from bundled s
   assert.match(cutHtml, /静态归约 · 已证条件 1\/2/);
   assert.match(cutHtml, /已证 · 输入前提 · /);
   assert.match(cutHtml, /待证 · 桥接蕴涵 · /);
+
+  const refAndVerifiedBridgeGap = {
+    id: 'L-goldbach-b11',
+    depends_on: ['L-goldbach-refuted-dep'],
+    dependents: [],
+    static_reductions: [
+      {
+        inputs: ['L-goldbach-in-ok', 'L-goldbach-refuted-dep'],
+        bridge: 'L-goldbach-b11-recovery',
+        bridge_verified: true,
+        bridge_plain_statement: { zh: 'B11 固定目标接回证明', en: 'B11 recovery' },
+      },
+    ],
+    dependency_nodes: {
+      'L-goldbach-in-ok': { id: 'L-goldbach-in-ok', problem: 'goldbach', proved: true, resolved: true, refuted: false, plain_statement: { zh: '已证前提' } },
+      'L-goldbach-refuted-dep': { id: 'L-goldbach-refuted-dep', problem: 'goldbach', proved: false, resolved: true, refuted: true, plain_statement: { zh: '反证节点' } },
+    },
+  };
+  const refDepHtml = context.dependencyEvidence(refAndVerifiedBridgeGap).outerHTML;
+  assert.match(refDepHtml, /已证伪 · /);
+  assert.doesNotMatch(refDepHtml, /已证 · .*反证节点/);
+
+  const vbCutHtml = context.cutEvidence(refAndVerifiedBridgeGap).outerHTML;
+  assert.match(vbCutHtml, /静态归约 · 已证条件 1\/2/);
+  assert.match(vbCutHtml, /已证伪 · 输入前提 · /);
+  assert.match(vbCutHtml, /已核验 · 桥接蕴涵 · .*B11 固定目标接回证明/);
 });

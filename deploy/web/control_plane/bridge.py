@@ -20,6 +20,139 @@ from typing import Any
 
 from . import policy
 from .store import PlatformStore
+from ..dep_overlay import apply_runtime_proof_imports
+
+_VALID_ROLES = frozenset({"lemma", "target", "conditional", "endpoint"})
+
+
+def _desk_refuted_gaps(conn: sqlite3.Connection) -> set[str]:
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(goldbach_leases)").fetchall()}
+        if not {"gap", "kind", "verdict"} <= cols:
+            return set()
+        return {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT gap FROM goldbach_leases WHERE kind='refute' AND verdict='ACCEPTED'"
+            ).fetchall()
+        }
+    except sqlite3.Error:
+        return set()
+
+
+def _sync_control_plane_reductions(
+    app: Any,
+    store: PlatformStore,
+    *,
+    parent_ids: set[str] | list[str] | None = None,
+) -> set[str]:
+    """Project live v3 control-plane cuts onto live Desk static_reductions (bridge_verified=True)."""
+    desks = getattr(app, "DESKS", None) or {}
+    if not desks:
+        return set()
+
+    with store._lock:
+        if parent_ids is None:
+            red_rows = store._conn.execute(
+                "SELECT id, parent_id, module FROM reductions WHERE state = 'live' ORDER BY created_at ASC"
+            ).fetchall()
+        else:
+            pids = sorted({str(p).strip() for p in parent_ids if str(p).strip()})
+            if not pids:
+                return set()
+            ph = ",".join("?" for _ in pids)
+            red_rows = store._conn.execute(
+                f"SELECT id, parent_id, module FROM reductions WHERE state = 'live' AND parent_id IN ({ph}) ORDER BY created_at ASC",
+                tuple(pids),
+            ).fetchall()
+        live_by_parent: dict[str, list[dict[str, Any]]] = {}
+        for r in red_rows:
+            prems = [
+                p["child_task_id"]
+                for p in store._conn.execute(
+                    "SELECT child_task_id FROM reduction_premises WHERE reduction_id = ? ORDER BY position ASC",
+                    (r["id"],),
+                ).fetchall()
+            ]
+            if not prems:
+                continue
+            red_mod = str(r["module"] or "").strip()
+            live_by_parent.setdefault(r["parent_id"], []).append({
+                "inputs": prems,
+                "bridge": red_mod or r["id"],
+                "bridge_verified": True,
+                "v3_reduction_id": r["id"],
+                "request_id": r["id"],
+                "bridge_plain_statement": {
+                    "zh": f"已核验拆题归约 ({red_mod})" if red_mod else "已核验拆题归约",
+                    "en": f"Verified cut reduction ({red_mod})" if red_mod else "Verified cut reduction",
+                },
+            })
+
+    target_parents: set[str] = set(live_by_parent.keys())
+    if parent_ids is not None:
+        target_parents |= {str(p).strip() for p in parent_ids if str(p).strip()}
+    else:
+        for desk_obj in desks.values():
+            for gid, gap in (getattr(desk_obj, "gaps", None) or {}).items():
+                if any(isinstance(sr, dict) and sr.get("v3_reduction_id") for sr in (gap.get("static_reductions") or ())):
+                    target_parents.add(gid)
+
+    if not target_parents:
+        return set()
+
+    goldbach_gaps = getattr(app, "GAPS", None)
+    problems = getattr(app, "PROBLEMS", None)
+    touched: set[str] = set()
+    for slug, desk_obj in desks.items():
+        gaps_map = getattr(desk_obj, "gaps", None) or {}
+        for pid in target_parents:
+            gap = gaps_map.get(pid)
+            if not isinstance(gap, dict):
+                continue
+            current_srs = list(gap.get("static_reductions") or ())
+            base_srs = [sr for sr in current_srs if not (isinstance(sr, dict) and sr.get("v3_reduction_id"))]
+            merged_srs = [*base_srs, *live_by_parent.get(pid, ())]
+            if merged_srs == current_srs:
+                continue
+            updated = dict(gap)
+            if merged_srs:
+                updated["static_reductions"] = merged_srs
+            else:
+                updated.pop("static_reductions", None)
+            desk_obj.gaps[pid] = updated
+            if slug == "goldbach":
+                _upsert_gap_list(goldbach_gaps, pid, updated)
+            elif isinstance(problems, dict) and slug in problems:
+                _upsert_gap_list(problems[slug].get("gaps"), pid, updated)
+            touched.add(slug)
+    return touched
+
+
+def _apply_control_plane_proof_imports(app: Any, store: PlatformStore) -> set[str]:
+    """Scan control-plane/proofs/ for verified Lean imports and sync edges into live DESKS + gap lists."""
+    desks = getattr(app, "DESKS", None) or {}
+    proofs_dir = getattr(store, "proofs_dir", None)
+    if not desks or not proofs_dir:
+        return set()
+    touched_by_desk = apply_runtime_proof_imports(desks, proofs_dir)
+    if not touched_by_desk:
+        return set()
+    goldbach_gaps = getattr(app, "GAPS", None)
+    problems = getattr(app, "PROBLEMS", None)
+    for slug, tids in touched_by_desk.items():
+        desk_obj = desks.get(slug)
+        if desk_obj is None:
+            continue
+        for tid in tids:
+            gap = desk_obj.gaps.get(tid)
+            if gap is None:
+                continue
+            if slug == "goldbach":
+                _upsert_gap_list(goldbach_gaps, tid, gap)
+            elif isinstance(problems, dict) and slug in problems:
+                _upsert_gap_list(problems[slug].get("gaps"), tid, gap)
+    return set(touched_by_desk.keys())
 
 
 def seed_tasks_from_desks(
@@ -35,40 +168,53 @@ def seed_tasks_from_desks(
     docs = catalogue_docs or {}
     imported = 0
 
-    def desk_status(tid, mod, gap, proved_in_desk):
+    def desk_status(tid, mod, gap, proved_in_desk, refuted_in_desk=frozenset()):
+        ref = gap.get("refutation") if isinstance(gap, dict) else None
+        if tid in refuted_in_desk or (isinstance(ref, dict) and ref.get("status") == "verified"):
+            return "refuted"
         if tid in proved_in_desk or mod in vmap:
             return "proved"
         return "closed" if gap.get("claims_closed") else "open"
 
     def close_if_open(tid, slug, mod, status):
         resolution = (mod, vmap.get(mod), "seed") if status == "proved" else (None, None, None)
+        reason = (
+            "seed_claims_closed" if status == "closed"
+            else "seed_refuted" if status == "refuted"
+            else ""
+        )
         store._conn.execute(
             """
             UPDATE tasks SET status=?, closed_reason=?, resolved_module=?, resolved_sha256=?,
                 canonical_submission_id=?, updated_at=?
-            WHERE id=? AND desk=? AND status='open'
+            WHERE id=? AND origin='seed' AND status='open'
             """,
-            (status, "seed_claims_closed" if status == "closed" else "", *resolution, int(time.time()), tid, slug),
+            (status, reason, *resolution, int(time.time()), tid),
         )
 
     def current_desk_status(task: sqlite3.Row) -> str:
         # The store calls this under its lock before awarding a seed task, which the Desk may have solved since import.
         desk = desks.get(task["desk"])
         proved: set[str] = set()
+        refuted: set[str] = set()
         if desk is not None:
             try:
                 with desk.transaction() as conn:
                     proved = set(desk.proved_gaps(conn))
+                    refuted = _desk_refuted_gaps(conn)
             except sqlite3.Error:
                 pass
         gap = (getattr(desk, "gaps", None) or {}).get(task["id"], {})
-        status = desk_status(task["id"], task["module"], gap, proved)
+        status = desk_status(task["id"], task["module"], gap, proved, refuted)
         if status != "open":
             close_if_open(task["id"], task["desk"], task["module"], status)
         return status
 
     with store._tx():
         store.desk_task_status = current_desk_status
+        dynamic_task_ids = {
+            r[0] for r in store._conn.execute("SELECT id FROM tasks WHERE origin != 'seed'").fetchall()
+        }
         for slug, desk_obj in desks.items():
             store._conn.execute(
                 "INSERT OR IGNORE INTO desks(slug, title_zh, title_en, created_at) VALUES(?,?,?,?)",
@@ -98,11 +244,14 @@ def seed_tasks_from_desks(
                 )
 
             proved_in_desk: set[str] = set()
+            refuted_in_desk: set[str] = set()
             try:
                 with desk_obj.transaction() as dconn:
                     proved_in_desk = set(desk_obj.proved_gaps(dconn))
+                    refuted_in_desk = _desk_refuted_gaps(dconn)
             except Exception:
                 proved_in_desk = set()
+                refuted_in_desk = set()
 
             gaps_map = getattr(desk_obj, "gaps", {}) or {}
             for gap in gaps_map.values():
@@ -120,15 +269,21 @@ def seed_tasks_from_desks(
                     policy.safe_join(store.proofs_dir, fpath)
                 except ValueError:
                     continue
-                status = desk_status(tid, mod, gap, proved_in_desk)
+                status = desk_status(tid, mod, gap, proved_in_desk, refuted_in_desk)
                 resolution = (mod, vmap.get(mod), "seed") if status == "proved" else (None, None, None)
-                closed_reason = "seed_claims_closed" if status == "closed" else ""
+                closed_reason = (
+                    "seed_claims_closed" if status == "closed"
+                    else "seed_refuted" if status == "refuted"
+                    else ""
+                )
                 meta = {
                     "plain_statement": gap.get("plain_statement") or {},
                     "brief": gap.get("brief") or {},
                     "source": gap.get("source") or "",
                     "program": gap.get("program") or "",
+                    "role": gap.get("role") if gap.get("role") in _VALID_ROLES else "lemma",
                 }
+                static_deps = [d for d in (gap.get("depends_on") or []) if isinstance(d, str)]
                 cur = store._conn.execute(
                     """
                     INSERT OR IGNORE INTO tasks(
@@ -144,7 +299,7 @@ def seed_tasks_from_desks(
                         mod, fpath, stmt, policy.sha256_text(stmt),
                         "seed", status, closed_reason,
                         1, now,
-                        json.dumps(gap.get("depends_on") or []),
+                        json.dumps(static_deps),
                         json.dumps(gap.get("imports") or []),
                         json.dumps(meta, ensure_ascii=False),
                         "seed-import", now,
@@ -154,8 +309,30 @@ def seed_tasks_from_desks(
                 )
                 if cur.rowcount:
                     imported += 1
-                elif status != "open":
-                    close_if_open(tid, slug, mod, status)
+                else:
+                    if status != "open":
+                        close_if_open(tid, slug, mod, status)
+                    existing_row = store._conn.execute(
+                        "SELECT origin, depends_on_json, metadata_json FROM tasks WHERE id=?",
+                        (tid,),
+                    ).fetchone()
+                    if existing_row and existing_row["origin"] == "seed":
+                        existing_meta = json.loads(existing_row["metadata_json"] or "{}")
+                        if not existing_meta.get("deps_overridden"):
+                            cp_deps = json.loads(existing_row["depends_on_json"] or "[]")
+                            cp_dynamic_deps = [d for d in cp_deps if d in dynamic_task_ids]
+                            if cp_dynamic_deps:
+                                merged_deps = list(dict.fromkeys([*static_deps, *cp_dynamic_deps]))
+                                existing_meta["deps_overridden"] = True
+                                store._conn.execute(
+                                    "UPDATE tasks SET depends_on_json=?, metadata_json=?, updated_at=? WHERE id=?",
+                                    (json.dumps(merged_deps), json.dumps(existing_meta, ensure_ascii=False), now, tid),
+                                )
+                            elif cp_deps != static_deps:
+                                store._conn.execute(
+                                    "UPDATE tasks SET depends_on_json=?, updated_at=? WHERE id=?",
+                                    (json.dumps(static_deps), now, tid),
+                                )
     return imported
 
 
@@ -185,7 +362,7 @@ def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_resul
         return False
 
     payload = job.get("payload") or {}
-    task_id = str(payload.get("task_id") or "")
+    task_id = str(payload.get("task_id") or payload.get("parent_id") or "")
     if not task_id:
         return False
 
@@ -238,6 +415,21 @@ def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_resul
     except ImportError:
         from web.desk.schema import ensure_verdicts_table  # type: ignore[no-redef]
 
+    sub_handle = "v3-worker"
+    desk_sub_id = str(payload.get("desk_submission_id") or "").strip()
+    if kind == "refute" and not desk_sub_id and job.get("target_id"):
+        with store._lock:
+            srow = store._conn.execute(
+                "SELECT handle FROM submissions WHERE id = ?", (job["target_id"],)
+            ).fetchone()
+            if srow and srow["handle"]:
+                sub_handle = str(srow["handle"])
+
+    external_state = (
+        desk_obj.prefetch_external_state()
+        if hasattr(desk_obj, "prefetch_external_state")
+        else None
+    )
     try:
         with desk_obj.transaction(write=True) as conn:
             ensure_verdicts_table(conn, desk_obj.db_path)
@@ -246,8 +438,36 @@ def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_resul
                 (run_id, 1, raw_body),
             )
             if inserted.rowcount == 1:
-                desk_obj.record_verdict(record, conn)
-            desk_sub_id = str(payload.get("desk_submission_id") or "").strip()
+                if kind == "refute" and not desk_sub_id and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='goldbach_leases'"
+                ).fetchone():
+                    now_ref = int(time.time())
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO goldbach_leases (
+                            token_hash, gap, statement_sha256, handle, ip_key,
+                            claimed_at, expires_at, absolute_expires_at,
+                            run_id, kind, target_module, finished_at, verdict
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'refute', ?, ?, 'ACCEPTED')
+                        """,
+                        (
+                            f"v3ref:{run_id}",
+                            task_id,
+                            task["statement_sha256"],
+                            sub_handle,
+                            "v3-worker",
+                            now_ref,
+                            now_ref,
+                            now_ref,
+                            run_id,
+                            module,
+                            now_ref,
+                        ),
+                    )
+                if external_state is not None:
+                    desk_obj.record_verdict(record, conn, external_state=external_state)
+                else:
+                    desk_obj.record_verdict(record, conn)
             if desk_sub_id:
                 now = int(time.time())
                 conn.execute(
@@ -266,8 +486,13 @@ def sync_verified_to_desk(app: Any, store: PlatformStore, job_id: str, job_resul
                         desk_sub_id,
                     ),
                 )
+        extra_touched = _apply_control_plane_proof_imports(app, store) if inserted.rowcount == 1 else set()
         if inserted.rowcount == 1 and hasattr(app, "invalidate_desk_cache"):
             app.invalidate_desk_cache(desk_obj, verdicts=True)
+            for other_slug in extra_touched:
+                other_desk = desks.get(other_slug)
+                if other_desk is not None and other_desk is not desk_obj:
+                    app.invalidate_desk_cache(other_desk, verdicts=False)
         return inserted.rowcount == 1
     except (sqlite3.Error, ValueError):
         return False
@@ -578,6 +803,7 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
     if not desks:
         return 0
 
+    hidden_desks = store.hidden_desk_slugs()
     with store._lock:
         if task_ids is not None:
             if not task_ids:
@@ -588,8 +814,14 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                 tuple(task_ids),
             ).fetchall()
         else:
+            extra_hidden = ""
+            params: tuple[Any, ...] = ()
+            if hidden_desks:
+                hph = ",".join("?" for _ in hidden_desks)
+                extra_hidden = f" OR desk IN ({hph})"
+                params = tuple(sorted(hidden_desks))
             rows = store._conn.execute(
-                """
+                f"""
                 SELECT * FROM tasks
                 WHERE origin != 'seed'
                    OR status = 'closed'
@@ -598,11 +830,18 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                    OR metadata_json LIKE '%"desk_overridden":true%'
                    OR metadata_json LIKE '%"route_overridden": true%'
                    OR metadata_json LIKE '%"route_overridden":true%'
+                   OR metadata_json LIKE '%"deps_overridden": true%'
+                   OR metadata_json LIKE '%"deps_overridden":true%'
+                   OR metadata_json LIKE '%"imports_overridden": true%'
+                   OR metadata_json LIKE '%"imports_overridden":true%'
+                   OR metadata_json LIKE '%"meta_overridden": true%'
+                   OR metadata_json LIKE '%"meta_overridden":true%'
+                   {extra_hidden}
                 ORDER BY created_at ASC
-                """
+                """,
+                params,
             ).fetchall()
 
-    hidden_desks = store.hidden_desk_slugs()
     touched_desks: set[str] = set()
     synced = 0
     gap_desks = getattr(app, "GAP_DESKS", None)
@@ -664,7 +903,17 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                 migrate_task_records_between_desks(app, moved_from, slug, tid)
                 remove_task_from_desk(app, moved_from, tid, reason="moved", invalidate=False)
                 touched_desks.add(moved_from)
-            if task_ids is None and moved_from is None and not meta.get("desk_overridden") and not meta.get("route_overridden") and closed_reason == "seed_claims_closed" and existing.get("claims_closed"):
+            if (
+                task_ids is None
+                and moved_from is None
+                and not meta.get("desk_overridden")
+                and not meta.get("route_overridden")
+                and not meta.get("deps_overridden")
+                and not meta.get("imports_overridden")
+                and not meta.get("meta_overridden")
+                and closed_reason == "seed_claims_closed"
+                and existing.get("claims_closed")
+            ):
                 continue
             gap = dict(existing)
             if isinstance(meta.get("plain_statement"), dict) and (
@@ -677,9 +926,30 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
                 gap["source"] = str(meta.get("source") or "")
             if "program" in meta:
                 gap["program"] = str(meta.get("program") or "")
-            if task_ids is not None or moved_from is not None or meta.get("desk_overridden") or meta.get("route_overridden"):
+            if meta.get("meta_overridden") and meta.get("role") in _VALID_ROLES:
+                gap["role"] = meta["role"]
+            if (
+                task_ids is not None
+                or moved_from is not None
+                or meta.get("desk_overridden")
+                or meta.get("route_overridden")
+                or meta.get("deps_overridden")
+            ):
                 gap["depends_on"] = json.loads(row["depends_on_json"] or "[]")
+            if (
+                task_ids is not None
+                or moved_from is not None
+                or meta.get("desk_overridden")
+                or meta.get("route_overridden")
+                or meta.get("imports_overridden")
+            ):
                 gap["imports"] = json.loads(row["imports_json"] or "[]")
+            if (
+                task_ids is not None
+                or moved_from is not None
+                or meta.get("desk_overridden")
+                or meta.get("route_overridden")
+            ):
                 route_id = str(row["route_id"] or "").strip()
                 if route_id and route_id != "default":
                     gap["track"] = route_id
@@ -724,9 +994,12 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             "assumptions": [],
             "depends_on": json.loads(row["depends_on_json"] or "[]"),
             "imports": json.loads(row["imports_json"] or "[]"),
-            "role": "lemma",
+            "role": meta.get("role") if meta.get("role") in _VALID_ROLES else "lemma",
+            "depth": int(row["depth"] or 0),
             "dynamic": True,
         }
+        if row["parent_id"]:
+            gap["route_parent"] = row["parent_id"]
         if status == "closed":
             gap["claims_closed"] = True
             if closed_reason:
@@ -756,6 +1029,25 @@ def sync_dynamic_tasks_to_desks(app: Any, store: PlatformStore, task_ids: list[s
             _release_closed_task_leases(desk_obj, tid, closed_reason)
         touched_desks.add(slug)
         synced += 1
+
+    if task_ids is None:
+        touched_desks |= _sync_control_plane_reductions(app, store, parent_ids=None)
+        touched_desks |= _apply_control_plane_proof_imports(app, store)
+    else:
+        related_parents: set[str] = set(task_ids)
+        with store._lock:
+            ph = ",".join("?" for _ in task_ids)
+            for r in store._conn.execute(
+                f"""
+                SELECT DISTINCT r.parent_id
+                FROM reductions r
+                JOIN reduction_premises p ON p.reduction_id = r.id
+                WHERE p.child_task_id IN ({ph})
+                """,
+                tuple(task_ids),
+            ).fetchall():
+                related_parents.add(r["parent_id"])
+        touched_desks |= _sync_control_plane_reductions(app, store, parent_ids=related_parents)
 
     board_cache = getattr(app, "BOARD_CACHE", None)
     if touched_desks:

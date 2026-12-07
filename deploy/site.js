@@ -245,6 +245,7 @@ const appState = {
   latestRecordKey: '',
   displayedHead: null,
   cachedRevision: undefined,
+  cachedTracksRevision: undefined,
   overviewTracks: [],
   lastOverviewAt: 0,
   researchMap: null,
@@ -730,17 +731,19 @@ function cutEvidence(gap) {
   for (const red of staticReds) {
     const inputs = Array.isArray(red.inputs) ? red.inputs : [];
     const bridgeId = red.bridge;
-    const allPremises = [...new Set(bridgeId ? [...inputs, bridgeId] : inputs)];
+    const bridgeVerified = Boolean(red.bridge_verified);
+    const countedPremises = [...new Set(bridgeId && !bridgeVerified ? [...inputs, bridgeId] : inputs)];
     const nodes = gap.dependency_nodes || {};
-    const provedCount = allPremises.filter(id => nodes[id]?.proved || nodes[id]?.resolved).length;
+    const provedCount = countedPremises.filter(id => !nodes[id]?.refuted && (nodes[id]?.proved || nodes[id]?.resolved)).length;
     const row = element('p', (zh ? '静态归约' : 'Static reduction') +
-      (allPremises.length ? ` · ${zh ? '已证条件' : 'Proved conditions'} ${provedCount}/${allPremises.length}` : ''));
+      (countedPremises.length ? ` · ${zh ? '已证条件' : 'Proved conditions'} ${provedCount}/${countedPremises.length}` : ''));
     const list = element('ul');
-    for (const id of allPremises) {
+    for (const id of countedPremises) {
       const node = nodes[id];
       const isBridge = id === bridgeId;
-      const done = Boolean(node?.proved || node?.resolved);
-      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Unproved');
+      const refuted = Boolean(node?.refuted);
+      const done = !refuted && Boolean(node?.proved || node?.resolved);
+      const stateLabel = refuted ? (zh ? '已证伪' : 'Refuted') : done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Unproved');
       const roleLabel = isBridge ? (zh ? '桥接蕴涵' : 'Bridge') : (zh ? '输入前提' : 'Premise');
       const item = element('li', `${stateLabel} · ${roleLabel} · `);
       const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
@@ -749,6 +752,14 @@ function cutEvidence(gap) {
       if (node?.problem && node.problem !== (topic || 'goldbach')) {
         item.append(' [' + node.problem + ']');
       }
+      list.append(item);
+    }
+    if (bridgeId && bridgeVerified) {
+      const bridgeLabel = red.bridge_plain_statement?.[lang] || bridgeId;
+      const item = element('li', `${zh ? '已核验' : 'Verified'} · ${zh ? '桥接蕴涵' : 'Bridge'} · `);
+      const code = element('span', bridgeLabel);
+      code.title = bridgeId;
+      item.append(code);
       list.append(item);
     }
     block.append(row, list);
@@ -783,8 +794,9 @@ function dependencyEvidence(gap) {
     const list = element('ul');
     for (const id of ids) {
       const node = nodes[id];
-      const done = Boolean(node?.proved || node?.resolved);
-      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Open');
+      const refuted = Boolean(node?.refuted);
+      const done = !refuted && Boolean(node?.proved || node?.resolved);
+      const stateLabel = refuted ? (zh ? '已证伪' : 'Refuted') : done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Open');
       const item = element('li', stateLabel + ' · ');
       const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
       link.title = id;
@@ -1132,6 +1144,10 @@ function drawGapDetail(gap) {
     dom.detailContent.append(element('p', lang === 'zh'
       ? '提示：此题已有活跃的拆题或静态归约前提正在推进，建议优先攻克未证子题。'
       : 'Note: Active cut or static-reduction premises are already open for this target; consider proving the unresolved premises first.', 'detail-context'));
+  } else if (gap.readiness === 'blocked_refuted') {
+    dom.detailContent.append(element('p', lang === 'zh'
+      ? '提示：此题的上游依赖中有命题已被证伪；若要继续，建议寻找独立证明路径或检查命题本身是否可反证。'
+      : 'Note: An upstream prerequisite of this task has been refuted; consider an independent proof path or checking whether this task itself can be refuted.', 'detail-context'));
   }
   const join = element('div', undefined, 'detail-join');
   const copy = element('button', strings.copyLemma, 'button button-primary');
@@ -2010,7 +2026,7 @@ function details(g) {
 }
 
 function refutationBadgeHtml(g){if(!g.refutation)return '';const pr=Number(g.refutation.pr),head=typeof g.refutation.head==='string'&&/^[a-f0-9]{40}$/.test(g.refutation.head)?g.refutation.head:'';if(pr>0)return ` <a href="${repository}/pull/${pr}">${statusText(g)} · PR #${pr}</a>`;if(head)return ` <a href="${repository}/commit/${head}">${statusText(g)} · ${head.slice(0,8)}</a>`;return ''}
-function resolvedDetails(g){const curProb=topic||'goldbach',nodes=g.dependency_nodes||{},parents=g.dependents||[],renderRef=id=>{const n=nodes[id],mark=(n?.proved||n?.resolved)?'✓ ':'';if(n?.problem&&n.problem!==curProb)return `<a href="${esc(taskHref(id,n.problem))}">${mark}${esc(id)} [${esc(n.problem)}]</a>`;return `<button data-gap-jump="${esc(id)}">${mark}${esc(id)}</button>`},links=ids=>ids.length?ids.map(renderRef).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
+function resolvedDetails(g){const curProb=topic||'goldbach',nodes=g.dependency_nodes||{},parents=g.dependents||[],renderRef=id=>{const n=nodes[id],mark=n?.refuted?'✗ ':((n?.proved||n?.resolved)?'✓ ':'');if(n?.problem&&n.problem!==curProb)return `<a href="${esc(taskHref(id,n.problem))}">${mark}${esc(id)} [${esc(n.problem)}]</a>`;return `<button data-gap-jump="${esc(id)}">${mark}${esc(id)}</button>`},links=ids=>ids.length?ids.map(renderRef).join(' · '):tr('无','None');return `<div class="detail-inline"><div class="detail-title"><b>${esc(g.id)}</b><span class="state ${status(g)}">● ${statusText(g)} ${esc(reportLabel(g))}</span><span class="role">${esc(roleName[g.role]||tr('命题','Statement'))}</span></div><p>${esc(g.plain_statement?.[lang]||tr('无中文说明','No statement available'))}</p>${g.brief?.[lang]?`<p class="muted">${esc(g.brief[lang])}</p>`:''}${taskClaimMetrics(g).outerHTML}<div class="related"><b>${tr('上游依赖：','Prerequisites: ')}</b>${links(g.depends_on||[])}<br><b>${tr('下游影响：','Supports: ')}</b>${links(parents)}</div><p class="muted">${tr('文件路径：','File: ')}${esc(g.file||tr('未指定','Not specified'))}</p><b>${tr('Lean 表述','Lean statement')}</b>${g.latest?runLink(g.latest,strings.latestRun).outerHTML:''}${refutationBadgeHtml(g)}${g.source && /^https?:\/\//i.test(g.source)?` <a href="${esc(g.source)}" rel="noopener noreferrer">${tr('阅读来源 ↗','Read source ↗')}</a>`:''}<pre>${esc(g.statement||tr('未提供','Not provided'))}</pre>${cutEvidence(g).outerHTML}</div>`}
 async function refreshTrack({ focus: task = null, preserve = false } = {}) {
   if (!currentTrack) return;
   const route = currentTrack;
@@ -2881,7 +2897,8 @@ async function loadStatus() {
   const timeout = window.setTimeout(() => request.abort(), 30000);
   try {
     const params = new URLSearchParams({lang});
-    if (appState.cachedRevision) params.set('known_tracks', appState.cachedRevision);
+    const knownTracks = appState.cachedTracksRevision || appState.cachedRevision;
+    if (knownTracks) params.set('known_tracks', knownTracks);
     const response = await fetch('api/overview?' + params, {signal: request.signal});
     if (!response.ok) throw new Error('Status request failed');
     const data = await response.json();
@@ -2907,6 +2924,7 @@ async function loadStatus() {
       : strings.noRecords;
     updateRouteActivity(data.panel_counts);
     if (data.tracks) appState.overviewTracks = data.tracks;
+    if (data.tracks_revision) appState.cachedTracksRevision = data.tracks_revision;
     appState.researchMap.update(appState.overviewTracks, data.route_counts, counts.published);
     renderProgramCounts(data.program_counts);
     if (appState.lastGaps === null) {

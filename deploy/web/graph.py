@@ -17,14 +17,12 @@ def _iter_catalogues(gaps_doc, problems_doc):
                 yield slug, desk
 
 
-def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=None, overlay=None):
-    """Materialize a read-only SQLite Fact Graph index inside a data snapshot."""
-    if overlay is not None:
-        gaps_doc, problems_doc = apply_dependency_overlay(gaps_doc, problems_doc, overlay)
+def _extract_graph_data(desk_gap_pairs):
+    """Build normalized graph nodes, edges, degree tables, and connected set from (slug, gaps) pairs."""
     nodes = {}
     edges = set()
-    for slug, doc in _iter_catalogues(gaps_doc, problems_doc):
-        for gap in doc.get("gaps", ()):
+    for slug, gaps_iter in desk_gap_pairs:
+        for gap in gaps_iter:
             if not isinstance(gap, dict):
                 continue
             gid = gap.get("id")
@@ -57,22 +55,28 @@ def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=
                         if isinstance(inp, str) and inp.strip() and inp != gid:
                             edges.add((inp, gid, "static_reduction"))
                     bridge = sr.get("bridge")
-                    if isinstance(bridge, str) and bridge.strip() and bridge != gid:
+                    if not sr.get("bridge_verified") and isinstance(bridge, str) and bridge.strip() and bridge != gid:
                         edges.add((bridge, gid, "static_reduction"))
 
     edges = {(src, dst, kind) for src, dst, kind in edges if src in nodes and dst in nodes}
     in_deg = Counter()
     out_deg = Counter()
+    connected = set()
     for src, dst, _ in edges:
         out_deg[src] += 1
         in_deg[dst] += 1
+        connected.add(src)
+        connected.add(dst)
+    return nodes, edges, in_deg, out_deg, connected
 
-    connected = set()
-    for src, dst, _ in edges:
-        if src in nodes:
-            connected.add(src)
-        if dst in nodes:
-            connected.add(dst)
+
+def build_fact_graph_db(db_path: Path, gaps_doc, problems_doc, verified_imports=None, overlay=None):
+    """Materialize a read-only SQLite Fact Graph index inside a data snapshot."""
+    if overlay is not None:
+        gaps_doc, problems_doc = apply_dependency_overlay(gaps_doc, problems_doc, overlay)
+    nodes, edges, in_deg, out_deg, connected = _extract_graph_data(
+        (slug, doc.get("gaps", ())) for slug, doc in _iter_catalogues(gaps_doc, problems_doc)
+    )
 
     if db_path.exists():
         db_path.unlink()
@@ -236,6 +240,119 @@ def query_subgraph(db_path: Path, root_id: str, depth: int = 2, limit: int = 80,
     for row in rows:
         item = _row_to_node(row, live_overlay)
         item["hop"] = visited.get(item["id"], 0)
+        node_list.append(item)
+    node_list.sort(key=lambda n: (n["hop"], -n["out_degree"], n["id"]))
+    return {
+        "schema": "fact-graph/v1",
+        "root": root_id,
+        "depth": depth,
+        "truncated": len(visited) >= limit,
+        "nodes": node_list,
+        "edges": [{"src": s, "dst": d, "kind": k} for s, d, k in sorted(collected_edges)],
+    }
+
+
+def build_live_graph_index(desks, verified_imports_count=0):
+    """Build an in-memory Fact Graph index from live DESKS (static overlay + dynamic tasks + moved desks)."""
+    nodes, edges, in_deg, out_deg, connected = _extract_graph_data(
+        (slug, (getattr(desk_obj, "gaps", None) or {}).values())
+        for slug, desk_obj in (desks or {}).items()
+    )
+    out_edges = {}
+    in_edges = {}
+    for src, dst, kind in sorted(edges):
+        out_edges.setdefault(src, []).append((src, dst, kind))
+        in_edges.setdefault(dst, []).append((src, dst, kind))
+
+    node_rows = {}
+    desk_counts = Counter()
+    desk_connected = Counter()
+    for gid, n in nodes.items():
+        ind = in_deg[gid]
+        outd = out_deg[gid]
+        desk_counts[n["desk"]] += 1
+        if ind > 0 or outd > 0:
+            desk_connected[n["desk"]] += 1
+        node_rows[gid] = (
+            gid, n["desk"], n["role"], n["track"], n["file_path"],
+            n["proved_static"], n["answer_review"], n["claims_closed"],
+            ind, outd, n["plain_zh"], n["plain_en"],
+        )
+
+    return {
+        "built_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "nodes": node_rows,
+        "out_edges": out_edges,
+        "in_edges": in_edges,
+        "edge_count": len(edges),
+        "connected_nodes": len(connected),
+        "static_reduction_edges": sum(1 for _, _, kind in edges if kind == "static_reduction"),
+        "verified_imports_count": int(verified_imports_count or 0),
+        "desks": [
+            {"desk": slug, "nodes": count, "connected": desk_connected[slug]}
+            for slug, count in sorted(desk_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+    }
+
+
+def query_live_graph_summary(index, desk=None, limit=20, live_overlay=None):
+    """Query high-level Fact Graph statistics and top hubs from a live in-memory graph index."""
+    all_rows = index["nodes"].values()
+    if desk:
+        rows = [r for r in all_rows if r[1] == desk]
+        total = len(rows)
+        connected = sum(1 for r in rows if r[8] > 0 or r[9] > 0)
+    else:
+        rows = list(all_rows)
+        total = len(rows)
+        connected = index["connected_nodes"]
+    rows.sort(key=lambda r: (-r[9], -r[8], r[0]))
+    return {
+        "schema": "fact-graph/v1",
+        "desk": desk,
+        "stats": {
+            "built_at": index["built_at"],
+            "node_count": total,
+            "edge_count": index["edge_count"],
+            "connected_nodes": connected,
+            "isolated_nodes": max(0, total - connected),
+            "static_reduction_edges": index["static_reduction_edges"],
+            "verified_imports_count": index["verified_imports_count"],
+        },
+        "desks": index["desks"],
+        "hubs": [_row_to_node(r, live_overlay) for r in rows[:limit]],
+    }
+
+
+def query_live_subgraph(index, root_id: str, depth: int = 2, limit: int = 80, live_overlay=None):
+    """Query a bounded k-hop dependency neighborhood around root_id from a live in-memory graph index."""
+    depth = max(1, min(int(depth), 3))
+    limit = max(1, min(int(limit), 200))
+    nodes = index["nodes"]
+    if root_id not in nodes:
+        return None
+    out_edges = index["out_edges"]
+    in_edges = index["in_edges"]
+    visited = {root_id: 0}
+    queue = deque([(root_id, 0)])
+    collected_edges = set()
+    while queue and len(visited) < limit:
+        cur, dist = queue.popleft()
+        if dist >= depth:
+            continue
+        for src, dst, kind in (*out_edges.get(cur, ()), *in_edges.get(cur, ())):
+            neighbor = dst if src == cur else src
+            if neighbor not in visited:
+                if len(visited) >= limit:
+                    continue
+                visited[neighbor] = dist + 1
+                queue.append((neighbor, dist + 1))
+            if src in visited and dst in visited:
+                collected_edges.add((src, dst, kind))
+    node_list = []
+    for nid in visited:
+        item = _row_to_node(nodes[nid], live_overlay)
+        item["hop"] = visited[nid]
         node_list.append(item)
     node_list.sort(key=lambda n: (n["hop"], -n["out_degree"], n["id"]))
     return {

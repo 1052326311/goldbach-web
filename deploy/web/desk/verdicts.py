@@ -106,7 +106,7 @@ class VerdictsMixin:
     def resolved_gaps(self, conn):
         return self.resolution_group(self.proved_gaps(conn) | reductions.refutations(conn).keys())
 
-    def settle(self, conn, gap, kind, now):
+    def settle(self, conn, gap, kind, now, *, external_state=None):
         settled_ids = set(self.resolution_group({gap}))
         settled = [(key,) for key in settled_ids]
         disproved = {gap} if kind == "refute" else self.contrary_gaps({gap})
@@ -116,7 +116,15 @@ class VerdictsMixin:
             [(key,) for key in disproved],
         )
         settled.extend((key,) for key in reductions.inactive_tasks(conn, self.gaps))
-        settled.extend((key,) for key in self.superseded_static_gaps(self.all_resolved_gaps(conn) | settled_ids))
+        if external_state is not None:
+            ext_resolved, ext_refuted, ggraph = external_state
+            all_resolved = self.resolved_gaps(conn) | ext_resolved | settled_ids
+            all_refuted = set(reductions.refutations(conn).keys()) | ext_refuted | disproved
+        else:
+            ggraph = None
+            all_resolved = self.all_resolved_gaps(conn) | settled_ids
+            all_refuted = self.all_refuted_gaps(conn) | disproved
+        settled.extend((key,) for key in self.superseded_static_gaps(all_resolved, all_refuted, global_graph=ggraph))
         # +run_id IS NULL avoids SQLite UNIQUE(run_id) NULL scans; prefilter to active open leases.
         open_cond = "released_at IS NULL AND finished_at IS NULL AND +run_id IS NULL AND expires_at > ? AND reward_pool_id IS NULL"
         active = {r[0] for r in conn.execute(f"SELECT DISTINCT gap FROM goldbach_leases WHERE {open_cond}", (now,))}
@@ -514,7 +522,7 @@ class VerdictsMixin:
             gap["takes_cuts"] = gap["cut_reason"] is None
             yield gap
 
-    def record_verdict(self, record, conn, *, intake_now=None):
+    def record_verdict(self, record, conn, *, intake_now=None, external_state=None):
         # An accepted rerun supersedes a rejection, while a failed rerun cannot erase credit.
         verdict = record["verdict"]
         now = int(time.time())
@@ -573,7 +581,7 @@ class VerdictsMixin:
                         points=lease["points"],
                         closes_at=now + 3600,
                     )
-            self.settle(conn, record["lemma_id"], kind, now)
+            self.settle(conn, record["lemma_id"], kind, now, external_state=external_state)
         emit_event(
             "verdict_recorded",
             desk=self.slug,

@@ -917,6 +917,180 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         self.assertTrue(json.loads(raw)["claims_closed"])
         self.assertEqual(json.loads(raw)["claims_closed_reason"], "seed defective")
 
+    def test_10_v3_cut_assembly_and_premise_refutation_sync_to_dag_and_graph(self) -> None:
+        cp = self.rt.current_app.CONTROL_PLANE
+        admin_tok = cp.store.issue_token("cut-admin", ["admin", "publish", "submit"])
+        worker_tok = cp.store.issue_token("cut-worker", ["worker"])
+        a_hdrs = {"Content-Type": "application/json", "Authorization": f"Bearer {admin_tok['token']}"}
+        w_hdrs = {"Content-Type": "application/json", "Authorization": f"Bearer {worker_tok['token']}"}
+
+        # Create two fresh parent tasks: one to complete via assembly, one whose cut premise will be refuted.
+        p_asm = "L-goldbach-v3-cut-asm-parent"
+        p_ref = "L-goldbach-v3-cut-ref-parent"
+        st, _, raw = self._req(
+            "POST",
+            "/api/v1/tasks?skip_lean_check=1",
+            headers=a_hdrs,
+            body=json.dumps({
+                "desk": "goldbach",
+                "tasks": [
+                    {
+                        "id": p_asm,
+                        "statement": "∀ k : Nat, k + 7 = 7 + k",
+                        "role": "target",
+                        "plain_statement": {"zh": "组合母题", "en": "Assembly parent"},
+                    },
+                    {
+                        "id": p_ref,
+                        "statement": "∀ k : Nat, k + 8 = 8 + k",
+                        "role": "target",
+                        "plain_statement": {"zh": "反证母题", "en": "Refute parent"},
+                    },
+                ],
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+
+        def lease_and_accept(expected_kind=None, extra=None):
+            st_l, _, raw_l = self._req(
+                "POST",
+                "/api/v1/worker/lease",
+                headers=w_hdrs,
+                body=json.dumps({"worker_id": "w-dag", "capabilities": ["standard"], "lease_seconds": 120}).encode("utf-8"),
+            )
+            self.assertEqual(st_l, 200)
+            job = json.loads(raw_l)["job"]
+            self.assertIsNotNone(job)
+            if expected_kind:
+                self.assertEqual(job["kind"], expected_kind)
+            body = {
+                "lease_token": job["lease_token"],
+                "verdict": "accepted",
+                "manifest": {"engine": "leck"},
+                "diagnostic": "",
+                "elapsed_ms": 10,
+                **(extra or {}),
+            }
+            st_r, _, raw_r = self._req(
+                "POST",
+                f"/api/v1/worker/jobs/{job['job_id']}/result",
+                headers=w_hdrs,
+                body=json.dumps(body).encode("utf-8"),
+            )
+            self.assertEqual(st_r, 200, raw_r.decode("utf-8", "replace"))
+            return job, json.loads(raw_r)
+
+        # 1) Submit a v3 cut on p_asm -> parent must enter awaiting_premises, children must show parent & progress,
+        #    and /api/graph/subgraph must include parent <-> child edges!
+        st, _, raw = self._req(
+            "POST", "/api/v1/prepare", headers=a_hdrs,
+            body=json.dumps({"task_id": p_asm, "kind": "cut"}).encode("utf-8"),
+        )
+        prep = json.loads(raw)
+        st, _, raw = self._req(
+            "POST", "/api/v1/submissions", headers=a_hdrs,
+            body=json.dumps({
+                "task_id": p_asm,
+                "kind": "cut",
+                "entry_file": prep["target_file"],
+                "source": f"theorem {prep['target_module']} (h1 : True) (h2 : True) : (∀ k : Nat, k + 7 = 7 + k) := by sorry_free\n",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+        _, cut_res = lease_and_accept(
+            "verify",
+            {"children": ["∀ a : Nat, a + 11 = 11 + a", "∀ b : Nat, b + 12 = 12 + b"]},
+        )
+        c1, c2 = [c["id"] for c in cut_res["children"]]
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={p_asm}")
+        p_detail = json.loads(raw)
+        self.assertEqual(p_detail["readiness"], "awaiting_premises")
+        self.assertTrue(any(sr.get("bridge_verified") and sr.get("inputs") == [c1, c2] for sr in p_detail.get("static_reductions", [])))
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={c1}")
+        c1_detail = json.loads(raw)
+        self.assertIn(p_asm, c1_detail.get("dependents", []))
+        self.assertEqual(c1_detail.get("reduction_progress"), "0/2")
+
+        st, _, raw = self._req("GET", f"/api/graph/subgraph?root={p_asm}&depth=1")
+        self.assertEqual(st, 200)
+        sub = json.loads(raw)
+        self.assertEqual({n["id"] for n in sub["nodes"]}, {p_asm, c1, c2})
+
+        # 2) Prove both cut children -> auto-queued assembly job completes -> parent MUST mirror as proved on Desk!
+        for cid, expr in ((c1, "∀ a : Nat, a + 11 = 11 + a"), (c2, "∀ b : Nat, b + 12 = 12 + b")):
+            ctask = cp.store.get_task(cid)
+            st, _, raw = self._req(
+                "POST", "/api/v1/submissions", headers=a_hdrs,
+                body=json.dumps({
+                    "task_id": cid,
+                    "kind": "prove",
+                    "entry_file": ctask["file"],
+                    "source": f"theorem {ctask['module']} : ({expr}) := by sorry_free\n",
+                }).encode("utf-8"),
+            )
+            self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+            lease_and_accept("verify")
+
+        asm_job, _ = lease_and_accept("assembly")
+        self.assertEqual(asm_job["payload"]["parent_id"], p_asm)
+        self.assertEqual(asm_job["payload"]["task_id"], p_asm)
+        st, _, raw = self._req("GET", f"/api/task?lemma={p_asm}")
+        p_after = json.loads(raw)
+        self.assertTrue(p_after["proved"], f"assembled parent not mirrored to Desk: {p_after}")
+
+        # 3) Submit a v3 cut on p_ref, then refute one premise via pure v3 API -> Desk sees refutation & releases parent!
+        st, _, raw = self._req(
+            "POST", "/api/v1/prepare", headers=a_hdrs,
+            body=json.dumps({"task_id": p_ref, "kind": "cut"}).encode("utf-8"),
+        )
+        prep2 = json.loads(raw)
+        st, _, raw = self._req(
+            "POST", "/api/v1/submissions", headers=a_hdrs,
+            body=json.dumps({
+                "task_id": p_ref,
+                "kind": "cut",
+                "entry_file": prep2["target_file"],
+                "source": f"theorem {prep2['target_module']} (h1 : True) (h2 : True) : (∀ k : Nat, k + 8 = 8 + k) := by sorry_free\n",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201)
+        _, cut_res2 = lease_and_accept(
+            "verify",
+            {"children": ["∀ x : Nat, x = x + 99", "∀ y : Nat, y + 13 = 13 + y"]},
+        )
+        bad_child = cut_res2["children"][0]["id"]
+        st, _, raw = self._req("GET", f"/api/task?lemma={p_ref}")
+        self.assertEqual(json.loads(raw)["readiness"], "awaiting_premises")
+
+        st, _, raw = self._req(
+            "POST", "/api/v1/prepare", headers=a_hdrs,
+            body=json.dumps({"task_id": bad_child, "kind": "refute"}).encode("utf-8"),
+        )
+        prep_ref = json.loads(raw)
+        st, _, raw = self._req(
+            "POST", "/api/v1/submissions", headers=a_hdrs,
+            body=json.dumps({
+                "task_id": bad_child,
+                "kind": "refute",
+                "entry_file": prep_ref["target_file"],
+                "source": f"theorem {prep_ref['target_module']} : ¬ (∀ x : Nat, x = x + 99) := by sorry_free\n",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201, raw.decode("utf-8", "replace"))
+        lease_and_accept("verify")
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={bad_child}")
+        bad_detail = json.loads(raw)
+        self.assertEqual((bad_detail.get("refutation") or {}).get("status"), "verified")
+
+        st, _, raw = self._req("GET", f"/api/task?lemma={p_ref}")
+        p_ref_after = json.loads(raw)
+        self.assertEqual(p_ref_after["readiness"], "ready")
+        self.assertFalse(any(sr.get("v3_reduction_id") for sr in p_ref_after.get("static_reductions", [])))
+        self.assertEqual(cp.store.get_task(p_ref)["reductions"][0]["state"], "refuted")
+
 
 if __name__ == "__main__":
     unittest.main()

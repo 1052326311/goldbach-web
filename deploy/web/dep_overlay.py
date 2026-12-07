@@ -18,7 +18,7 @@ from threading import Thread
 OVERLAY_VERSION = 1
 MAX_BLOB_BYTES = 32 * 1024 * 1024
 
-COMMUNITY_PROOF = re.compile(r"Conjectures\.[A-Z][A-Za-z0-9]*\.[A-Z][A-Za-z0-9]*")
+COMMUNITY_PROOF = re.compile(r"Conjectures(?:\.[A-Z][A-Za-z0-9_]*){2,6}")
 CUT_MODULE = re.compile(r"Conjectures\.Cuts\.(?:Task|Cut|Refute)[0-9a-f]{24}")
 HEADER_IMPORT = re.compile(r"^\s*(?:(?:public|meta|private)\s+)*import\s+(?:all\s+)?([A-Za-z0-9_.'«»]+)")
 
@@ -267,6 +267,11 @@ def build_dependency_overlay_from_sources(
             continue
         cs_scanned += 1
         req_id = data.get("request_id") or Path(path).stem
+        cs_tasks_by_id = {
+            t.get("id"): t
+            for t in (data.get("tasks") or ())
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and t.get("id").strip()
+        }
         links = data.get("links")
         if not isinstance(links, list):
             continue
@@ -274,9 +279,13 @@ def build_dependency_overlay_from_sources(
             if not isinstance(link, dict):
                 continue
             output = link.get("output")
+            raw_inputs = link.get("inputs")
+            if output is None and isinstance(link.get("from"), str) and isinstance(link.get("to"), str):
+                if link.get("kind") in (None, "input", "depends_on"):
+                    output = link["from"]
+                    raw_inputs = [link["to"]]
             if not isinstance(output, str) or output not in by_id:
                 continue
-            raw_inputs = link.get("inputs")
             if not isinstance(raw_inputs, list):
                 raw_inputs = []
             all_inputs_valid = bool(raw_inputs) and all(
@@ -288,8 +297,14 @@ def build_dependency_overlay_from_sources(
                 if isinstance(inp, str) and inp in by_id and inp != output
             ))
             bridge = link.get("bridge")
-            has_valid_bridge = bool(isinstance(bridge, str) and bridge in by_id and bridge != output)
-            candidates = list(dict.fromkeys([*valid_inputs, *([bridge] if has_valid_bridge else [])]))
+            has_catalog_bridge = bool(isinstance(bridge, str) and bridge in by_id and bridge != output)
+            has_bundled_bridge = bool(
+                not has_catalog_bridge
+                and isinstance(bridge, str)
+                and bridge in cs_tasks_by_id
+                and bridge != output
+            )
+            candidates = list(dict.fromkeys([*valid_inputs, *([bridge] if has_catalog_bridge else [])]))
             accepted_all = True
             for dep in candidates:
                 if dep in adj[output]:
@@ -303,7 +318,7 @@ def build_dependency_overlay_from_sources(
                 added_edges += 1
             if (
                 link.get("kind") == "sufficient_reduction"
-                and has_valid_bridge
+                and (has_catalog_bridge or has_bundled_bridge)
                 and all_inputs_valid
                 and valid_inputs
                 and accepted_all
@@ -312,11 +327,20 @@ def build_dependency_overlay_from_sources(
                 seen_sigs = static_reduction_sigs.setdefault(output, set())
                 if sig not in seen_sigs:
                     seen_sigs.add(sig)
-                    static_reductions.setdefault(output, []).append({
+                    sr_entry = {
                         "inputs": valid_inputs,
                         "bridge": bridge,
                         "request_id": req_id,
-                    })
+                    }
+                    if has_bundled_bridge:
+                        sr_entry["bridge_verified"] = True
+                        bridge_plain = cs_tasks_by_id[bridge].get("plain_statement")
+                        if isinstance(bridge_plain, dict):
+                            sr_entry["bridge_plain_statement"] = {
+                                "zh": str(bridge_plain.get("zh") or ""),
+                                "en": str(bridge_plain.get("en") or ""),
+                            }
+                    static_reductions.setdefault(output, []).append(sr_entry)
 
     # Layer 4: acyclic Goldbach track feed projections.
     extra_track_feeds = _sync_extra_track_feeds(gaps_doc, extra_depends_on)
@@ -568,3 +592,100 @@ def apply_dependency_overlay(goldbach_doc, problems_doc, overlay):
                 enriched_problems[slug] = desk
 
     return enriched_goldbach, enriched_problems
+
+
+def apply_runtime_proof_imports(desks, proofs_dir):
+    """Merge acyclic Lean import dependencies from control-plane/proofs/ into live desk.gaps.
+
+    Returns a dict mapping touched desk slug -> set of updated task IDs.
+    """
+    if not desks or not proofs_dir:
+        return {}
+    conjectures_root = Path(proofs_dir) / "lean" / "Conjectures"
+    if not conjectures_root.is_dir():
+        return {}
+
+    by_id = {}
+    owner_slug_of = {}
+    by_module = {}
+    for slug, desk_obj in desks.items():
+        gaps_map = getattr(desk_obj, "gaps", None) or {}
+        for gid, gap in gaps_map.items():
+            if not isinstance(gap, dict):
+                continue
+            by_id[gid] = gap
+            owner_slug_of[gid] = slug
+            mod = gap.get("module")
+            if isinstance(mod, str) and COMMUNITY_PROOF.fullmatch(mod):
+                by_module[mod] = gid
+
+    if not by_module:
+        return {}
+
+    adj = {
+        gid: {
+            dep for dep in (gap.get("depends_on") or ())
+            if isinstance(dep, str) and dep in by_id and dep != gid
+        }
+        for gid, gap in by_id.items()
+    }
+
+    proofs_base = Path(proofs_dir)
+    touched = {}
+    for lean_path in sorted(conjectures_root.rglob("*.lean")):
+        try:
+            if not lean_path.is_file() or lean_path.stat().st_size > MAX_BLOB_BYTES:
+                continue
+            rel = lean_path.relative_to(proofs_base).as_posix()
+            if not rel.startswith("lean/") or not rel.endswith(".lean"):
+                continue
+            mod_name = rel[5:-5].replace("/", ".")
+            owner_id = _resolve_module_owner(mod_name, by_module)
+            if owner_id is None:
+                continue
+            text = lean_path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+
+        imports = parse_lean_imports(text)
+        if not imports:
+            continue
+
+        owner_slug = owner_slug_of[owner_id]
+        desk_obj = desks[owner_slug]
+        owner_gap = desk_obj.gaps.get(owner_id)
+        if not isinstance(owner_gap, dict):
+            continue
+
+        new_deps = []
+        new_cuts = []
+        existing_cuts = set(owner_gap.get("cut_imports") or ())
+        for imp in imports:
+            if CUT_MODULE.fullmatch(imp):
+                if imp not in existing_cuts and imp not in new_cuts:
+                    new_cuts.append(imp)
+                continue
+            dep_id = _resolve_module_owner(imp, by_module)
+            if not dep_id or dep_id == owner_id or dep_id in adj[owner_id]:
+                continue
+            if _reaches(dep_id, owner_id, adj):
+                continue
+            adj[owner_id].add(dep_id)
+            new_deps.append(dep_id)
+
+        if new_deps or new_cuts:
+            updated = dict(owner_gap)
+            if new_deps:
+                updated["depends_on"] = list(dict.fromkeys([
+                    *(d for d in (owner_gap.get("depends_on") or ()) if isinstance(d, str)),
+                    *new_deps,
+                ]))
+            if new_cuts:
+                updated["cut_imports"] = list(dict.fromkeys([
+                    *(c for c in (owner_gap.get("cut_imports") or ()) if isinstance(c, str)),
+                    *new_cuts,
+                ]))
+            desk_obj.gaps[owner_id] = updated
+            by_id[owner_id] = updated
+            touched.setdefault(owner_slug, set()).add(owner_id)
+    return touched

@@ -42,6 +42,7 @@ export const appState = {
   latestRecordKey: '',
   displayedHead: null,
   cachedRevision: undefined,
+  cachedTracksRevision: undefined,
   overviewTracks: [],
   lastOverviewAt: 0,
   researchMap: null,

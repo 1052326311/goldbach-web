@@ -750,15 +750,20 @@ class ControlPlane:
                             bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=pub_ids or None)
                         else:
                             bridge.sync_verified_to_desk(self.app_view, self.store, m.group(1), res)
-                            cut_children = res.get("children") or []
-                            if cut_children:
-                                child_ids = [
-                                    c["id"] if isinstance(c, dict) else str(c)
-                                    for c in cut_children
-                                    if (isinstance(c, dict) and c.get("id")) or isinstance(c, str)
-                                ]
-                                if child_ids:
-                                    bridge.sync_dynamic_tasks_to_desks(self.app_view, self.store, task_ids=child_ids)
+                            sync_ids: list[str] = []
+                            for c in res.get("children") or []:
+                                cid = c["id"] if isinstance(c, dict) else (str(c) if isinstance(c, str) else "")
+                                if cid:
+                                    sync_ids.append(cid)
+                            if isinstance(res.get("parent_id"), str) and res["parent_id"]:
+                                sync_ids.append(res["parent_id"])
+                            for pid in res.get("affected_parents") or []:
+                                if isinstance(pid, str) and pid:
+                                    sync_ids.append(pid)
+                            if sync_ids:
+                                bridge.sync_dynamic_tasks_to_desks(
+                                    self.app_view, self.store, task_ids=list(dict.fromkeys(sync_ids))
+                                )
                     elif res.get("verdict") in ("rejected", "error") and self.app_view is not None:
                         bridge.sync_rejected_to_desk(self.app_view, self.store, m.group(1), res)
                     self._send_json(handler, 200, res)

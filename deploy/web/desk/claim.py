@@ -147,7 +147,9 @@ class ClaimMixin:
             )
         return (handle, ip_key, requested_gap, shortlist, supplied_token, kind, github_uid), None
 
-    def _resume_existing_claim(self, conn, gaps, supplied_token, handle, requested_gap, shortlist, kind, now):
+    def _resume_existing_claim(
+        self, conn, gaps, supplied_token, handle, requested_gap, shortlist, kind, now, *, external_state=None
+    ):
         existing = conn.execute(
             "SELECT * FROM goldbach_leases WHERE token_hash = ?",
             (self.token_hash(supplied_token),),
@@ -167,11 +169,19 @@ class ClaimMixin:
         ):
             return error(409, "lease_token_reused")
         gap = gaps.get(selected)
+        if external_state is not None:
+            ext_resolved, ext_refuted, ggraph = external_state
+            all_resolved = self.resolved_gaps(conn) | ext_resolved
+            all_refuted = set(reductions.refutations(conn).keys()) | ext_refuted
+        else:
+            ggraph = None
+            all_resolved = self.all_resolved_gaps(conn)
+            all_refuted = self.all_refuted_gaps(conn)
         retired = (
             selected in reductions.inactive_tasks(conn, self.gaps)
             or (
                 existing["reward_pool_id"] is None
-                and selected in self.superseded_static_gaps(self.all_resolved_gaps(conn))
+                and selected in self.superseded_static_gaps(all_resolved, all_refuted, global_graph=ggraph)
             )
         )
         if (
@@ -299,18 +309,22 @@ class ClaimMixin:
             return failure
         handle, ip_key, requested_gap, shortlist, supplied_token, kind, github_uid = parsed
 
+        external_state = self.prefetch_external_state()
         with self.transaction(write=True) as conn:
             gaps = reductions.catalogue(conn, self.gaps)
             if supplied_token is not None:
                 resumed = self._resume_existing_claim(
-                    conn, gaps, supplied_token, handle, requested_gap, shortlist, kind, now
+                    conn, gaps, supplied_token, handle, requested_gap, shortlist, kind, now,
+                    external_state=external_state,
                 )
                 if resumed is not None:
                     return resumed
 
             refuted = reductions.refutations(conn)
             live = dict(conn.execute("SELECT parent,count(*) FROM reductions WHERE state='live' GROUP BY parent"))
-            proved, superseded, metrics = self.dispatch_context(conn, gaps, refuted)
+            proved, superseded, metrics = self.dispatch_context(
+                conn, gaps, refuted, external_state=external_state
+            )
             inactive = reductions.inactive_tasks(conn, self.gaps)
             cut_depths = reductions.live_depths(conn)[0] if kind == "cut" else {}
 

@@ -272,6 +272,7 @@ class PostRoutesMixin:
                 raise ValueError()
         except (ValueError, KeyError, TypeError, OSError):
             return self.reply(400, b"{}")
+        external_state = desk.prefetch_external_state() if verdict == "ACCEPTED" and kind in {"prove", "refute"} else None
         try:
             with desk.transaction(write=True) as conn:
                 lease_row = conn.execute(
@@ -302,7 +303,7 @@ class PostRoutesMixin:
                     return self.reply(409, b'{"error":"opposing_result_requires_review"}')
                 inserted = conn.execute("INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?)", (run_id, attempt, stored_body))
                 if inserted.rowcount == 1:
-                    desk.record_verdict(record, conn, intake_now=intake_now)
+                    desk.record_verdict(record, conn, intake_now=intake_now, external_state=external_state)
                 else:
                     existing = json.loads(
                         conn.execute("SELECT body FROM verdicts WHERE run_id=? AND attempt=?", (run_id, attempt)).fetchone()[0]
