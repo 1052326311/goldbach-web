@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from github_identity import GITHUB_DEVICE_URL, GithubProofError, PROOF_FILENAME, new_challenge, proof_text, verify_gist
 import donations
 import sponsors
+from web import community_submissions as community
 
 
 ORIGIN = os.getenv("PUBLIC_ORIGIN", "http://localhost").rstrip("/")
@@ -35,7 +36,7 @@ LOGIN_LIFETIME = 14 * 24 * 60 * 60
 RENEW_INTERVAL = 24 * 60 * 60
 
 # Sign-in round trips may end on a page other than the management page.
-NEXT_STEPS = {"card": "/?lang={lang}#share-card"}
+NEXT_STEPS = {"card": "/?lang={lang}#share-card", community.NEXT_STEP: community.DESTINATION}
 # Device authorization failures that only a fresh device code can recover from.
 DEVICE_RESTART = {"github_device_expired", "github_device_denied", "invalid_github_device_ticket",
                   "github_account_mismatch"}
@@ -140,6 +141,7 @@ class ZhihuOAuth:
                         db.execute(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
             sponsors.setup(db)
             donations.setup(db)
+            community.setup(db)
 
     def public_profiles(self, handles=None):
         if handles is not None and not handles:
@@ -291,6 +293,24 @@ class ZhihuOAuth:
                     lang = row["lang"]
             def err(status, zh, en):
                 return page(status, en if lang == "en" else zh, f'<a href="{BASE}?lang={lang}">返回 / Return</a>', lang)
+            def valid_csrf(session):
+                return (session and headers.get("Origin") == ORIGIN and
+                        hmac.compare_digest(digest(params.get("csrf", "")), digest(session["csrf"])))
+
+            if community.is_route(path):
+                if method == "GET" and path == community.DESK:
+                    if row and row["subject"]:
+                        return community.workbench(db, row, lang, page)
+                    return redirect(f"{BASE}?lang={lang}&next={community.NEXT_STEP}")
+                if method != "POST":
+                    return err(404, "此页面不存在", "Page not found")
+                if not valid_csrf(row) or not row["subject"]:
+                    return err(403, "请重新登录并打开工作台", "Sign in and reopen the desk")
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT * FROM sessions WHERE sid=? AND expires>?", (sid, int(time.time()))).fetchone()
+                if not valid_csrf(current) or current["subject"] != row["subject"]:
+                    return err(403, "请重新登录并打开工作台", "Sign in and reopen the desk")
+                return community.write(db, path, params, current, lang, page, redirect)
             if path == sponsors.DESK or path.startswith(sponsors.DESK + "/"):
                 fresh = None
                 if not row:
@@ -332,20 +352,20 @@ class ZhihuOAuth:
                                    os.environ.get("GOLDBACH_INITIAL_ADMIN_UID"))
                 dest = {**{code: url.format(lang=lang) for code, url in sponsors.SIGNIN_STEPS.values()},
                         "h": "/?lang="+lang,
-                        "c": self.destination("card", lang)}.get(row["state"].split(":")[0], BASE)
+                        "c": self.destination("card", lang),
+                        "w": self.destination(community.NEXT_STEP, lang)}.get(row["state"].split(":")[0], BASE)
                 return redirect(dest, self.session(db, lang, profile), max_age=LOGIN_LIFETIME)
             if method != "POST" or path not in (BASE+"/start", BASE+"/challenge", BASE+"/bind", BASE+"/unlink", BASE+"/logout",
                                                BASE+"/github-start", BASE+"/github-bind"):
                 return err(404, "此页面不存在", "Page not found")
-            if (not row or headers.get("Origin") != ORIGIN or
-                    not hmac.compare_digest(digest(params.get("csrf", "")), digest(row["csrf"]))):
+            if not valid_csrf(row):
                 return err(403, "请重新打开绑定页面", "Reopen the account linking page")
             if path == BASE + "/start":
                 if row["subject"]:
                     return redirect(BASE)
                 token = secrets.token_urlsafe(32)
                 prefix = {**{step: code + ":" for step, (code, _) in sponsors.SIGNIN_STEPS.items()},
-                          "home": "h:", "card": "c:"}.get(params.get("next"), "")
+                          "home": "h:", "card": "c:", community.NEXT_STEP: "w:"}.get(params.get("next"), "")
                 db.execute("UPDATE sessions SET state=?,expires=? WHERE sid=?",
                            (prefix + digest(token), int(time.time()) + OAUTH_LIFETIME, sid))
                 query = urlencode({"app_id": self.config["app_id"], "redirect_uri": CALLBACK,
@@ -510,7 +530,8 @@ class ZhihuOAuth:
                                  f'<label><input type="checkbox" name="public" value="yes" required> {label}</label>',
                                  tr("验证并公开署名", "Verify and publish attribution"))
         if next_step in NEXT_STEPS:
-            body += (f'<p><a href="{NEXT_STEPS[next_step].format(lang=row["lang"])}">'
-                     + tr("生成我的分享图", "Generate my share card") + '</a></p>')
+            label = (tr("返回社区作品工作台", "Back to the community works desk") if next_step == community.NEXT_STEP
+                     else tr("生成我的分享图", "Generate my share card"))
+            body += f'<p><a href="{self.destination(next_step, row["lang"])}">{label}</a></p>'
         body += f'<p><a href="/?lang={row["lang"]}#rankings">' + tr("返回贡献榜", "Back to leaderboard") + '</a></p>'
         return page(200, title, body, row["lang"])
