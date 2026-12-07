@@ -429,3 +429,157 @@ print(counts)
                     proc.stdout.close()
                 if proc.stderr:
                     proc.stderr.close()
+
+    def test_runtime_upgrades_stale_overlay_to_main_and_serves_live_dynamic_graph(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            data_root = base / "data"
+            work = base / "work"
+            work.mkdir()
+
+            def git_work(*args):
+                return subprocess.check_output(["git", "-C", str(work), *args], text=True).strip()
+
+            git_work("init", "-q", "-b", "main")
+            git_work("config", "user.email", "test@example.com")
+            git_work("config", "user.name", "Test")
+            (work / "research").mkdir()
+            (work / "lean/Conjectures/Goldbach").mkdir(parents=True)
+            gaps_doc = {
+                "gaps": [
+                    {
+                        "id": "L-goldbach-parent",
+                        "module": "Conjectures.Goldbach.Parent",
+                        "file": "lean/Conjectures/Goldbach/Parent.lean",
+                        "statement": "∀ n : Nat, n = n",
+                        "plain_statement": {"zh": "母题", "en": "Parent"},
+                        "depends_on": [],
+                        "imports": [],
+                    },
+                    {
+                        "id": "L-goldbach-child",
+                        "module": "Conjectures.Goldbach.Child",
+                        "file": "lean/Conjectures/Goldbach/Child.lean",
+                        "statement": "∀ n : Nat, n + 0 = n",
+                        "plain_statement": {"zh": "子题", "en": "Child"},
+                        "depends_on": [],
+                        "imports": [],
+                    },
+                ]
+            }
+            (work / "research/gaps.json").write_text(json.dumps(gaps_doc), encoding="utf-8")
+            (work / "research/problems.json").write_text("{}", encoding="utf-8")
+            git_work("add", ".")
+            git_work("commit", "-qm", "v1-catalogue")
+            rev_old = git_work("rev-parse", "HEAD")
+
+            # Second commit adds a new Lean proof import without changing gaps.json (simulating proof merge train).
+            (work / "lean/Conjectures/Goldbach/Parent.lean").write_text(
+                "import Conjectures.Goldbach.Child\ntheorem p : True := trivial\n",
+                encoding="utf-8",
+            )
+            git_work("add", ".")
+            git_work("commit", "-qm", "v2-proof")
+            rev_new = git_work("rev-parse", "HEAD")
+
+            bare = data_root / "objects.git"
+            subprocess.run(["git", "clone", "--bare", "--quiet", str(work), str(bare)], check=True)
+
+            # Snapshot has stale dependency-overlay.json pinned to rev_old.
+            snap = data_root / "snapshots" / rev_old
+            snap.mkdir(parents=True)
+            (data_root / "current").symlink_to(snap)
+            (snap / "revision").write_text(rev_old, encoding="ascii")
+            (snap / "openings.json").write_text("{}", encoding="ascii")
+            (snap / "gaps.json").write_text(json.dumps(gaps_doc), encoding="utf-8")
+            (snap / "problems.json").write_text("{}", encoding="utf-8")
+            (snap / "verified-imports.json").write_text("{}", encoding="utf-8")
+            sys.path.insert(0, str(ROOT / "deploy"))
+            from web.dep_overlay import empty_overlay
+            from web.graph import build_fact_graph_db
+            (snap / "dependency-overlay.json").write_text(json.dumps(empty_overlay(rev_old)), encoding="utf-8")
+            build_fact_graph_db(snap / "fact-graph.sqlite", gaps_doc, {}, {})
+
+            state, release, creds = base / "state", base / "release", base / "creds"
+            for d in (state, release, creds):
+                d.mkdir()
+            (creds / "webhook").write_bytes(b"test-webhook-secret")
+            (creds / "staging-basic").write_bytes(b"staging:secret")
+
+            # Pre-seed a dynamic task in control-plane store so live Fact Graph must include it!
+            from web.control_plane.store import PlatformStore
+            cp_store = PlatformStore(state / "control-plane")
+            admin_tok = cp_store.issue_token("admin", ["admin", "publish", "submit"])["token"]
+            cp_store.close()
+
+            env = dict(
+                os.environ,
+                DATA_ROOT=str(data_root),
+                RELEASE_ROOT=str(release),
+                STATE_DIRECTORY=str(state),
+                CREDENTIALS_DIRECTORY=str(creds),
+                WEB_ENV="staging",
+                PUBLIC_ORIGIN="https://staging.goldbach.tech",
+                SITE_SHA="d" * 40,
+            )
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "ops/runtime.py")],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                text=True,
+            )
+            try:
+                port = int(proc.stdout.readline().strip())
+                auth = "Basic " + base64.b64encode(b"staging:secret").decode("ascii")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                try:
+                    # 1. Stale overlay at rev_old was upgraded automatically to rev_new (Parent -> Child edge exists).
+                    conn.request("GET", "/api/task?lemma=L-goldbach-parent", headers={"Authorization": auth})
+                    td = json.loads(conn.getresponse().read())
+                    self.assertEqual(td["depends_on"], ["L-goldbach-child"])
+
+                    # 2. Dynamically created task immediately appears in /api/graph/subgraph (no 404!).
+                    body = json.dumps({
+                        "desk": "goldbach",
+                        "skip_lean_check": True,
+                        "tasks": [{
+                            "id": "L-goldbach-live-dyn",
+                            "statement": "∀ n : Nat, n + 1 = 1 + n",
+                            "depends_on": ["L-goldbach-child"],
+                            "plain_statement": {"zh": "实时动态题", "en": "Live dyn task"},
+                        }],
+                    }).encode("utf-8")
+                    conn.request(
+                        "POST",
+                        "/api/v1/tasks",
+                        body=body,
+                        headers={
+                            "X-Goldbach-Staging-Auth": auth,
+                            "Authorization": f"Bearer {admin_tok}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    resp_pub = conn.getresponse()
+                    self.assertEqual(resp_pub.status, 201, resp_pub.read())
+                    resp_pub.read()
+
+                    conn.request("GET", "/api/graph/subgraph?root=L-goldbach-live-dyn&depth=1", headers={"Authorization": auth})
+                    resp_sub = conn.getresponse()
+                    self.assertEqual(resp_sub.status, 200)
+                    sub = json.loads(resp_sub.read())
+                    self.assertEqual({n["id"] for n in sub["nodes"]}, {"L-goldbach-live-dyn", "L-goldbach-child"})
+                finally:
+                    conn.close()
+                self.assertTrue((state / "overlay-cache" / f"overlay-{rev_old[:12]}-{rev_new[:12]}.json").is_file())
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()

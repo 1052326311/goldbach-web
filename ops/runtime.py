@@ -27,7 +27,14 @@ WEB = Path(__file__).resolve().parents[1] / "deploy"
 sys.path.insert(0,str(WEB))
 from web import static_release
 from web.dep_overlay import OVERLAY_VERSION, build_dependency_overlay, load_dependency_overlay
-from web.graph import build_fact_graph_db, query_graph_summary, query_subgraph
+from web.graph import (
+    build_fact_graph_db,
+    build_live_graph_index,
+    query_graph_summary,
+    query_live_graph_summary,
+    query_live_subgraph,
+    query_subgraph,
+)
 from web.logging_util import classify_client, get_jsonl_logger, hash_client_ip
 from web.registry import build_registry_payload, render_cli_bytes
 POOL = Path(os.environ["DATA_ROOT"])
@@ -63,38 +70,62 @@ def _prune_cache_files(cache_dir, pattern, keep=4):
         pass
 
 
+def _git_head_commit(git_dir):
+    for ref in ("refs/remotes/origin/main", "refs/heads/main", "HEAD"):
+        try:
+            sha = subprocess.check_output(
+                [
+                    "git", "--no-replace-objects", "--git-dir", str(git_dir),
+                    "rev-parse", "--verify", f"{ref}^{{commit}}",
+                ],
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            ).decode("ascii").strip()
+            if re.fullmatch(r"[a-f0-9]{40}", sha):
+                return sha
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
 def _resolve_runtime_overlay(snapshot, catalogue_rev):
-    """Load dependency-overlay.json from snapshot, or lazily build & cache it from objects.git."""
+    """Load dependency-overlay.json from snapshot, upgrading from objects.git when missing or behind main."""
     existing = load_dependency_overlay(snapshot)
-    if existing is not None:
-        return existing, False
     git_mirror = POOL / "objects.git"
     state_dir = os.getenv("STATE_DIRECTORY")
-    if (
-        not state_dir
-        or not git_mirror.exists()
-        or not re.fullmatch(r"[a-f0-9]{40}", catalogue_rev or "")
-    ):
+    head_sha = _git_head_commit(git_mirror) if git_mirror.exists() else None
+    target_sha = head_sha or (catalogue_rev if re.fullmatch(r"[a-f0-9]{40}", catalogue_rev or "") else None)
+
+    if existing is not None:
+        if not state_dir or not git_mirror.exists() or not target_sha or existing.get("source_sha") == target_sha:
+            return existing, False
+    elif not state_dir or not git_mirror.exists() or not target_sha:
         return None, False
+
     cache_dir = Path(state_dir) / "overlay-cache"
-    cached_path = cache_dir / f"overlay-{catalogue_rev[:16]}.json"
+    cache_name = (
+        f"overlay-{catalogue_rev[:16]}.json"
+        if target_sha == catalogue_rev
+        else f"overlay-{catalogue_rev[:12]}-{target_sha[:12]}.json"
+    )
+    cached_path = cache_dir / cache_name
     try:
         if cached_path.is_file():
             data = json.loads(cached_path.read_bytes())
-            if isinstance(data, dict) and data.get("version") == OVERLAY_VERSION and data.get("source_sha") == catalogue_rev:
+            if isinstance(data, dict) and data.get("version") == OVERLAY_VERSION and data.get("source_sha") == target_sha:
                 return data, True
         gaps_doc = json.loads((snapshot / "gaps.json").read_bytes()) if (snapshot / "gaps.json").is_file() else {}
         problems_doc = json.loads((snapshot / "problems.json").read_bytes()) if (snapshot / "problems.json").is_file() else {}
-        overlay = build_dependency_overlay(git_mirror, catalogue_rev, gaps_doc, problems_doc)
+        overlay = build_dependency_overlay(git_mirror, target_sha, gaps_doc, problems_doc)
         cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path = cache_dir / f".overlay-{catalogue_rev[:16]}-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path = cache_dir / f".overlay-{target_sha[:16]}-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"
         tmp_path.write_bytes(json.dumps(overlay, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         os.replace(tmp_path, cached_path)
         _prune_cache_files(cache_dir, "overlay-*.json", keep=4)
         return overlay, True
     except Exception as exc:
-        print(f"Warning: runtime dependency overlay fallback skipped for {catalogue_rev[:12]}: {exc}", file=sys.stderr)
-        return None, False
+        print(f"Warning: runtime dependency overlay fallback skipped for {target_sha[:12]}: {exc}", file=sys.stderr)
+        return (existing, False) if existing is not None else (None, False)
 
 
 def request_handler():
@@ -162,6 +193,37 @@ def request_handler():
                 return {"active_claims": counts[0], "pending_verifications": counts[1]}
             except Exception:
                 return None
+
+        live_graph_lock = threading.Lock()
+        live_graph_state = {"key": None, "index": None}
+
+        def get_live_graph_index():
+            desks = getattr(app, "DESKS", None)
+            if not desks:
+                return None
+            cache = getattr(app, "BOARD_CACHE", None)
+            cp = getattr(app, "CONTROL_PLANE", None)
+            cp_vi = 0
+            if cp is not None:
+                try:
+                    cp_vi = int(cp.store.overview().get("verified_imports_count", 0))
+                except Exception:
+                    cp_vi = 0
+            key = (
+                tuple(
+                    (slug, len(d.gaps), cache.gen.get(d, 0) if cache is not None else 0)
+                    for slug, d in sorted(desks.items())
+                ),
+                cp_vi,
+            )
+            with live_graph_lock:
+                if live_graph_state["key"] == key and live_graph_state["index"] is not None:
+                    return live_graph_state["index"]
+            idx = build_live_graph_index(desks, verified_imports_count=len(verified_imports_map) + cp_vi)
+            with live_graph_lock:
+                live_graph_state["key"] = key
+                live_graph_state["index"] = idx
+            return idx
 
         class Site(app.Handler):
             def log_request(self, code="-", size="-"):
@@ -270,20 +332,23 @@ def request_handler():
                 if url.path in ("/api/tools","/api/skills"):
                     return self.reply(200,registry_bytes)
                 if url.path=="/api/graph/summary":
-                    if not graph_db_path.is_file():
-                        return self.reply(503,b'{"error":"fact_graph_unavailable"}')
                     q=parse_qs(url.query)
                     desk_filter=q.get("desk",[None])[0]
                     try:
                         limit=max(1,min(int(q.get("limit",["20"])[0]),100))
                     except ValueError:
                         return self.reply(400,b'{"error":"invalid_limit"}')
+                    live_idx = get_live_graph_index()
+                    if live_idx is not None:
+                        return self.reply(200,json.dumps(query_live_graph_summary(
+                            live_idx,desk=desk_filter,limit=limit,live_overlay=live_graph_overlay
+                        )).encode())
+                    if not graph_db_path.is_file():
+                        return self.reply(503,b'{"error":"fact_graph_unavailable"}')
                     return self.reply(200,json.dumps(query_graph_summary(
                         graph_db_path,desk=desk_filter,limit=limit,live_overlay=live_graph_overlay
                     )).encode())
                 if url.path=="/api/graph/subgraph":
-                    if not graph_db_path.is_file():
-                        return self.reply(503,b'{"error":"fact_graph_unavailable"}')
                     q=parse_qs(url.query)
                     root_id=q.get("root",[""])[0].strip()
                     if not root_id or len(root_id)>160:
@@ -293,7 +358,13 @@ def request_handler():
                         limit=int(q.get("limit",["80"])[0])
                     except ValueError:
                         return self.reply(400,b'{"error":"invalid_graph_params"}')
-                    payload=query_subgraph(graph_db_path,root_id,depth=depth,limit=limit,live_overlay=live_graph_overlay)
+                    live_idx = get_live_graph_index()
+                    if live_idx is not None:
+                        payload=query_live_subgraph(live_idx,root_id,depth=depth,limit=limit,live_overlay=live_graph_overlay)
+                    elif graph_db_path.is_file():
+                        payload=query_subgraph(graph_db_path,root_id,depth=depth,limit=limit,live_overlay=live_graph_overlay)
+                    else:
+                        return self.reply(503,b'{"error":"fact_graph_unavailable"}')
                     if payload is None:
                         return self.reply(404,b'{"error":"task_not_found"}')
                     return self.reply(200,json.dumps(payload).encode())

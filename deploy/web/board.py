@@ -20,6 +20,7 @@ except ImportError:
     from ..landau import exponent_record
     from .. import reductions
 
+from .dep_overlay import _reaches
 from .share import RANKINGS_PAGE_SIZE, attach_zhihu_profiles
 
 ENDPOINT = "L-goldbach-binary-pointwise-positivity"
@@ -30,7 +31,7 @@ CLAIM_COUNTS_TTL = 2
 RESOLVED_CACHE_TTL = 5.0
 GLOBAL_GRAPH_TTL = 5.0
 
-READINESS_ORDER = {"ready": 0, "deps_incomplete": 1, "awaiting_premises": 2}
+READINESS_ORDER = {"ready": 0, "deps_incomplete": 1, "awaiting_premises": 2, "blocked_refuted": 3}
 RETIRED_CLOSE_REASONS = frozenset({"cut_inactive", "superseded_by_parent"})
 
 TASK_DETAIL_FIELDS = (
@@ -68,6 +69,7 @@ class BoardCache:
         self.verdict_lock = Lock()
         self.rankings_snapshots = {}
         self.resolved_cache = {}
+        self.refuted_cache = {}
         self.global_graph = None
         self.graph_lock = Lock()
         self.snapshot_hits = 0
@@ -100,6 +102,7 @@ class BoardCache:
 
     def invalidate(self, desk, *, verdicts=False, desks=None, soft=False):
         self.resolved_cache.pop(desk, None)
+        self.refuted_cache.pop(desk, None)
         with self.graph_lock:
             self.global_graph = None
         with self.refresh_lock:
@@ -192,6 +195,26 @@ def desk_resolved_fast(cache, target_desk):
     return resolved
 
 
+def desk_refuted_fast(cache, target_desk):
+    now_mono = time.monotonic()
+    cached = cache.refuted_cache.get(target_desk)
+    if cached and cached[0] > now_mono:
+        return cached[1]
+    with cache.refresh_lock:
+        start_gen = cache.gen.get(target_desk, 0)
+    refuted = {
+        gid for gid, g in target_desk.gaps.items()
+        if isinstance(g.get("refutation"), dict) and g["refutation"].get("status") == "verified"
+    }
+    if target_desk.db_path.exists():
+        with target_desk.transaction() as conn:
+            refuted |= set(reductions.refutations(conn).keys())
+    with cache.refresh_lock:
+        if cache.gen.get(target_desk, 0) == start_gen:
+            cache.refuted_cache[target_desk] = (time.monotonic() + RESOLVED_CACHE_TTL, refuted)
+    return refuted
+
+
 def external_resolved_for(cache, desks, current_desk):
     def _fetch():
         acc = set()
@@ -202,8 +225,18 @@ def external_resolved_for(cache, desks, current_desk):
     return _fetch
 
 
+def external_refuted_for(cache, desks, current_desk):
+    def _fetch():
+        acc = set()
+        for other in desks.values():
+            if other is not current_desk:
+                acc |= desk_refuted_fast(cache, other)
+        return acc
+    return _fetch
+
+
 def global_graph_snapshot(cache, desks):
-    """Aggregate cross-desk tasks (static overlay + optional dynamic_tasks) and reverse dependents."""
+    """Aggregate cross-desk tasks (static overlay + hydrated dynamic tasks) and reverse dependents in memory."""
     now_mono = time.monotonic()
     with cache.graph_lock:
         cached = cache.global_graph
@@ -213,23 +246,6 @@ def global_graph_snapshot(cache, desks):
     global_gaps = {}
     for desk in desks.values():
         global_gaps.update(desk.gaps)
-        if desk.db_path.exists():
-            try:
-                with closing(sqlite3.connect(desk.db_path.as_uri() + "?mode=ro", uri=True, timeout=15)) as conn:
-                    conn.execute("PRAGMA busy_timeout=15000")
-                    has_dyn = conn.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dynamic_tasks'"
-                    ).fetchone()
-                    if has_dyn:
-                        for gid, raw_desc in conn.execute("SELECT id, descriptor FROM dynamic_tasks"):
-                            try:
-                                desc = json.loads(raw_desc)
-                                if isinstance(desc, dict):
-                                    global_gaps[gid] = desc
-                            except ValueError:
-                                pass
-            except sqlite3.Error:
-                pass
 
     global_dependents = {}
     for gid, gap in global_gaps.items():
@@ -256,39 +272,53 @@ def desk_routes(slug, lang, *, desks, gaps, problems, goldbach_catalogue, approv
             )
             for i, stage in enumerate(problems[slug]["roadmap"])
         ]
+        titles = {rid: title for rid, title, _, _, _ in routes}
     else:
         groups = {}
-        for gap in gaps:
-            if gap["id"] not in live_gaps:
-                continue
-            groups.setdefault(gap.get("track"), {})[gap["id"]] = gap["plain_statement"][lang]
+        for gid, gap in live_gaps.items():
+            groups.setdefault(gap.get("track"), {})[gid] = gap["plain_statement"][lang]
         tracks = goldbach_catalogue.get("tracks", [])
         titles = {t["id"]: t["title"][lang] for t in tracks}
         routes = [
-            (t["id"], titles[t["id"]], t["description"][lang], groups.get(t["id"], {}), [(key, titles[key]) for key in t["feeds"]])
+            (
+                t["id"],
+                titles[t["id"]],
+                t["description"][lang],
+                groups.get(t["id"], {}),
+                [(key, titles[key]) for key in (t.get("feeds") or ()) if key in titles],
+            )
             for t in tracks
         ]
     if approved_routes:
         existing_ids = {rid for rid, _, _, _, _ in routes}
         title_key = "title_zh" if lang == "zh" else "title_en"
         desc_key = "description_zh" if lang == "zh" else "description_en"
+        pending_routes = []
         for rt in approved_routes:
             if rt.get("status", "approved") != "approved":
                 continue
             rid = str(rt.get("id") or "").strip()
             if not rid or rid in existing_ids:
                 continue
-            rt_tasks = {
-                gid: g["plain_statement"][lang]
-                for gid, g in desks[slug].gaps.items()
-                if g.get("track") == rid
-            }
             rt_title = rt.get(title_key) or rt.get("title_en") or rt.get("title_zh") or rid
             rt_desc = rt.get(desc_key) or rt.get("description_en") or rt.get("description_zh") or ""
-            routes.append((rid, rt_title, rt_desc, rt_tasks, []))
+            titles[rid] = rt_title
+            pending_routes.append((rid, rt_title, rt_desc, rt.get("feeds") or ()))
             existing_ids.add(rid)
+        for rid, rt_title, rt_desc, raw_feeds in pending_routes:
+            rt_tasks = {
+                gid: g["plain_statement"][lang]
+                for gid, g in live_gaps.items()
+                if g.get("track") == rid
+            }
+            rt_feeds = [
+                (key, titles[key])
+                for key in dict.fromkeys(raw_feeds)
+                if isinstance(key, str) and key in titles and key != rid
+            ]
+            routes.append((rid, rt_title, rt_desc, rt_tasks, rt_feeds))
     listed = {task for _, _, _, tasks, _ in routes for task in tasks}
-    remaining = {key: gap["plain_statement"][lang] for key, gap in desks[slug].gaps.items() if key not in listed}
+    remaining = {key: gap["plain_statement"][lang] for key, gap in live_gaps.items() if key not in listed}
     if remaining:
         routes.append((
             "unclassified",
@@ -298,6 +328,106 @@ def desk_routes(slug, lang, *, desks, gaps, problems, goldbach_catalogue, approv
             [],
         ))
     return routes
+
+
+def goldbach_tracks(app):
+    """Merge static Goldbach tracks with approved dynamic routes and acyclic live task-projected feeds."""
+    static_tracks = app.GOLDBACH_CATALOGUE.get("tracks", [])
+    ordered_ids = []
+    tracks_by_id = {}
+    for track in static_tracks:
+        if not isinstance(track, dict) or not isinstance(track.get("id"), str):
+            continue
+        tid = track["id"]
+        if tid in tracks_by_id:
+            continue
+        ordered_ids.append(tid)
+        tracks_by_id[tid] = {
+            "id": tid,
+            "title": dict(track.get("title") or {"zh": tid, "en": tid}),
+            "description": dict(track.get("description") or {"zh": "", "en": ""}),
+            "feeds": list(dict.fromkeys(f for f in (track.get("feeds") or ()) if isinstance(f, str))),
+        }
+
+    has_dynamic = False
+    cp = getattr(app, "CONTROL_PLANE", None)
+    if cp is not None:
+        try:
+            approved = cp.store.list_routes(desk="goldbach", status="approved")
+        except Exception:
+            approved = []
+        for rt in approved:
+            rid = str(rt.get("id") or "").strip()
+            if not rid:
+                continue
+            raw_feeds = [f for f in (rt.get("feeds") or ()) if isinstance(f, str) and f.strip()]
+            if rid not in tracks_by_id:
+                ordered_ids.append(rid)
+                tracks_by_id[rid] = {
+                    "id": rid,
+                    "title": {
+                        "zh": rt.get("title_zh") or rt.get("title_en") or rid,
+                        "en": rt.get("title_en") or rt.get("title_zh") or rid,
+                    },
+                    "description": {
+                        "zh": rt.get("description_zh") or rt.get("description_en") or "",
+                        "en": rt.get("description_en") or rt.get("description_zh") or "",
+                    },
+                    "feeds": list(dict.fromkeys(raw_feeds)),
+                }
+                has_dynamic = True
+            else:
+                existing_feeds = tracks_by_id[rid]["feeds"]
+                for f in raw_feeds:
+                    if f not in existing_feeds:
+                        existing_feeds.append(f)
+                        has_dynamic = True
+
+    # Enforce strict DAG acyclicity across all feeds so research-map.mjs dist() can never throw.
+    feed_adj = {tid: set() for tid in ordered_ids}
+    clean_feeds = {tid: [] for tid in ordered_ids}
+    for tid in ordered_ids:
+        for target in tracks_by_id[tid]["feeds"]:
+            if target not in tracks_by_id or target == tid or target in feed_adj[tid]:
+                continue
+            if not _reaches(target, tid, feed_adj):
+                feed_adj[tid].add(target)
+                clean_feeds[tid].append(target)
+
+    # Project acyclic track feeds induced by live Goldbach task dependencies (including dynamic/moved tasks).
+    goldbach_desk = getattr(app, "DESK", None)
+    live_gaps = getattr(goldbach_desk, "gaps", None) or {}
+    for gap in live_gaps.values():
+        consumer_track = gap.get("track")
+        if consumer_track not in tracks_by_id:
+            continue
+        for dep_id in gap.get("depends_on") or ():
+            dep = live_gaps.get(dep_id)
+            if not dep:
+                continue
+            provider_track = dep.get("track")
+            if (
+                not provider_track
+                or provider_track == consumer_track
+                or provider_track not in tracks_by_id
+                or consumer_track in feed_adj[provider_track]
+            ):
+                continue
+            if not _reaches(consumer_track, provider_track, feed_adj):
+                feed_adj[provider_track].add(consumer_track)
+                clean_feeds[provider_track].append(consumer_track)
+                has_dynamic = True
+
+    merged = [
+        {**tracks_by_id[tid], "feeds": clean_feeds[tid]}
+        for tid in ordered_ids
+    ]
+    if not has_dynamic:
+        return merged, app.RELEASE_SHA
+    digest = hashlib.sha256(
+        json.dumps(merged, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return merged, f"{app.RELEASE_SHA[:12]}-{digest}"
 
 
 def build_task_routes(desks, gaps, problems, goldbach_catalogue):
@@ -390,15 +520,21 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
                 for row in pool_cursor.execute("SELECT * FROM public_reward_pools")
             }
             descriptors = list(desk.research_gaps(conn))
+            refuted_ids = {
+                g["id"] for g in descriptors
+                if isinstance(g.get("refutation"), dict) and g["refutation"].get("status") == "verified"
+            }
             settled = {key for key, (_, proved) in latest.items() if proved}
             settled.update(
                 g["id"] for g in descriptors
-                if g.get("assembly") or g.get("refutation", {}).get("status") == "verified"
+                if g.get("assembly") or g["id"] in refuted_ids
             )
             resolved = desk.resolution_group(settled)
             with cache.refresh_lock:
                 if cache.gen.get(desk, 0) == start_gen:
-                    cache.resolved_cache[desk] = (time.monotonic() + RESOLVED_CACHE_TTL, resolved)
+                    ttl = time.monotonic() + RESOLVED_CACHE_TTL
+                    cache.resolved_cache[desk] = (ttl, resolved)
+                    cache.refuted_cache[desk] = (ttl, refuted_ids)
             now = int(time.time())
             for gap in descriptors:
                 key = gap["id"]
@@ -456,11 +592,15 @@ def research_status(app, desk, *, compact=False, board=False, index=False):
             profile = profiles.get(row["handle"].lower())
             if profile:
                 row["zhihu"] = profile
+    tracks_extra = {}
+    if desk is app.DESK:
+        merged_tracks, tracks_rev = goldbach_tracks(app)
+        tracks_extra = {"tracks": merged_tracks, "tracks_revision": tracks_rev}
     return {
         **extra,
         "catalogue_revision": app.RELEASE_SHA,
         "gaps": gaps,
-        **({"tracks": app.GOLDBACH_CATALOGUE.get("tracks", [])} if desk is app.DESK else {}),
+        **tracks_extra,
         "results": results,
         "desk": desk_status,
         "counts": {
@@ -563,7 +703,7 @@ def available_tasks(desk, limit, offset=0, *, ready_only=False, include_challeng
     counts = desk.display_counts(now)
     rep = {gap["id"]: reported_users(counts, gap) for gap in available}
     available.sort(key=lambda gap: (
-        int(gap.get("readiness", "ready") == "awaiting_premises"),
+        int(gap.get("readiness", "ready") in {"awaiting_premises", "blocked_refuted"}),
         sum(assignments.get(gap["id"], (0, 0))) + rep[gap["id"]],
         READINESS_ORDER.get(gap.get("readiness", "ready"), 0),
         -gap.get("near_assembly_score", 0),
@@ -614,6 +754,12 @@ def snapshot_meta(data):
             if cut.get("status") in {"live", "completed"}:
                 for child in cut.get("children", ()):
                     bucket = dependents.setdefault(child, [])
+                    if gid not in bucket:
+                        bucket.append(gid)
+        for sr in gap.get("static_reductions", ()):
+            if isinstance(sr, dict):
+                for inp in sr.get("inputs", ()):
+                    bucket = dependents.setdefault(inp, [])
                     if gid not in bucket:
                         bucket.append(gid)
         if gap["resolved"]:
@@ -752,7 +898,7 @@ def available_tasks_cached(
     counts = desk.display_counts(int(time.time()))
     rep = {gap["id"]: reported_users(counts, gap) for gap in available}
     available.sort(key=lambda gap: (
-        int(gap.get("readiness", "ready") == "awaiting_premises"),
+        int(gap.get("readiness", "ready") in {"awaiting_premises", "blocked_refuted"}),
         sum(assignments.get(gap["id"], (0, 0))) + rep[gap["id"]],
         READINESS_ORDER.get(gap.get("readiness", "ready"), 0),
         -gap.get("near_assembly_score", 0),
@@ -777,27 +923,31 @@ def available_tasks_cached(
 def _resolve_dependency_node(app, target_id, current_desk, local_by_id):
     if target_id in local_by_id:
         g = local_by_id[target_id]
+        ref = g.get("refutation")
         return {
             "id": target_id,
             "problem": current_desk.slug,
             "plain_statement": g.get("plain_statement", {}),
             "proved": bool(g.get("proved")),
             "resolved": bool(g.get("resolved")),
+            "refuted": bool(isinstance(ref, dict) and ref.get("status") == "verified"),
             "route_id": g.get("route_id"),
         }
     owner = app.gap_desk(target_id)
     if owner is None:
-        return {"id": target_id, "problem": None, "plain_statement": {}, "proved": False, "resolved": False}
+        return {"id": target_id, "problem": None, "plain_statement": {}, "proved": False, "resolved": False, "refuted": False}
     _, owner_meta = board_snapshot_bundle(app, owner)
     g = owner_meta["by_id"].get(target_id)
     if g is None:
-        return {"id": target_id, "problem": owner.slug, "plain_statement": {}, "proved": False, "resolved": False}
+        return {"id": target_id, "problem": owner.slug, "plain_statement": {}, "proved": False, "resolved": False, "refuted": False}
+    ref = g.get("refutation")
     return {
         "id": target_id,
         "problem": owner.slug,
         "plain_statement": g.get("plain_statement", {}),
         "proved": bool(g.get("proved")),
         "resolved": bool(g.get("resolved")),
+        "refuted": bool(isinstance(ref, dict) and ref.get("status") == "verified"),
         "route_id": g.get("route_id"),
     }
 
@@ -836,7 +986,10 @@ def task_detail_cached(app, desk, gap_id):
         *(
             item
             for red in gap.get("static_reductions", ())
-            for item in (*red.get("inputs", ()), red.get("bridge"))
+            for item in (
+                *red.get("inputs", ()),
+                *([] if red.get("bridge_verified") else [red.get("bridge")]),
+            )
             if item
         ),
     ]))
@@ -928,7 +1081,8 @@ def board_overview(primary_desk, desk, data, lang=None, known_tracks=None):
     }
     if lang:
         overview["desk"].pop("leaderboard", None)
-        if known_tracks and known_tracks == data.get("catalogue_revision"):
+        tracks_token = data.get("tracks_revision") or data.get("catalogue_revision")
+        if known_tracks and known_tracks == tracks_token:
             overview.pop("tracks", None)
         elif "tracks" in overview:
             overview["tracks"] = [

@@ -549,6 +549,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "program": args.program or "",
             "depends_on": [x.strip() for x in (args.depends_on or "").split(",") if x.strip()],
             "imports": [x.strip() for x in (args.imports or "").split(",") if x.strip()],
+            **({"role": args.role} if getattr(args, "role", None) else {}),
         }
 
     res = client.request(
@@ -582,6 +583,10 @@ def cmd_task_update(args: argparse.Namespace) -> None:
         patch["brief"] = {"zh": args.brief_zh or "", "en": args.brief_en or ""}
     if args.imports is not None:
         patch["imports"] = [x.strip() for x in args.imports.split(",") if x.strip()]
+    if args.depends_on is not None:
+        patch["depends_on"] = [x.strip() for x in args.depends_on.split(",") if x.strip()]
+    if args.role is not None:
+        patch["role"] = args.role
     if args.source is not None:
         patch["source"] = args.source
     print(json.dumps(client.request("PATCH", f"/api/v1/tasks/{args.task_id}", json_body=patch), indent=2, ensure_ascii=False))
@@ -703,6 +708,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tadd.add_argument("--program", default="")
     p_tadd.add_argument("--depends-on", default="")
     p_tadd.add_argument("--imports", default="")
+    p_tadd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
     p_tadd.add_argument("--skip-lean-check", action="store_true")
     p_tadd.add_argument("--dry-run", action="store_true")
     p_tadd.add_argument("--wait", action="store_true")
@@ -714,6 +720,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_tupd.add_argument("--brief-zh")
     p_tupd.add_argument("--brief-en")
     p_tupd.add_argument("--imports")
+    p_tupd.add_argument("--depends-on")
+    p_tupd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
     p_tupd.add_argument("--source")
     p_tupd.set_defaults(func=cmd_task_update)
 

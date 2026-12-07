@@ -849,6 +849,7 @@ class PlatformStore:
             "brief": meta.get("brief", {}),
             "source": meta.get("source", ""),
             "program": meta.get("program", ""),
+            "role": meta.get("role", "lemma"),
             "author_handle": row["author_handle"],
             "lean_checked_at": row["lean_checked_at"],
             "resolved_module": row["resolved_module"],
@@ -1039,6 +1040,24 @@ class PlatformStore:
             item_vis = str(raw.get("visibility") or "public").strip().lower()
             if item_vis not in ("public", "reserve"):
                 raise StoreError("invalid_visibility", f"{tid}: visibility must be 'public' or 'reserve'")
+            raw_meta = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+            raw_role = raw.get("role") if raw.get("role") is not None else raw_meta.get("role")
+            item_role = str(raw_role or "lemma").strip().lower()
+            if item_role not in ("lemma", "target", "conditional", "endpoint"):
+                raise StoreError("invalid_role", f"{tid}: role must be lemma, target, conditional, or endpoint")
+            plain_stmt = raw.get("plain_statement")
+            if not isinstance(plain_stmt, dict) or not (plain_stmt.get("zh") or plain_stmt.get("en")):
+                meta_plain = raw_meta.get("plain_statement")
+                if isinstance(meta_plain, dict) and (meta_plain.get("zh") or meta_plain.get("en")):
+                    plain_stmt = meta_plain
+                elif not isinstance(plain_stmt, dict):
+                    plain_stmt = {"zh": raw.get("zh", ""), "en": raw.get("en", "")}
+            brief_val = raw.get("brief")
+            if not isinstance(brief_val, dict):
+                meta_brief = raw_meta.get("brief")
+                brief_val = meta_brief if isinstance(meta_brief, dict) else {"zh": raw.get("brief_zh", ""), "en": raw.get("brief_en", "")}
+            source_val = raw.get("source") if "source" in raw else raw_meta.get("source", "")
+            program_val = raw.get("program") if "program" in raw else raw_meta.get("program", "")
             batch_ids.add(tid)
             batch_mods.add(module.casefold())
             batch_stmts.add(stmt_sha)
@@ -1056,15 +1075,20 @@ class PlatformStore:
                     "imports": imports,
                     "points_base": max(1, int(raw.get("points_base", 1))),
                     "metadata": {
-                        "plain_statement": raw.get("plain_statement") or {"zh": raw.get("zh", ""), "en": raw.get("en", "")},
-                        "brief": raw.get("brief") or {"zh": raw.get("brief_zh", ""), "en": raw.get("brief_en", "")},
-                        "source": str(raw.get("source", "")).strip(),
-                        "program": str(raw.get("program", "")).strip(),
+                        "plain_statement": plain_stmt,
+                        "brief": brief_val,
+                        "source": str(source_val or "").strip(),
+                        "program": str(program_val or "").strip(),
+                        "role": item_role,
                     },
                 }
             )
 
-        self._check_desk_dag_locked(desk, {p["id"]: set(p["depends_on"]) for p in prepared})
+        self._check_desk_dag_locked(
+            desk,
+            {p["id"]: set(p["depends_on"]) for p in prepared},
+            allow_cross_desk=is_admin,
+        )
         return prepared
 
     def _insert_validated_tasks_locked(
@@ -1139,6 +1163,7 @@ class PlatformStore:
             now = int(time.time())
             payload = {
                 "desk": desk,
+                "allow_cross_desk": is_admin,
                 "statements": [
                     {"id": p["id"], "statement": p["statement"], "imports": p["imports"]}
                     for p in prepared
@@ -1222,12 +1247,27 @@ class PlatformStore:
                 points_base = max(1, int(patch["points_base"]))
             if "plain_statement" in patch:
                 meta["plain_statement"] = patch["plain_statement"]
+                if row["origin"] == "seed":
+                    meta["meta_overridden"] = True
             if "brief" in patch:
                 meta["brief"] = patch["brief"]
+                if row["origin"] == "seed":
+                    meta["meta_overridden"] = True
             if "source" in patch:
                 meta["source"] = str(patch["source"]).strip()
+                if row["origin"] == "seed":
+                    meta["meta_overridden"] = True
             if "program" in patch:
                 meta["program"] = str(patch["program"]).strip()
+                if row["origin"] == "seed":
+                    meta["meta_overridden"] = True
+            if "role" in patch:
+                new_role = str(patch["role"]).strip().lower()
+                if new_role not in ("lemma", "target", "conditional", "endpoint"):
+                    raise StoreError("invalid_role", "role must be lemma, target, conditional, or endpoint")
+                meta["role"] = new_role
+                if row["origin"] == "seed":
+                    meta["meta_overridden"] = True
             if "imports" in patch:
                 verified = set(self._baseline_verified_imports.keys()) | set(self._verified_imports_map_from_db_locked().keys())
                 new_imports = [str(m).strip() for m in patch["imports"] if str(m).strip()]
@@ -1235,10 +1275,14 @@ class PlatformStore:
                     if m not in verified and not m.startswith("ResearchSupport.") and not m.startswith("Lib."):
                         raise StoreError("unverified_import", f"import {m!r} is not verified")
                 imports = new_imports
+                if row["origin"] == "seed":
+                    meta["imports_overridden"] = True
             if "depends_on" in patch or new_desk != old_desk:
                 new_deps = [str(d).strip() for d in (patch["depends_on"] if "depends_on" in patch else deps) if str(d).strip()]
                 self._check_desk_dag_locked(new_desk, {task_id: set(new_deps)}, allow_cross_desk=(new_desk != old_desk or is_admin))
                 deps = new_deps
+                if "depends_on" in patch and row["origin"] == "seed":
+                    meta["deps_overridden"] = True
             now = int(time.time())
             self._conn.execute(
                 """
@@ -1259,11 +1303,11 @@ class PlatformStore:
         return out
 
     def _check_no_desk_dependents_locked(self, desk: str, task_id: str) -> None:
-        for r in self._conn.execute("SELECT id, depends_on_json FROM tasks WHERE desk = ? AND id != ?", (desk, task_id)).fetchall():
+        for r in self._conn.execute("SELECT id, desk, depends_on_json FROM tasks WHERE id != ?", (task_id,)).fetchall():
             if task_id in json.loads(r["depends_on_json"] or "[]"):
                 raise StoreError(
                     "task_has_dependents",
-                    f"task {r['id']!r} in desk {desk!r} depends on {task_id!r}; update its depends_on first",
+                    f"task {r['id']!r} in desk {r['desk']!r} depends on {task_id!r}; update its depends_on first",
                     status=409,
                 )
 
@@ -1987,7 +2031,11 @@ class PlatformStore:
                     raw_items = json.loads(draft["tasks_json"])
                     # Re-validate conflicts atomically inside BEGIN IMMEDIATE before inserting any task
                     try:
-                        revalidated = self._validate_task_batch_locked(draft["desk"], raw_items)
+                        revalidated = self._validate_task_batch_locked(
+                            draft["desk"],
+                            raw_items,
+                            is_admin=bool(payload.get("allow_cross_desk")),
+                        )
                         published = self._insert_validated_tasks_locked(
                             draft["desk"],
                             revalidated,
@@ -2051,6 +2099,7 @@ class PlatformStore:
                             rebuild_index = True
                             points_awarded = 1
                             outcome["children"] = created_children
+                            outcome["parent_id"] = task["id"]
                     elif sub["kind"] == "prove":
                         entry_sha, decl_name, writes = self._prepare_and_record_proof_locked(sub, manifest, now)
                         points_awarded = self._task_points(task, now)
@@ -2063,6 +2112,12 @@ class PlatformStore:
                             """,
                             (sub["module"], entry_sha, decl_name, sub_id, now, task["id"]),
                         )
+                        sup_cur = self._conn.execute(
+                            "UPDATE reductions SET state='superseded' WHERE parent_id=? AND state='live'",
+                            (task["id"],),
+                        )
+                        if sup_cur.rowcount > 0:
+                            outcome["affected_parents"] = [task["id"]]
                         post_commit_writes.extend(writes)
                         rebuild_index = True
                         self._check_ready_assemblies_locked(task["id"], now)
@@ -2078,10 +2133,31 @@ class PlatformStore:
                             """,
                             (sub["module"], entry_sha, decl_name, sub_id, now, task["id"]),
                         )
+                        affected_parents = [
+                            r["parent_id"]
+                            for r in self._conn.execute(
+                                """
+                                SELECT DISTINCT parent_id FROM reductions
+                                WHERE state='live' AND (
+                                    parent_id = ?
+                                    OR id IN (SELECT reduction_id FROM reduction_premises WHERE child_task_id = ?)
+                                )
+                                """,
+                                (task["id"], task["id"]),
+                            ).fetchall()
+                        ]
                         self._conn.execute(
-                            "UPDATE reductions SET state='refuted' WHERE parent_id=? AND state='live'",
-                            (task["id"],),
+                            """
+                            UPDATE reductions SET state='refuted'
+                            WHERE state='live' AND (
+                                parent_id = ?
+                                OR id IN (SELECT reduction_id FROM reduction_premises WHERE child_task_id = ?)
+                            )
+                            """,
+                            (task["id"], task["id"]),
                         )
+                        if affected_parents:
+                            outcome["affected_parents"] = affected_parents
                         post_commit_writes.extend(writes)
                         rebuild_index = True
 
@@ -2140,6 +2216,10 @@ class PlatformStore:
                         )
                         self._conn.execute("UPDATE reductions SET state='completed', completed_at=? WHERE id=?", (now, red_id))
                         self._conn.execute(
+                            "UPDATE reductions SET state='superseded' WHERE parent_id=? AND id!=? AND state='live'",
+                            (red["parent_id"], red_id),
+                        )
+                        self._conn.execute(
                             """
                             UPDATE tasks
                             SET status='proved', resolved_module=?, resolved_sha256=?,
@@ -2148,6 +2228,8 @@ class PlatformStore:
                             """,
                             (asm_mod, sha, decl, f"asm:{red_id}", now, red["parent_id"]),
                         )
+                        outcome["parent_id"] = red["parent_id"]
+                        outcome["affected_parents"] = [red["parent_id"]]
                         post_commit_writes.append((asm_dest, asm_src))
                         rebuild_index = True
                         self._check_ready_assemblies_locked(red["parent_id"], now)
@@ -2333,6 +2415,7 @@ class PlatformStore:
             job_id = "job_" + secrets.token_hex(12)
             payload = {
                 "reduction_id": red["id"],
+                "task_id": parent["id"],
                 "parent_id": parent["id"],
                 "kind": "prove",
                 "module": asm_mod,

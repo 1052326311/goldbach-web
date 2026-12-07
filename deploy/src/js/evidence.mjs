@@ -92,17 +92,19 @@ export function cutEvidence(gap) {
   for (const red of staticReds) {
     const inputs = Array.isArray(red.inputs) ? red.inputs : [];
     const bridgeId = red.bridge;
-    const allPremises = [...new Set(bridgeId ? [...inputs, bridgeId] : inputs)];
+    const bridgeVerified = Boolean(red.bridge_verified);
+    const countedPremises = [...new Set(bridgeId && !bridgeVerified ? [...inputs, bridgeId] : inputs)];
     const nodes = gap.dependency_nodes || {};
-    const provedCount = allPremises.filter(id => nodes[id]?.proved || nodes[id]?.resolved).length;
+    const provedCount = countedPremises.filter(id => !nodes[id]?.refuted && (nodes[id]?.proved || nodes[id]?.resolved)).length;
     const row = element('p', (zh ? '静态归约' : 'Static reduction') +
-      (allPremises.length ? ` · ${zh ? '已证条件' : 'Proved conditions'} ${provedCount}/${allPremises.length}` : ''));
+      (countedPremises.length ? ` · ${zh ? '已证条件' : 'Proved conditions'} ${provedCount}/${countedPremises.length}` : ''));
     const list = element('ul');
-    for (const id of allPremises) {
+    for (const id of countedPremises) {
       const node = nodes[id];
       const isBridge = id === bridgeId;
-      const done = Boolean(node?.proved || node?.resolved);
-      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Unproved');
+      const refuted = Boolean(node?.refuted);
+      const done = !refuted && Boolean(node?.proved || node?.resolved);
+      const stateLabel = refuted ? (zh ? '已证伪' : 'Refuted') : done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Unproved');
       const roleLabel = isBridge ? (zh ? '桥接蕴涵' : 'Bridge') : (zh ? '输入前提' : 'Premise');
       const item = element('li', `${stateLabel} · ${roleLabel} · `);
       const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
@@ -111,6 +113,14 @@ export function cutEvidence(gap) {
       if (node?.problem && node.problem !== (topic || 'goldbach')) {
         item.append(' [' + node.problem + ']');
       }
+      list.append(item);
+    }
+    if (bridgeId && bridgeVerified) {
+      const bridgeLabel = red.bridge_plain_statement?.[lang] || bridgeId;
+      const item = element('li', `${zh ? '已核验' : 'Verified'} · ${zh ? '桥接蕴涵' : 'Bridge'} · `);
+      const code = element('span', bridgeLabel);
+      code.title = bridgeId;
+      item.append(code);
       list.append(item);
     }
     block.append(row, list);
@@ -145,8 +155,9 @@ export function dependencyEvidence(gap) {
     const list = element('ul');
     for (const id of ids) {
       const node = nodes[id];
-      const done = Boolean(node?.proved || node?.resolved);
-      const stateLabel = done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Open');
+      const refuted = Boolean(node?.refuted);
+      const done = !refuted && Boolean(node?.proved || node?.resolved);
+      const stateLabel = refuted ? (zh ? '已证伪' : 'Refuted') : done ? (zh ? '已证' : 'Proved') : (zh ? '待证' : 'Open');
       const item = element('li', stateLabel + ' · ');
       const link = taskLink(id, node?.plain_statement?.[lang] || id, node?.problem);
       link.title = id;

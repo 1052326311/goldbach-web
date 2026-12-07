@@ -509,6 +509,302 @@ class ControlPlaneGovernanceTests(unittest.TestCase):
         self.assertIn("已证伪", rendered)
         self.assertIn("#42", rendered)
 
+    def test_seed_refutation_and_bidirectional_depends_on_sync_and_dynamic_routes(self):
+        from contextlib import closing, contextmanager
+        import sqlite3
+        from types import SimpleNamespace
+        from web import board as web_board
+        from web.control_plane import bridge
+
+        class _RichDesk:
+            def __init__(self, slug, db_path, gaps):
+                self.slug = slug
+                self.db_path = db_path
+                self.gaps = {g["id"]: dict(g) for g in gaps}
+                self.statement_hashes = {}
+                with closing(sqlite3.connect(db_path)) as c:
+                    c.execute(
+                        "CREATE TABLE IF NOT EXISTS goldbach_leases (token_hash TEXT PRIMARY KEY, gap TEXT, handle TEXT, run_id INTEGER, kind TEXT, verdict TEXT, finished_at INTEGER, released_at INTEGER, release_reason TEXT, private_diagnostic TEXT, expires_at INTEGER, reward_pool_id INTEGER)"
+                    )
+                    c.execute("CREATE TABLE IF NOT EXISTS goldbach_task_openings (gap TEXT PRIMARY KEY, opened_at INTEGER)")
+                    c.commit()
+
+            @contextmanager
+            def transaction(self, write=False):
+                with closing(sqlite3.connect(self.db_path)) as c:
+                    c.row_factory = sqlite3.Row
+                    yield c
+                    if write:
+                        c.commit()
+
+            def proved_gaps(self, conn):
+                return {r[0] for r in conn.execute("SELECT gap FROM goldbach_leases WHERE kind='prove' AND verdict='ACCEPTED'")}
+
+        db_gb = Path(self.tmp.name) / "rich_gb.sqlite3"
+        gap_ref = {
+            "id": "L-goldbach-seed-refuted",
+            "module": "Conjectures.Goldbach.SeedRefuted",
+            "file": "lean/Conjectures/Goldbach/SeedRefuted.lean",
+            "statement": "∀ n : Nat, n = n + 1",
+            "plain_statement": {"zh": "可反证种子题", "en": "Refutable seed"},
+            "track": "t-base",
+            "depends_on": [],
+            "imports": [],
+        }
+        gap_ov = {
+            "id": "L-goldbach-seed-overlay-sync",
+            "module": "Conjectures.Goldbach.SeedOverlaySync",
+            "file": "lean/Conjectures/Goldbach/SeedOverlaySync.lean",
+            "statement": "∀ n : Nat, n + 2 = 2 + n",
+            "plain_statement": {"zh": "叠加同步种子题", "en": "Overlay sync seed"},
+            "track": "t-base",
+            "depends_on": [],
+            "imports": [],
+        }
+        gap_edit = {
+            "id": "L-goldbach-seed-edited-deps",
+            "module": "Conjectures.Goldbach.SeedEditedDeps",
+            "file": "lean/Conjectures/Goldbach/SeedEditedDeps.lean",
+            "statement": "∀ n : Nat, n + 3 = 3 + n",
+            "plain_statement": {"zh": "手改依赖种子题", "en": "Edited deps seed"},
+            "track": "t-base",
+            "depends_on": [],
+            "imports": [],
+        }
+        gb = _RichDesk("goldbach", db_gb, [gap_ref, gap_ov, gap_edit])
+        with gb.transaction(write=True) as c:
+            c.execute(
+                "INSERT INTO goldbach_leases VALUES('th_ref', 'L-goldbach-seed-refuted', 'bob', 88, 'refute', 'ACCEPTED', 1700000000, NULL, NULL, NULL, 9999999999, NULL)"
+            )
+
+        # Seed into store: refuted seed task must become status='refuted'.
+        bridge.seed_tasks_from_desks(self.store, {"goldbach": gb})
+        self.assertEqual(self.store.get_task("L-goldbach-seed-refuted")["status"], "refuted")
+
+        # Create a dynamic task and patch gap_edit's depends_on via admin API.
+        st, _ = self._call(
+            "POST",
+            "/api/v1/tasks",
+            {
+                "desk": "goldbach",
+                "skip_lean_check": True,
+                "tasks": [
+                    {
+                        "id": "L-goldbach-dyn-prereq",
+                        "statement": "∀ n : Nat, n + 4 = 4 + n",
+                        "route_id": "t-dyn",
+                        "role": "target",
+                        "plain_statement": {"zh": "动态前置", "en": "Dyn prereq"},
+                    }
+                ],
+            },
+            self.admin_tok,
+        )
+        self.assertEqual(st, 201)
+        self.assertEqual(self.store.get_task("L-goldbach-dyn-prereq")["role"], "target")
+
+        self.store.update_task_metadata(
+            "L-goldbach-seed-edited-deps",
+            {"depends_on": ["L-goldbach-dyn-prereq"]},
+            actor_handle="admin",
+            is_admin=True,
+        )
+
+        # Simulate container restart with a new static overlay edge on gap_ov, and fresh DESKS.
+        gap_ov_v2 = {**gap_ov, "depends_on": ["L-goldbach-seed-refuted"]}
+        gb_restarted = _RichDesk("goldbach", db_gb, [gap_ref, gap_ov_v2, gap_edit])
+        app_restarted = SimpleNamespace(
+            DESK=gb_restarted,
+            DESKS={"goldbach": gb_restarted},
+            GAP_DESKS={},
+            TASK_ROUTE={},
+            GAPS=[],
+            PROBLEMS={},
+            BOARD_CACHE=None,
+            CONTROL_PLANE=SimpleNamespace(store=self.store),
+            RELEASE_SHA="a" * 40,
+            GOLDBACH_CATALOGUE={
+                "tracks": [
+                    {
+                        "id": "t-base",
+                        "title": {"zh": "基础路线", "en": "Base track"},
+                        "description": {"zh": "基础", "en": "Base"},
+                        "feeds": [],
+                    }
+                ]
+            },
+        )
+        bridge.seed_tasks_from_desks(self.store, app_restarted.DESKS)
+        bridge.sync_dynamic_tasks_to_desks(app_restarted, self.store, task_ids=None)
+
+        # Unoverridden seed task refreshed depends_on into platform.sqlite3.
+        self.assertEqual(
+            self.store.get_task("L-goldbach-seed-overlay-sync")["depends_on"],
+            ["L-goldbach-seed-refuted"],
+        )
+        # Overridden seed task kept its dynamic dependency across restart and hydrated it into live Desk.
+        self.assertEqual(
+            gb_restarted.gaps["L-goldbach-seed-edited-deps"]["depends_on"],
+            ["L-goldbach-dyn-prereq"],
+        )
+        # Dynamic task preserved explicit role='target' and dynamic=True.
+        self.assertEqual(gb_restarted.gaps["L-goldbach-dyn-prereq"]["role"], "target")
+        self.assertTrue(gb_restarted.gaps["L-goldbach-dyn-prereq"]["dynamic"])
+
+        # Dynamic route with feeds appears in both desk_routes and goldbach_tracks, with cycle guard.
+        self.store.upsert_route(
+            "goldbach",
+            "t-dyn",
+            title_zh="动态路线",
+            title_en="Dynamic track",
+            description_zh="说明",
+            description_en="Desc",
+            feeds=["t-base"],
+            actor_handle="admin",
+            is_admin=True,
+        )
+        # Adding a second route creating a potential cycle t-dyn -> t-base -> t-dyn must not crash.
+        self.store.upsert_route(
+            "goldbach",
+            "t-base",
+            title_zh="基础路线",
+            title_en="Base track",
+            feeds=["t-dyn"],
+            actor_handle="admin",
+            is_admin=True,
+        )
+        routes = web_board.desk_routes(
+            "goldbach",
+            "zh",
+            desks=app_restarted.DESKS,
+            gaps=[],
+            problems={},
+            goldbach_catalogue=app_restarted.GOLDBACH_CATALOGUE,
+            approved_routes=self.store.list_routes(desk="goldbach", status="approved"),
+        )
+        by_rid = {r[0]: r for r in routes}
+        self.assertIn("t-dyn", by_rid)
+        self.assertEqual(by_rid["t-dyn"][4], [("t-base", "基础路线")])
+
+        tracks, tracks_rev = web_board.goldbach_tracks(app_restarted)
+        self.assertNotEqual(tracks_rev, app_restarted.RELEASE_SHA)
+        by_tid = {t["id"]: t for t in tracks}
+        self.assertIn("t-dyn", by_tid)
+        # Feeds graph must remain strictly acyclic (cannot have both t-base->t-dyn and t-dyn->t-base).
+        self.assertFalse("t-dyn" in by_tid["t-base"]["feeds"] and "t-base" in by_tid["t-dyn"]["feeds"])
+
+        # board_overview must include updated tracks when client sends stale RELEASE_SHA, and omit on tracks_rev.
+        fake_data = {
+            "catalogue_revision": app_restarted.RELEASE_SHA,
+            "tracks_revision": tracks_rev,
+            "tracks": tracks,
+            "gaps": [],
+            "results": [],
+            "desk": {"assignments": {}, "leaderboard": []},
+            "counts": {"published": 0, "accepted": 0, "open": 0, "attempts": 0},
+        }
+        ov_stale = web_board.board_overview(gb_restarted, gb_restarted, fake_data, lang="zh", known_tracks=app_restarted.RELEASE_SHA)
+        self.assertIn("tracks", ov_stale)
+        ov_fresh = web_board.board_overview(gb_restarted, gb_restarted, fake_data, lang="zh", known_tracks=tracks_rev)
+        self.assertNotIn("tracks", ov_fresh)
+
+    def test_async_check_statement_preserves_metadata_role_cross_desk_depends_on_and_delete_guard(self):
+        # 1) Create a prerequisite dynamic task on erdos.
+        st, _ = self._call(
+            "POST",
+            "/api/v1/tasks",
+            {
+                "desk": "erdos",
+                "skip_lean_check": True,
+                "tasks": [
+                    {
+                        "id": "L-erdos-cross-prereq",
+                        "statement": "∀ n : Nat, n + 20 = 20 + n",
+                        "plain_statement": {"zh": "跨站前置", "en": "Cross-desk prereq"},
+                    }
+                ],
+            },
+            self.admin_tok,
+        )
+        self.assertEqual(st, 201)
+
+        # 2) Member cannot publish a goldbach task depending on an erdos task.
+        st, err = self._call(
+            "POST",
+            "/api/v1/tasks",
+            {
+                "desk": "goldbach",
+                "tasks": [
+                    {
+                        "id": "L-goldbach-member-cross-fail",
+                        "statement": "∀ n : Nat, n + 21 = 21 + n",
+                        "depends_on": ["L-erdos-cross-prereq"],
+                    }
+                ],
+            },
+            self.member_tok,
+        )
+        self.assertEqual(st, 400, err)
+        self.assertEqual(err["error"], "unknown_dependency")
+
+        # 3) Admin publishes via async check_statement (skip_lean_check=False) with full metadata, role='target',
+        #    and cross-desk depends_on; worker acceptance must preserve every field!
+        st, queued = self._call(
+            "POST",
+            "/api/v1/tasks",
+            {
+                "desk": "goldbach",
+                "skip_lean_check": False,
+                "tasks": [
+                    {
+                        "id": "L-goldbach-async-cross-target",
+                        "statement": "∀ n : Nat, n + 22 = 22 + n",
+                        "role": "target",
+                        "depends_on": ["L-erdos-cross-prereq"],
+                        "plain_statement": {"zh": "异步跨站目标", "en": "Async cross-desk target"},
+                        "brief": {"zh": "简述中文", "en": "Brief English"},
+                        "source": "https://example.org/paper",
+                        "program": "correlation",
+                    }
+                ],
+            },
+            self.admin_tok,
+        )
+        self.assertEqual(st, 202, queued)
+        worker_tok = self.store.issue_token("stmt-worker", ["worker"])["token"]
+        st_l, leased = self._call(
+            "POST",
+            "/api/v1/worker/lease",
+            {"worker_id": "w-stmt", "capabilities": ["statement"], "lease_seconds": 120},
+            worker_tok,
+        )
+        self.assertEqual(st_l, 200)
+        job = leased["job"]
+        self.assertEqual(job["kind"], "check_statement")
+        st_r, done = self._call(
+            "POST",
+            f"/api/v1/worker/jobs/{job['job_id']}/result",
+            {"lease_token": job["lease_token"], "verdict": "accepted", "diagnostic": "", "elapsed_ms": 5},
+            worker_tok,
+        )
+        self.assertEqual(st_r, 200, done)
+        self.assertEqual(done["verdict"], "accepted")
+
+        published = self.store.get_task("L-goldbach-async-cross-target")
+        self.assertEqual(published["role"], "target")
+        self.assertEqual(published["depends_on"], ["L-erdos-cross-prereq"])
+        self.assertEqual(published["plain_statement"], {"zh": "异步跨站目标", "en": "Async cross-desk target"})
+        self.assertEqual(published["brief"], {"zh": "简述中文", "en": "Brief English"})
+        self.assertEqual(published["source"], "https://example.org/paper")
+        self.assertEqual(published["program"], "correlation")
+        self.assertEqual(self.app.DESKS["goldbach"].gaps["L-goldbach-async-cross-target"]["role"], "target")
+        self.assertEqual(self.app.DESKS["goldbach"].gaps["L-goldbach-async-cross-target"]["depends_on"], ["L-erdos-cross-prereq"])
+
+        # 4) Deleting the erdos prerequisite must be blocked because a goldbach task depends on it across desks!
+        st_d, derr = self._call("DELETE", "/api/v1/tasks/L-erdos-cross-prereq", {"reason": "cleanup"}, self.admin_tok)
+        self.assertEqual(st_d, 409, derr)
+        self.assertEqual(derr["error"], "task_has_dependents")
+
 
 if __name__ == "__main__":
     unittest.main()

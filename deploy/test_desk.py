@@ -1506,6 +1506,148 @@ class DeskTests(unittest.TestCase):
             self.assertEqual(row["released_at"], START + 10)
             self.assertEqual(row["release_reason"], "superseded")
 
+    def test_dynamic_task_not_auto_retired_and_refuted_consumer_does_not_retire_lemma(self):
+        gaps = {
+            "L-goldbach-dyn-helper": {
+                "id": "L-goldbach-dyn-helper",
+                "role": "lemma",
+                "dynamic": True,
+                "statement": "theorem dyn_h : True",
+                "depends_on": [],
+            },
+            "L-goldbach-dyn-parent": {
+                "id": "L-goldbach-dyn-parent",
+                "role": "target",
+                "dynamic": True,
+                "statement": "theorem dyn_p : True",
+                "depends_on": ["L-goldbach-dyn-helper"],
+            },
+            "L-goldbach-static-helper": {
+                "id": "L-goldbach-static-helper",
+                "role": "lemma",
+                "statement": "theorem st_h : True",
+                "depends_on": [],
+            },
+            "L-goldbach-refuted-target": {
+                "id": "L-goldbach-refuted-target",
+                "role": "target",
+                "statement": "theorem ref_t : False",
+                "depends_on": ["L-goldbach-static-helper"],
+            },
+        }
+        # Proved parent must NOT retire a dynamic control-plane task; refuted parent must NOT retire a static lemma.
+        superseded = reductions.superseded_static_tasks(
+            gaps,
+            resolved_ids={"L-goldbach-dyn-parent", "L-goldbach-refuted-target"},
+            refuted_ids={"L-goldbach-refuted-target"},
+        )
+        self.assertNotIn("L-goldbach-dyn-helper", superseded)
+        self.assertNotIn("L-goldbach-static-helper", superseded)
+
+        # End-to-end Desk.settle() on refute must not release leases on upstream static lemma.
+        db_path = self.desk.db_path.with_name("refute-retire.sqlite3")
+        desk = Desk(db_path, list(gaps.values()), b"test-secret")
+        code, rec = desk.claim({"handle": "alice", "gap": "L-goldbach-static-helper"}, "127.0.0.1", START)
+        self.assertEqual(code, 201)
+        tok_hash = desk.token_hash(rec["lease"]["token"])
+        with desk.transaction(write=True) as conn:
+            desk.settle(conn, "L-goldbach-refuted-target", "refute", START + 5)
+            row = conn.execute(
+                "SELECT released_at, release_reason FROM goldbach_leases WHERE token_hash = ?",
+                (tok_hash,),
+            ).fetchone()
+            self.assertIsNone(row["released_at"])
+
+    def test_refuted_dependency_sets_blocked_refuted_and_verified_bridge_reduction_unlocks(self):
+        from web.board import available_tasks
+
+        gaps = [
+            {
+                "id": "L-goldbach-refuted-base",
+                "role": "lemma",
+                "statement": "theorem ref_base : False",
+                "plain_statement": {"zh": "反证前提", "en": "Refuted base"},
+                "depends_on": [],
+            },
+            {
+                "id": "L-goldbach-blocked-by-refuted",
+                "role": "target",
+                "statement": "theorem blocked_ref : True",
+                "plain_statement": {"zh": "被反证阻塞", "en": "Blocked by refuted"},
+                "depends_on": ["L-goldbach-refuted-base"],
+            },
+            {
+                "id": "L-goldbach-ready-free",
+                "role": "lemma",
+                "statement": "theorem ready_free : True",
+                "plain_statement": {"zh": "就绪题", "en": "Ready task"},
+                "depends_on": [],
+            },
+            {
+                "id": "L-goldbach-sr-in1",
+                "role": "lemma",
+                "statement": "theorem sr_in1 : True",
+                "plain_statement": {"zh": "归约前提1", "en": "SR in 1"},
+                "depends_on": [],
+            },
+            {
+                "id": "L-goldbach-sr-in2",
+                "role": "lemma",
+                "statement": "theorem sr_in2 : True",
+                "plain_statement": {"zh": "归约前提2", "en": "SR in 2"},
+                "depends_on": [],
+            },
+            {
+                "id": "L-goldbach-sr-parent",
+                "role": "target",
+                "statement": "theorem sr_parent : True",
+                "plain_statement": {"zh": "归约母题", "en": "SR parent"},
+                "depends_on": ["L-goldbach-sr-in1", "L-goldbach-sr-in2"],
+                "static_reductions": [
+                    {
+                        "inputs": ["L-goldbach-sr-in1", "L-goldbach-sr-in2"],
+                        "bridge": "L-goldbach-sr-recovery",
+                        "bridge_verified": True,
+                    }
+                ],
+            },
+        ]
+        db_path = self.desk.db_path.with_name("refuted-dep.sqlite3")
+        desk = Desk(db_path, gaps, b"test-secret")
+        with desk.transaction(write=True) as conn:
+            conn.execute(
+                """INSERT INTO goldbach_leases
+                   (token_hash, gap, statement_sha256, handle, ip_key, claimed_at, expires_at, absolute_expires_at,
+                    run_id, kind, verdict, finished_at)
+                   VALUES ('ref1', 'L-goldbach-refuted-base', 'sha', 'bob', 'ip', ?, ?, ?, 701, 'refute', 'ACCEPTED', ?)""",
+                (START, START + 60, START + 60, START + 1),
+            )
+            by_id = {g["id"]: g for g in desk.research_gaps(conn)}
+        self.assertEqual(by_id["L-goldbach-blocked-by-refuted"]["readiness"], "blocked_refuted")
+        self.assertEqual(by_id["L-goldbach-blocked-by-refuted"]["unproved_deps"], ["L-goldbach-refuted-base"])
+        self.assertEqual(by_id["L-goldbach-sr-parent"]["readiness"], "awaiting_premises")
+        self.assertEqual(by_id["L-goldbach-sr-in1"]["reduction_progress"], "0/2")
+
+        ready_list = available_tasks(desk, 20, ready_only=True)["tasks"]
+        ready_ids = [t["id"] for t in ready_list]
+        self.assertIn("L-goldbach-ready-free", ready_ids)
+        self.assertNotIn("L-goldbach-blocked-by-refuted", ready_ids)
+        self.assertNotIn("L-goldbach-sr-parent", ready_ids)
+
+        all_list = available_tasks(desk, 20, ready_only=False)["tasks"]
+        all_ids = [t["id"] for t in all_list]
+        self.assertLess(all_ids.index("L-goldbach-ready-free"), all_ids.index("L-goldbach-blocked-by-refuted"))
+
+        # Once both verified-bridge inputs are proved, parent unlocks to ready with score 1200.
+        m2 = reductions.task_dispatch_metrics(
+            {g["id"]: g for g in gaps},
+            resolved_ids={"L-goldbach-sr-in1", "L-goldbach-sr-in2"},
+            refuted_ids={"L-goldbach-refuted-base"},
+        )
+        self.assertEqual(m2["L-goldbach-sr-parent"]["readiness"], "ready")
+        self.assertEqual(m2["L-goldbach-sr-parent"]["near_assembly_score"], 1200)
+        self.assertEqual(m2["L-goldbach-sr-parent"]["reduction_progress"], "2/2")
+
 
 if __name__ == "__main__":
     unittest.main()

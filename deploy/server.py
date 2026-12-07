@@ -249,6 +249,7 @@ def site_dock(lang, prefix, *, inline=False):
 BOARD_CACHE = _board.BoardCache()
 for _desk in DESKS.values():
     _desk.external_resolved_fn = _board.external_resolved_for(BOARD_CACHE, DESKS, _desk)
+    _desk.external_refuted_fn = _board.external_refuted_for(BOARD_CACHE, DESKS, _desk)
     _desk.global_graph_fn = lambda: _board.global_graph_snapshot(BOARD_CACHE, DESKS)
 DETAIL_SLOTS = BOARD_CACHE.detail_slots
 STATUS_BUILD = BOARD_CACHE.status_build
