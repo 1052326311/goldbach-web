@@ -124,6 +124,41 @@ class ControlPlaneIntegrationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_community_showcase_from_both_site_mounts(self) -> None:
+        projects = (
+            ("ProofMesh", "https://github.com/zhu-chen/ProofMesh"),
+            ("0.94", "https://hello094.site/#desk"),
+            ("goldbach-grh-circle-toolkit", "https://github.com/goldbach-proofs-resources/goldbach-grh-circle-toolkit"),
+            ("goldbach-review-bots", "https://github.com/goldbach-proofs-resources/goldbach-review-bots"),
+            ("goldbach-desk-index", "https://github.com/goldbach-proofs-resources/goldbach-desk-index"),
+        )
+        # The mirror proxy strips /goldbach/ before dispatching to the runtime.
+        for host in ("www.goldbach.tech", "www.movan.tech"):
+            for lang in ("zh", "en"):
+                with self.subTest(host=host, lang=lang):
+                    headers = {"Host": host}
+                    status, _, homepage = self._req("GET", f"/?lang={lang}", headers=headers)
+                    self.assertEqual(status, 200)
+                    self.assertIn(b"community/", homepage)
+                    status, _, gallery = self._req("GET", f"/community/?lang={lang}", headers=headers)
+                    self.assertEqual(status, 200)
+                    html = gallery.decode("utf-8")
+                    for name, url in projects:
+                        self.assertIn(f"<h3>{name}</h3>", html)
+                        self.assertIn(f'href="{url}"', html)
+                    label = "访问作品" if lang == "zh" else "Visit project"
+                    self.assertIn(f'href="https://hello094.site/#desk" rel="noreferrer">{label}', html)
+                    self.assertIn("/auth/zhihu/community", html)
+                    self.assertIn('<style id="community-showcase-style">', html)
+                    self.assertIn('.showcase-grid {', html)
+                    self.assertIn('color: #f8f4e8;', html)
+                    self.assertIn('data-theme-toggle', html)
+                    self.assertNotIn('community-showcase-style', homepage.decode("utf-8"))
+                    self.assertIn('class="showcase-pairs"', html)
+                    self.assertIn("3 + 97 = 100", html)
+                    self.assertIn('name="viewport"', html)
+                    self.assertIn('lang="en"' if lang == "en" else 'lang="zh', html)
+
     def test_01_original_frontend_and_legacy_routes_preserved(self) -> None:
         # Homepage MUST serve the original rich Goldbach frontend (not a stub dashboard)
         for lang in ("zh", "en"):

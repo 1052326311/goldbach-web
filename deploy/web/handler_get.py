@@ -18,7 +18,7 @@ except ImportError:
     from .. import donations, sponsors
     from ..zhihu_oauth import BASE as ZHIHU_PATH
 
-from . import static_release
+from . import community_showcase, static_release
 from .board import accepts_gzip, verdict_summary
 from .community import QR_CODES, qr_asset
 from .logging_util import emit_event
@@ -42,6 +42,8 @@ def render_homepage(app, slug, lang, headers):
     else:
         page = app.goldbach_roadmap_page(page, lang)
     prefix = "" if slug == "goldbach" else "../../"
+    if prefix:
+        page = page.replace('href="community/?', f'href="{prefix}community/?', 1)
     page = page.replace("<!-- account -->", app.ZHIHU.account_link(headers, lang), 1)
     page = page.replace("<!-- presence strip -->", app.presence_widget(lang, prefix, variant="inline"), 1)
     page = page.replace("<!-- hero community -->", app.hero_community_card(lang, prefix), 1)
@@ -536,13 +538,17 @@ class GetRoutesMixin:
         if url.path == ZHIHU_PATH or url.path.startswith(ZHIHU_PATH + "/"):
             return self.zhihu_request(url.path, url.query)
         twin_primes_path = f"/problems/{TWIN_PRIMES_SLUG}"
-        if url.path in {"/problems", twin_primes_path} or url.path.removeprefix("/problems/") in app.PROBLEMS:
+        if url.path in {"/community", "/problems", twin_primes_path} or url.path.removeprefix("/problems/") in app.PROBLEMS:
             self.send_response(308)
             suffix = "?" + url.query if url.query else ""
             self.send_header("Location", url.path.rsplit("/", 1)[-1] + "/" + suffix)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if url.path == "/community/":
+            lang = self.language(url)
+            page = community_showcase.render(app, lang, self.headers.get("Host", ""))
+            return self.reply(200, page.encode(), "text/html", lang)
         if url.path == "/problems/":
             return self._get_problems_directory(url)
         if url.path == twin_primes_path + "/" and TWIN_PRIMES_SLUG not in app.PROBLEMS:
